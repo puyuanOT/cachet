@@ -51,6 +51,11 @@
   (`[block, kv_head, block_slot, 2 * head_dim]`) for both shared and separate
   K/V layouts, which serialize the same payload, so the release-safe probe runs
   on the V1 Qwen3 shared K/V fixture that release evidence requires.
+- GitHub governance accepts branch protection that requires pull requests
+  with zero approving reviews, as well as one approving review that also
+  covers the last push. `.github/main-branch-protection.json` now requires zero
+  approvals: the repository has a single maintainer, who cannot approve their
+  own pull requests once protection applies to administrators.
 - vLLM 0.30.0 (CUDA 12.9) serving profile, with the pinned hash-locked vLLM
   runtime lock shipped in the wheel, and `vllm_wheel_repack` for building the
   E5M2-patched vLLM wheel.

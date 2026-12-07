@@ -1213,8 +1213,8 @@ def test_github_main_branch_protection_payload_requires_pr_review_and_ci():
     assert payload["required_pull_request_reviews"] == {
         "dismiss_stale_reviews": True,
         "require_code_owner_reviews": False,
-        "require_last_push_approval": True,
-        "required_approving_review_count": 1,
+        "require_last_push_approval": False,
+        "required_approving_review_count": 0,
     }
 
 

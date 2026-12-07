@@ -29,7 +29,8 @@ offline validators) is preserved at the `vllm-0300-campaign-archive` tag.
 - Keep GitHub governance release-ready before each public release. Current
   governance evidence is green: the repository is public, `allow_auto_merge`
   reports enabled, merged head branches are deleted automatically, `main`
-  branch protection requires the `Test and build` check, branch protection
+  branch protection requires the `Test and build` check and a pull request
+  (with zero required approvals for the single maintainer), branch protection
   applies to administrators, force-pushes/deletions are blocked, and no
   unexpected pull requests are open.
 - Continue running connector action descriptors validation against native

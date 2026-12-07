@@ -1671,13 +1671,16 @@ def _github_branch_protection_issues(record: Mapping[str, Any]) -> tuple[str, ..
         )
         if pull_request_reviews.get("dismiss_stale_reviews") is not True:
             issues.append("GitHub governance sidecar required_pull_request_reviews.dismiss_stale_reviews must be true")
-        if pull_request_reviews.get("require_last_push_approval") is not True:
+        approving_review_count = pull_request_reviews.get("required_approving_review_count")
+        if type(approving_review_count) is not int or approving_review_count not in (0, 1):
             issues.append(
-                "GitHub governance sidecar required_pull_request_reviews.require_last_push_approval must be true"
+                "GitHub governance sidecar required_pull_request_reviews.required_approving_review_count "
+                "must be 0 or 1"
             )
-        if pull_request_reviews.get("required_approving_review_count") != 1:
+        elif approving_review_count == 1 and pull_request_reviews.get("require_last_push_approval") is not True:
             issues.append(
-                "GitHub governance sidecar required_pull_request_reviews.required_approving_review_count must be 1"
+                "GitHub governance sidecar required_pull_request_reviews.require_last_push_approval "
+                "must be true when one approving review is required"
             )
     if record.get("required_linear_history") is not True:
         issues.append("GitHub governance sidecar required_linear_history must be true")
