@@ -30,19 +30,18 @@ from document_kv_cache.databricks_job import (
     build_single_node_gpu_cluster,
 )
 from document_kv_cache.quality_v2 import QUALITY_V2_MAX_TOKENS
-from document_kv_cache.model_profiles import QWEN3_4B_INSTRUCT_HF_REVISION
 from document_kv_cache.vllm_smoke import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
     DEFAULT_LOCAL_ROOT,
     DEFAULT_MAX_MODEL_LEN,
     RELEASE_CACHE_METHOD,
-    RELEASE_GENERATOR_FACTORY,
     RELEASE_GPU_MEMORY_UTILIZATION,
-    RELEASE_LIMIT_PER_DATASET,
     RELEASE_MAX_MODEL_LEN,
     SERVER_HOST,
     SERVER_PORT,
     VLLMReleaseBenchmarkConfig,
+    _add_release_benchmark_arguments,
+    _release_benchmark_config_from_args,
     parse_dataset_specs,
     resolve_release_sized_defaults,
 )
@@ -447,25 +446,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--benchmark-handoff-dtype", default="bfloat16")
     parser.add_argument("--benchmark-handoff-align-bytes", type=int, default=4096)
-    parser.add_argument(
-        "--release-raw-dataset",
-        action="append",
-        default=None,
-        metavar="DATASET=JSONL_PATH",
-        help=(
+    _add_release_benchmark_arguments(
+        parser,
+        raw_dataset_help=(
             "Run the publication release benchmark from this cluster-visible raw V1 dataset. "
             "Repeat for all four V1 datasets."
         ),
     )
-    parser.add_argument(
-        "--release-limit-per-dataset",
-        type=int,
-        default=RELEASE_LIMIT_PER_DATASET,
-        help=f"Rows prepared per raw dataset (default {RELEASE_LIMIT_PER_DATASET}).",
-    )
-    parser.add_argument("--release-warmups", type=int, default=1)
-    parser.add_argument("--release-model-revision", default=QWEN3_4B_INSTRUCT_HF_REVISION)
-    parser.add_argument("--release-generator-factory", default=RELEASE_GENERATOR_FACTORY)
     parser.add_argument(
         "--spark-env-var",
         action="append",
@@ -480,15 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        release_benchmark = None
-        if args.release_raw_dataset is not None:
-            release_benchmark = VLLMReleaseBenchmarkConfig(
-                raw_dataset_specs=tuple(args.release_raw_dataset),
-                generator_factory=args.release_generator_factory,
-                model_revision=args.release_model_revision,
-                limit_per_dataset=args.release_limit_per_dataset,
-                warmups=args.release_warmups,
-            )
+        release_benchmark = _release_benchmark_config_from_args(args)
         config = DatabricksVLLMSmokeJobConfig(
             benchmark_id=args.benchmark_id,
             output_dir=args.output_dir,

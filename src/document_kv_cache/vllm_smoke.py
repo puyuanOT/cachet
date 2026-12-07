@@ -2192,27 +2192,15 @@ def parse_args(argv: list[str] | None = None) -> VLLMSmokeBenchmarkConfig:
             "method's complete artifact contract."
         ),
     )
-    parser.add_argument(
-        "--release-raw-dataset",
-        action="append",
-        default=None,
-        metavar="DATASET=JSONL_PATH",
-        help=(
+    _add_release_benchmark_arguments(
+        parser,
+        raw_dataset_help=(
             "Run the publication release benchmark from this raw V1 dataset. Repeat for all four "
             "V1 datasets. The plan prepares rows, generates Vanilla handoffs on local disk, runs "
             "each arm against its own vLLM server with cold payload reads, then merges and gates "
             "the comparison on latency."
         ),
     )
-    parser.add_argument(
-        "--release-limit-per-dataset",
-        type=int,
-        default=RELEASE_LIMIT_PER_DATASET,
-        help=f"Rows prepared per raw dataset (default {RELEASE_LIMIT_PER_DATASET}).",
-    )
-    parser.add_argument("--release-warmups", type=int, default=1)
-    parser.add_argument("--release-model-revision", default=QWEN3_4B_INSTRUCT_HF_REVISION)
-    parser.add_argument("--release-generator-factory", default=RELEASE_GENERATOR_FACTORY)
     args = parser.parse_args(argv)
     output_dir = Path(_cluster_file_path(args.output_dir))
     handoff_generation = _handoff_generation_config_from_args(args, output_dir=output_dir)
@@ -2239,6 +2227,25 @@ def parse_args(argv: list[str] | None = None) -> VLLMSmokeBenchmarkConfig:
         handoff_generation=handoff_generation,
         release_benchmark=release_benchmark,
     )
+
+
+def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dataset_help: str) -> None:
+    parser.add_argument(
+        "--release-raw-dataset",
+        action="append",
+        default=None,
+        metavar="DATASET=JSONL_PATH",
+        help=raw_dataset_help,
+    )
+    parser.add_argument(
+        "--release-limit-per-dataset",
+        type=int,
+        default=RELEASE_LIMIT_PER_DATASET,
+        help=f"Rows prepared per raw dataset (default {RELEASE_LIMIT_PER_DATASET}).",
+    )
+    parser.add_argument("--release-warmups", type=int, default=1)
+    parser.add_argument("--release-model-revision", default=QWEN3_4B_INSTRUCT_HF_REVISION)
+    parser.add_argument("--release-generator-factory", default=RELEASE_GENERATOR_FACTORY)
 
 
 def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMReleaseBenchmarkConfig | None:
