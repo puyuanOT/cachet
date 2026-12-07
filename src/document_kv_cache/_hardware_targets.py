@@ -139,7 +139,7 @@ def validate_gpu_fingerprint_for_hardware_target(hardware_fingerprint: str, hard
         gpu.split(",", 1)[0].strip()
         for gpu in hardware_fingerprint.removeprefix("nvidia:").split(";")
     ]
-    if not gpu_names or any(name != profile.gpu_name for name in gpu_names):
+    if any(name != profile.gpu_name for name in gpu_names):
         raise ValueError(
             f"hardware target {hardware_target!r} expects {profile.gpu_name} GPUs, "
             f"but the node reports {hardware_fingerprint!r}"
