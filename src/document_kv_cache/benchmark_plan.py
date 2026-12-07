@@ -1388,16 +1388,14 @@ def _validate_benchmark_handoff_cache_method(cache_method: str) -> None:
 
 
 def _benchmark_artifact_identity_jsons(config: BenchmarkPlanConfig) -> tuple[str, ...]:
-    generated = (
-        tuple(
+    identity_jsons = list(config.artifact_identity_jsons)
+    if config.benchmark_handoff_generator_factory is not None:
+        identity_jsons.extend(
             _benchmark_handoff_artifact_identity_json(config, dataset_path.dataset)
             for dataset_path in config.dataset_paths
             if dataset_path.handoff_manifest_json is not None
         )
-        if config.benchmark_handoff_generator_factory is not None
-        else ()
-    )
-    return tuple(dict.fromkeys((*config.artifact_identity_jsons, *generated)))
+    return tuple(dict.fromkeys(identity_jsons))
 
 
 def _benchmark_handoff_artifact_identity_json(config: BenchmarkPlanConfig, dataset: str) -> str:
