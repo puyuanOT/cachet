@@ -450,6 +450,9 @@ class VLLMSmokeBenchmarkConfig:
     def release_prepared_dir(self) -> Path:
         return self.local_dir / "prepared"
 
+    def release_prepared_jsonl_path(self, dataset: str) -> Path:
+        return self.release_prepared_dir / f"{dataset}.jsonl"
+
     @property
     def release_handoff_dir(self) -> Path:
         # Local disk keeps cache-arm payload reads honest once the page cache is evicted.
@@ -610,7 +613,7 @@ def build_release_benchmark_plan_config(
         BenchmarkDatasetPath(
             dataset=dataset,
             raw_jsonl=str(raw_paths[dataset]),
-            prepared_jsonl=str(config.release_prepared_dir / f"{dataset}.jsonl"),
+            prepared_jsonl=str(config.release_prepared_jsonl_path(dataset)),
             handoff_manifest_json=str(config.release_handoff_dir / f"{dataset}-manifest.json"),
             handoff_jsonl=str(config.release_prepared_dir / f"{dataset}.handoffs.jsonl"),
         )
@@ -699,7 +702,7 @@ def release_command_context(config: VLLMSmokeBenchmarkConfig) -> BenchmarkComman
         if generated_dataset is not None:
             validate_prompt_token_budget(
                 config,
-                {generated_dataset: config.release_prepared_dir / f"{generated_dataset}.jsonl"},
+                {generated_dataset: config.release_prepared_jsonl_path(generated_dataset)},
                 record_path=config.release_prompt_token_budget_path(generated_dataset),
             )
         if not name.startswith(ISOLATED_ARM_COMMAND_PREFIX):
@@ -763,6 +766,7 @@ def _required_release(config: VLLMSmokeBenchmarkConfig) -> VLLMReleaseBenchmarkC
 
 
 def build_metadata(config: VLLMSmokeBenchmarkConfig) -> dict[str, object]:
+    requires_kv_transfer_params = config.uses_prepared_datasets or config.release_benchmark is not None
     return {
         "benchmark_id": config.benchmark_id,
         "hf_model_id": HF_MODEL_ID,
@@ -790,10 +794,10 @@ def build_metadata(config: VLLMSmokeBenchmarkConfig) -> dict[str, object]:
                 "cache_cache_salt": CACHE_PREFIX_CACHE_SALT,
                 "cache_salt_mode": PREPARED_PREFIX_CACHE_SALT_MODE,
             }
-            if config.uses_prepared_datasets or config.release_benchmark is not None
+            if requires_kv_transfer_params
             else None
         ),
-        "requires_kv_transfer_params": config.uses_prepared_datasets or config.release_benchmark is not None,
+        "requires_kv_transfer_params": requires_kv_transfer_params,
         "generates_prepared_handoffs": config.handoff_generation is not None,
         "benchmark_handoff_generation": (
             None if config.handoff_generation is None else config.handoff_generation.to_metadata()
