@@ -195,49 +195,62 @@ def execute_benchmark_job_plan(
         if dry_run:
             results.append(BenchmarkCommandResult(name=name, argv=runtime_argv, returncode=0, skipped=True))
             continue
-        completed: subprocess.CompletedProcess[bytes] | None = None
-        timeout_error = ""
-        try:
-            with nullcontext() if command_context is None else command_context(name):
-                try:
-                    completed = subprocess.run(
-                        runtime_argv,
-                        cwd=str(cwd) if cwd is not None else None,
-                        check=False,
-                        env=None if env is None else dict(env),
-                        timeout=command_timeout_seconds,
-                    )
-                except subprocess.TimeoutExpired:
-                    timeout_error = f"timed out after {command_timeout_seconds:g}s"
-        except OSError as exc:
-            results.append(BenchmarkCommandResult(name=name, argv=runtime_argv, returncode=127, error=str(exc)))
-            break
-        except Exception as exc:
-            if command_context is None:
-                raise
-            results.append(
-                BenchmarkCommandResult(
-                    name=name,
-                    argv=runtime_argv,
-                    returncode=1,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-            )
-            break
-        if completed is None:
-            results.append(
-                BenchmarkCommandResult(
-                    name=name,
-                    argv=runtime_argv,
-                    returncode=124 if timeout_error else 1,
-                    error=timeout_error or "command context suppressed the command's exception",
-                )
-            )
-            break
-        results.append(BenchmarkCommandResult(name=name, argv=runtime_argv, returncode=completed.returncode))
-        if completed.returncode != 0:
+        result = _run_plan_command(
+            name,
+            runtime_argv,
+            cwd=cwd,
+            env=env,
+            command_context=command_context,
+            command_timeout_seconds=command_timeout_seconds,
+        )
+        results.append(result)
+        if result.returncode != 0:
             break
     return tuple(results)
+
+
+def _run_plan_command(
+    name: str,
+    runtime_argv: tuple[str, ...],
+    *,
+    cwd: str | Path | None,
+    env: Mapping[str, str] | None,
+    command_context: BenchmarkCommandContext | None,
+    command_timeout_seconds: float | None,
+) -> BenchmarkCommandResult:
+    completed: subprocess.CompletedProcess[bytes] | None = None
+    timeout_error = ""
+    try:
+        with nullcontext() if command_context is None else command_context(name):
+            try:
+                completed = subprocess.run(
+                    runtime_argv,
+                    cwd=str(cwd) if cwd is not None else None,
+                    check=False,
+                    env=None if env is None else dict(env),
+                    timeout=command_timeout_seconds,
+                )
+            except subprocess.TimeoutExpired:
+                timeout_error = f"timed out after {command_timeout_seconds:g}s"
+    except OSError as exc:
+        return BenchmarkCommandResult(name=name, argv=runtime_argv, returncode=127, error=str(exc))
+    except Exception as exc:
+        if command_context is None:
+            raise
+        return BenchmarkCommandResult(
+            name=name,
+            argv=runtime_argv,
+            returncode=1,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    if completed is None:
+        return BenchmarkCommandResult(
+            name=name,
+            argv=runtime_argv,
+            returncode=124 if timeout_error else 1,
+            error=timeout_error or "command context suppressed the command's exception",
+        )
+    return BenchmarkCommandResult(name=name, argv=runtime_argv, returncode=completed.returncode)
 
 
 def execute_benchmark_job_plan_json(
