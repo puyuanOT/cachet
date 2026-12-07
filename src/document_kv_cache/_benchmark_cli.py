@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -480,21 +480,17 @@ def _write_result_record(
     evidence_gate_output_json: str | None,
 ) -> None:
     if output_json:
-        output_path = local_path(output_json)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(record, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        _write_json_file(output_json, record)
     else:
         print(json.dumps(record, indent=2, sort_keys=True))
     if evidence_gate_output_json:
-        gate_path = local_path(evidence_gate_output_json)
-        gate_path.parent.mkdir(parents=True, exist_ok=True)
-        gate_path.write_text(
-            json.dumps(record["evidence_gate"], indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        _write_json_file(evidence_gate_output_json, record["evidence_gate"])
+
+
+def _write_json_file(raw_path: str, payload: object) -> None:
+    path = local_path(raw_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _print_cli_error(exc: Exception) -> None:
@@ -834,25 +830,11 @@ def _cache_state_attestations_from_files(paths: Sequence[str]) -> tuple[Any, ...
         if path.suffix == ".jsonl":
             # Provider telemetry logs interleave prefetch diagnostics with one
             # load record per request; only the load records attest cache state.
-            for line_number, line in enumerate(
-                path.read_text(encoding="utf-8").splitlines(),
-                start=1,
-            ):
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise ValueError(
-                        f"cache-state telemetry {raw_path}:{line_number} is not valid JSON "
-                        f"(a truncated write?): {exc}"
-                    ) from exc
-                if not isinstance(record, Mapping):
-                    raise ValueError(
-                        f"cache-state telemetry {raw_path}:{line_number} must be an object"
-                    )
-                if record.get("record_type") == VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE:
-                    attestations.append(cache_state_attestation_from_vllm_telemetry(record))
+            attestations.extend(
+                cache_state_attestation_from_vllm_telemetry(record)
+                for record in _cache_state_telemetry_records(raw_path, path)
+                if record.get("record_type") == VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE
+            )
             continue
         record = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(record, Mapping):
@@ -870,6 +852,24 @@ def _cache_state_attestations_from_files(paths: Sequence[str]) -> tuple[Any, ...
             attestation = cache_state_attestation_from_vllm_telemetry(record)
         attestations.append(attestation)
     return tuple(attestations)
+
+
+def _cache_state_telemetry_records(raw_path: str, path: Path) -> Iterator[Mapping[str, Any]]:
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"cache-state telemetry {raw_path}:{line_number} is not valid JSON "
+                f"(a truncated write?): {exc}"
+            ) from exc
+        if not isinstance(record, Mapping):
+            raise ValueError(
+                f"cache-state telemetry {raw_path}:{line_number} must be an object"
+            )
+        yield record
 
 
 main.__module__ = "document_kv_cache.benchmark_runner"
