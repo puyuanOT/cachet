@@ -820,6 +820,14 @@ def test_build_release_bundle_accepts_zero_required_approvals_in_github_governan
             "required_approving_review_count must be 0 or 1",
         ),
         (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": False, "required_approving_review_count": 0.0},
+            "required_approving_review_count must be 0 or 1",
+        ),
+        (
+            {"dismiss_stale_reviews": None, "require_last_push_approval": None, "required_approving_review_count": None},
+            "required_approving_review_count must be 0 or 1",
+        ),
+        (
             {"dismiss_stale_reviews": True, "require_last_push_approval": False, "required_approving_review_count": 1},
             "require_last_push_approval must be true when one approving review is required",
         ),
@@ -4983,7 +4991,7 @@ def _github_governance_cli_record(*, ok: bool):
             "required_pull_request_reviews": {
                 "dismiss_stale_reviews": ok,
                 "require_last_push_approval": ok,
-                "required_approving_review_count": 1 if ok else 0,
+                "required_approving_review_count": 1 if ok else None,
             },
             "required_linear_history": ok,
             "required_conversation_resolution": ok,

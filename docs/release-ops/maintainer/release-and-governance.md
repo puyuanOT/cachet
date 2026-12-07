@@ -213,7 +213,9 @@ a single maintainer, and GitHub does not let an author approve their own pull
 request, so with administrators included a required approval would block every
 merge. Once a second maintainer can review, set
 `required_approving_review_count` to `1` and `require_last_push_approval` to
-`true`; the governance sidecar accepts either configuration.
+`true`, and update the pinned payload assertion in
+`tests/test_project_governance.py`; the governance sidecar accepts either
+configuration.
 
 GitHub may require a public repository or a plan that supports
 private-repository branch protection before it accepts the payload; until
