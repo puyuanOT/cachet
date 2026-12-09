@@ -457,6 +457,52 @@ def test_streamed_strategy_refuses_a_sidecar_for_other_bytes(tmp_path, monkeypat
     assert connector.get_block_ids_with_load_errors() == {5, 7}
 
 
+def test_step_timing_records_gpu_phases_for_steps_with_loads(tmp_path, monkeypatch):
+    class FakeEvent:
+        clock = 0.0
+
+        def __init__(self, enable_timing=False):
+            assert enable_timing is True
+            self.at = None
+
+        def record(self, stream=None):
+            del stream
+            FakeEvent.clock += 2.5
+            self.at = FakeEvent.clock
+
+        def query(self):
+            return self.at is not None
+
+        def elapsed_time(self, other):
+            return other.at - self.at
+
+    monkeypatch.setattr(torch.cuda, "Event", FakeEvent)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device=None: None)
+    telemetry_path = tmp_path / "telemetry.jsonl"
+    provider = DocumentKVNativeProvider(
+        source=StaticSource(uri_load(write_payload(tmp_path))),
+        telemetry_jsonl=str(telemetry_path),
+    )
+    connector = DocumentKVConnector(provider=provider)
+    request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
+    matched, _ = connector.get_num_new_matched_tokens(request, 0)
+    connector.update_state_after_alloc(request, AllocatedBlocks([5, 7]), matched)
+    meta = connector.build_connector_meta(scheduler_output([5, 7]))
+    provider._kv_caches = {"layer.0": SimpleNamespace(device=SimpleNamespace(type="cuda"))}
+
+    provider._begin_step_timing(meta.loads)
+    provider._mark_step_load_done()
+    provider._end_step_timing()
+    provider._flush_step_timings()
+
+    (record,) = [json.loads(line) for line in telemetry_path.read_text(encoding="utf-8").splitlines()]
+    assert record["record_type"] == "document_kv.vllm_native_provider_step.v1"
+    assert record["request_ids"] == ["req-1"]
+    assert record["token_counts"] == [4]
+    assert record["gpu_ms"] == {"start_load_kv_to_load_done": 2.5, "load_done_to_forward_end": 2.5, "step": 5.0}
+    assert provider._pending_step_timings == []
+
+
 def test_cold_load_strategy_env_rejects_unknown_values(monkeypatch):
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", "teleport")
     with pytest.raises(ValueError, match="DOCUMENT_KV_COLD_LOAD_STRATEGY"):
