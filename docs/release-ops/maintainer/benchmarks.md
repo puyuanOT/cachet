@@ -294,7 +294,7 @@ slower than baseline prefill on the short-prompt datasets and faster only on
 long NIAH prompts. TTFT speedup is baseline median TTFT divided by cache-arm
 median TTFT; below 1× the cache arm is slower.
 
-| Dataset | Prompt tokens (mean) | L4 TTFT speedup | A10G TTFT speedup |
+| Dataset | Prompt tokens, mean (range) | L4 TTFT speedup | A10G TTFT speedup |
 | --- | ---: | ---: | ---: |
 | Biography | 379 | 0.66× | 0.71× |
 | HotpotQA | 2,838 | 0.83× | 0.72× |
@@ -308,8 +308,9 @@ BF16 load (0.14–0.62 s). The campaign in
 of 2.7×–7.5× at concurrency 1 (1.2×–7.5× across concurrency 1–4) on
 length-controlled 8K–32K-token prompts built from the same four datasets, but
 with bitsandbytes 4-bit weights and Q8 payloads. Its baseline was slower: at
-16K tokens and concurrency 1, campaign prefill took 7.53 s to a first token,
-against a 3.92 s median for NIAH here (median prompt 16,316 tokens). In that
+16K tokens and concurrency 1, campaign prefill took a 7.53 s median to a first
+token, against a 3.92 s median for NIAH on L4 here (median prompt 16,316
+tokens). In that
 campaign, BF16 payloads also reached a first token at 0.54× the speed of Q8
 (16K tokens, concurrency 4).
 
