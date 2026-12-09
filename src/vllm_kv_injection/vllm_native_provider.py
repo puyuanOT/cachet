@@ -317,6 +317,7 @@ class _LayerwiseLoadContext:
     layer_targets: int
     started_ns: int
     wall_start_s: float
+    evict_ns: int = 0
     setup_ns: int = 0
 
 
@@ -598,6 +599,7 @@ class DocumentKVNativeProvider:
         self._cold_load_io: ColdLoadIO | None = None
         self._split_read_buffer = bytearray()
         self._cold_load_observations: dict[str, dict[str, object]] = {}
+        self._page_cache_evict_ns: dict[str, int] = {}
         self._layerwise_job: LayerwiseJob | None = None
         self._layerwise_contexts: tuple[_LayerwiseLoadContext, ...] = ()
         self._matched_token_starts: dict[str, int] = {}
@@ -1158,11 +1160,18 @@ class DocumentKVNativeProvider:
                     request_id=actions.reservation.request_id,
                 )
             else:
+                request_id = actions.reservation.request_id
+                evict_started_ns = time.perf_counter_ns()
+
+                def on_page_cache_residency(residency: Mapping[str, object]) -> None:
+                    self._page_cache_evict_ns[request_id] = time.perf_counter_ns() - evict_started_ns
+                    residencies.append(residency)
+
                 payload = _mmap_payload_view(
                     payload_uri,
                     expected_bytes=expected_bytes,
                     evict_page_cache=evict_here,
-                    on_page_cache_residency=residencies.append,
+                    on_page_cache_residency=on_page_cache_residency,
                 )
             residency = residencies[0] if residencies else None
             observation: dict[str, object] = {
@@ -1352,6 +1361,10 @@ class DocumentKVNativeProvider:
             load.request_id,
             None,
         )
+        page_cache_evict_ns = self._page_cache_evict_ns.pop(load.request_id, None)
+        cold_evict_ns = None if cold_load is None else cold_load.get("evict_ns")
+        if page_cache_evict_ns is None and self._evict_page_cache and type(cold_evict_ns) is int:
+            page_cache_evict_ns = cold_evict_ns
         if cold_load is None and (self._cold_load_strategy != "serial" or self._partial_load_fraction < 1.0):
             cold_load = {"strategy": "serial"}
         if cold_load is not None:
@@ -1376,6 +1389,7 @@ class DocumentKVNativeProvider:
                 layer_load_ns=layer_load_ns,
                 h2d_ns=h2d_ns,
                 scatter_ns=scatter_ns,
+                page_cache_evict_ns=page_cache_evict_ns,
                 wall_start_s=wall_start_s,
                 wall_end_s=wall_end_s,
                 layers_loaded=layers_loaded,
@@ -1736,7 +1750,9 @@ class DocumentKVNativeProvider:
             bytes_per_token=layout.bytes_per_token,
         )
         shadow_path = layer_major_path(path, sidecar)
+        evict_started_ns = time.perf_counter_ns()
         residency = self._evict_for_cold_read(shadow_path)
+        evict_ns = time.perf_counter_ns() - evict_started_ns
         block_size = layout.block_size
         slot_mapping = slot_mapping_from_blocks(load.blocks, block_size=block_size, device=io.device)
         targets: dict[int, list[object]] = {}
@@ -1798,6 +1814,7 @@ class DocumentKVNativeProvider:
             layer_targets=sum(len(layer_targets) for layer_targets in targets.values()),
             started_ns=started_ns,
             wall_start_s=wall_start_s,
+            evict_ns=evict_ns,
         )
 
     def _finish_layerwise_job(self) -> None:
@@ -1843,6 +1860,7 @@ class DocumentKVNativeProvider:
                 cold_load={
                     "strategy": "layerwise",
                     "readers": self._cold_load_readers,
+                    "evict_ns": context.evict_ns,
                     **item.stats,
                     **job_telemetry,
                 },
@@ -2666,6 +2684,7 @@ def _load_telemetry_record(
     decoded_runtime_bytes: int | None = None,
     h2d_ns: int | None = None,
     scatter_ns: int | None = None,
+    page_cache_evict_ns: int | None = None,
     wall_start_s: float | None = None,
     wall_end_s: float | None = None,
 ) -> dict[str, Any]:
@@ -2699,6 +2718,10 @@ def _load_telemetry_record(
         timings_ns["h2d"] = h2d_ns
     if scatter_ns is not None:
         timings_ns["scatter"] = scatter_ns
+    if page_cache_evict_ns is not None:
+        # Benchmark-only cold-read setup (DOCUMENT_KV_EVICT_PAGE_CACHE): dropping the
+        # payload's resident pages; a payload already out of the page cache skips it.
+        timings_ns["page_cache_evict"] = page_cache_evict_ns
     record: dict[str, Any] = {
         "record_type": "document_kv.vllm_native_provider_load.v1",
         "schema_version": 1,

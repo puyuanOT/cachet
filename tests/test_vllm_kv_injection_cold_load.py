@@ -437,6 +437,19 @@ def test_serial_telemetry_has_no_cold_load_block_by_default(tmp_path, monkeypatc
     _, _, records = load_through_connector(tmp_path, monkeypatch, strategy="serial")
 
     assert "cold_load" not in records[0]
+    assert "page_cache_evict" not in records[0]["timings_ns"]
+
+
+@pytest.mark.parametrize("strategy", ["serial", "split", "pipelined", "parallel", "layerwise"])
+def test_page_cache_eviction_time_is_recorded_for_every_strategy(tmp_path, monkeypatch, strategy):
+    monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", "1")
+
+    _, _, records = load_through_connector(tmp_path, monkeypatch, strategy=strategy)
+
+    (record,) = [record for record in records if record.get("event") == "load_request"]
+    assert record["success"] is True
+    assert record["cache_state_attestation"]["eviction_requested"] is True
+    assert record["timings_ns"]["page_cache_evict"] > 0
 
 
 @pytest.mark.parametrize("strategy", ["serial", "parallel", "layerwise"])
