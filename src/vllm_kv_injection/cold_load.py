@@ -859,26 +859,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         read_benchmark_handoff_manifest_json,
     )
     from document_kv_cache.storage import local_path
-    from vllm_kv_injection.vllm_native_provider import (
-        DOCUMENT_KV_HANDOFF_JSON_PARAM,
-        DOCUMENT_KV_HANDOFF_RECORD_PARAM,
-        DOCUMENT_KV_PAYLOAD_URI_PARAM,
-        DOCUMENT_KV_REQUEST_ID_PARAM,
-        KVTransferParamsDocumentKVSource,
-    )
+    from vllm_kv_injection.vllm_native_provider import KVTransferParamsDocumentKVSource
 
     source = KVTransferParamsDocumentKVSource()
     payloads: dict[str, dict[str, Any]] = {}
     for manifest_path in args.manifest:
         for entry in read_benchmark_handoff_manifest_json(manifest_path).entries:
-            params: dict[str, Any] = {DOCUMENT_KV_REQUEST_ID_PARAM: entry.request_id}
-            if entry.handoff_json is not None:
-                params[DOCUMENT_KV_HANDOFF_JSON_PARAM] = entry.handoff_json
-            else:
-                params[DOCUMENT_KV_HANDOFF_RECORD_PARAM] = entry.handoff_record
-            if entry.payload_uri is not None:
-                params[DOCUMENT_KV_PAYLOAD_URI_PARAM] = entry.payload_uri
-            load = source.get_load(SimpleNamespace(request_id=entry.request_id, kv_transfer_params=params))
+            load = source.get_load(
+                SimpleNamespace(request_id=entry.request_id, kv_transfer_params=entry.kv_transfer_params())
+            )
             if load is None or load.payload_uri is None:
                 raise ValueError(f"handoff {entry.request_id} has no external payload")
             reservation = load.actions.reservation

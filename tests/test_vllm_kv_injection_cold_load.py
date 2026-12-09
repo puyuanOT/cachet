@@ -480,9 +480,7 @@ def test_cold_load_cli_writes_sidecars_for_manifest_payloads(tmp_path, monkeypat
             entries=(
                 SimpleNamespace(
                     request_id="req-1",
-                    handoff_json=str(tmp_path / "req-1.json"),
-                    handoff_record=None,
-                    payload_uri=None,
+                    kv_transfer_params=lambda: {"document_kv.handoff_json": str(tmp_path / "req-1.json")},
                 ),
             )
         ),
