@@ -436,6 +436,7 @@ def pipelined_to_device(
     stats = {"read_ns": 0, "hash_ns": 0, "chunks": 0, "bytes_read": 0}
     results: queue.SimpleQueue[tuple[int, int, int] | None] = queue.SimpleQueue()
     stop = threading.Event()
+    io.follow_current_stream()
     fd = os.open(path, os.O_RDONLY)
 
     def reader() -> None:
@@ -506,6 +507,7 @@ def parallel_to_device(
     first_chunk = token_start // chunk_tokens
     last_chunk = -(-token_end // chunk_tokens)
     stats = {"read_ns": 0, "hash_ns": 0, "chunks": 0, "bytes_read": 0}
+    io.follow_current_stream()
     fd = os.open(path, os.O_RDONLY)
 
     def read_chunk(index: int) -> tuple[int, int, int, int, int]:

@@ -1804,6 +1804,7 @@ class DocumentKVNativeProvider:
         self._layerwise_job = None
         self._layerwise_contexts = ()
         error = job.wait()
+        job.io.join_current_stream()
         job_telemetry = job.telemetry()
         for context in contexts:
             load = context.load
