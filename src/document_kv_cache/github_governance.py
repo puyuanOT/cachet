@@ -389,10 +389,13 @@ def _release_readiness_issues(
         issues.append(f"branch protection must require the {REQUIRED_CI_STATUS_CHECK!r} status check")
     if pull_request_reviews.get("dismiss_stale_reviews") is not True:
         issues.append("branch protection must dismiss stale pull-request approvals")
-    if pull_request_reviews.get("require_last_push_approval") is not True:
+    # A single-maintainer repository cannot approve its own pull requests, so
+    # zero required approvals is accepted; one approval must also cover the last push.
+    approving_review_count = pull_request_reviews.get("required_approving_review_count")
+    if type(approving_review_count) is not int or approving_review_count not in (0, 1):
+        issues.append("branch protection must require pull requests with zero or one approving reviews")
+    elif approving_review_count == 1 and pull_request_reviews.get("require_last_push_approval") is not True:
         issues.append("branch protection must require approval after the last push")
-    if pull_request_reviews.get("required_approving_review_count") != 1:
-        issues.append("branch protection must require exactly one approving review")
     if protection.get("required_linear_history") is not True:
         issues.append("branch protection must require linear history")
     if protection.get("required_conversation_resolution") is not True:

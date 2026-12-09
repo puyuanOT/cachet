@@ -186,7 +186,9 @@ python -m document_kv_cache.github_governance \
 It exits non-zero until the repository is public and named `cachet`, its
 description (and any homepage URL) mentions Cachet, its topics include `cachet`
 and `kv-cache`, the required `Test and build` protection is active and applies
-to administrators, merge settings allow squash or rebase merges, auto-merge is
+to administrators, pull requests are required with zero or one approving
+reviews (one approval must also cover the last push), merge settings allow
+squash or rebase merges, auto-merge is
 enabled, merged branches are deleted automatically, and no unexpected pull
 requests are open. Inside the current release PR, pass
 `--allow-open-pull-request-number <PR_NUMBER>` so that PR is recorded but not
@@ -205,6 +207,15 @@ curl -L -X PUT \
   https://api.github.com/repos/OWNER/cachet/branches/main/protection \
   --data @.github/main-branch-protection.json
 ```
+
+The payload requires pull requests but no approving review: the repository has
+a single maintainer, and GitHub does not let an author approve their own pull
+request, so with administrators included a required approval would block every
+merge. Once a second maintainer can review, set
+`required_approving_review_count` to `1` and `require_last_push_approval` to
+`true`, and update the pinned payload assertion in
+`tests/test_project_governance.py`; the governance sidecar accepts either
+configuration.
 
 GitHub may require a public repository or a plan that supports
 private-repository branch protection before it accepts the payload; until

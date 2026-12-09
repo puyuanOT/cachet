@@ -234,6 +234,73 @@ def test_summarize_github_repository_governance_requires_admin_branch_protection
     ]
 
 
+def test_summarize_github_repository_governance_accepts_zero_required_approvals():
+    protection = _branch_protection()
+    protection["required_pull_request_reviews"] = {
+        "dismiss_stale_reviews": True,
+        "require_last_push_approval": False,
+        "required_approving_review_count": 0,
+    }
+    opener = _FakeGitHubOpener(
+        {
+            "/repos/owner/cachet": _repository(private=False),
+            "/repos/owner/cachet/branches/main/protection": protection,
+            "/repos/owner/cachet/pulls?state=open&per_page=100": [],
+        }
+    )
+
+    summary = summarize_github_repository_governance(
+        GitHubRepositoryConfig("owner/cachet", "secret-token"), opener=opener
+    )
+
+    assert summary["ok"] is True
+    assert summary["issues"] == []
+    assert summary["branch_protection"]["required_pull_request_reviews"]["required_approving_review_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("pull_request_reviews", "issue"),
+    [
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": True, "required_approving_review_count": 2},
+            "branch protection must require pull requests with zero or one approving reviews",
+        ),
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": True, "required_approving_review_count": True},
+            "branch protection must require pull requests with zero or one approving reviews",
+        ),
+        (
+            None,
+            "branch protection must require pull requests with zero or one approving reviews",
+        ),
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": False, "required_approving_review_count": 1},
+            "branch protection must require approval after the last push",
+        ),
+    ],
+)
+def test_summarize_github_repository_governance_rejects_unsupported_approval_rules(pull_request_reviews, issue):
+    protection = _branch_protection()
+    if pull_request_reviews is None:
+        protection.pop("required_pull_request_reviews")
+    else:
+        protection["required_pull_request_reviews"] = pull_request_reviews
+    opener = _FakeGitHubOpener(
+        {
+            "/repos/owner/cachet": _repository(private=False),
+            "/repos/owner/cachet/branches/main/protection": protection,
+            "/repos/owner/cachet/pulls?state=open&per_page=100": [],
+        }
+    )
+
+    summary = summarize_github_repository_governance(
+        GitHubRepositoryConfig("owner/cachet", "secret-token"), opener=opener
+    )
+
+    assert summary["ok"] is False
+    assert issue in summary["issues"]
+
+
 def test_summarize_github_repository_governance_requires_pr_merge_hygiene():
     repository = _repository(private=False)
     repository["allow_squash_merge"] = False

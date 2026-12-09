@@ -786,6 +786,70 @@ def test_build_release_bundle_rejects_pr_evidence_for_different_github_repositor
         )
 
 
+def test_build_release_bundle_accepts_zero_required_approvals_in_github_governance(tmp_path):
+    artifacts = _write_release_ready_artifacts(tmp_path / "sources")
+    github_governance_record = _github_governance_cli_record(ok=True)
+    github_governance_record["summary"]["branch_protection"]["required_pull_request_reviews"] = {
+        "dismiss_stale_reviews": True,
+        "require_last_push_approval": False,
+        "required_approving_review_count": 0,
+    }
+    github_governance = _write_json(tmp_path / "zero-approval-github-governance.json", github_governance_record)
+
+    bundle = build_release_bundle(
+        v1_benchmark_json=artifacts["v1"],
+        storage_benchmark_json=artifacts["storage"],
+        engine_probe_jsons=(artifacts["vllm"], artifacts["sglang"]),
+        engine_actions_jsons=(artifacts["vllm_actions"], artifacts["sglang_actions"]),
+        github_governance_json=github_governance,
+        output_dir=tmp_path / "zero-approval-bundle",
+    )
+
+    assert "github_governance" in {artifact.role for artifact in bundle.artifacts}
+
+
+@pytest.mark.parametrize(
+    ("pull_request_reviews", "message"),
+    [
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": True, "required_approving_review_count": 2},
+            "required_approving_review_count must be 0 or 1",
+        ),
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": True, "required_approving_review_count": True},
+            "required_approving_review_count must be 0 or 1",
+        ),
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": False, "required_approving_review_count": 0.0},
+            "required_approving_review_count must be 0 or 1",
+        ),
+        (
+            {"dismiss_stale_reviews": None, "require_last_push_approval": None, "required_approving_review_count": None},
+            "required_approving_review_count must be 0 or 1",
+        ),
+        (
+            {"dismiss_stale_reviews": True, "require_last_push_approval": False, "required_approving_review_count": 1},
+            "require_last_push_approval must be true when one approving review is required",
+        ),
+    ],
+)
+def test_build_release_bundle_rejects_unsupported_github_approval_rules(tmp_path, pull_request_reviews, message):
+    artifacts = _write_release_ready_artifacts(tmp_path / "sources")
+    github_governance_record = _github_governance_cli_record(ok=True)
+    github_governance_record["summary"]["branch_protection"]["required_pull_request_reviews"] = pull_request_reviews
+    github_governance = _write_json(tmp_path / "approval-github-governance.json", github_governance_record)
+
+    with pytest.raises(ValueError, match=message):
+        build_release_bundle(
+            v1_benchmark_json=artifacts["v1"],
+            storage_benchmark_json=artifacts["storage"],
+            engine_probe_jsons=(artifacts["vllm"], artifacts["sglang"]),
+            engine_actions_jsons=(artifacts["vllm_actions"], artifacts["sglang_actions"]),
+            github_governance_json=github_governance,
+            output_dir=tmp_path / "approval-bundle",
+        )
+
+
 def test_build_release_bundle_rejects_inconsistent_allowed_open_pull_request_summary(tmp_path):
     artifacts = _write_release_ready_artifacts(tmp_path / "sources")
     github_governance_record = _github_governance_cli_record(ok=True)
@@ -4927,7 +4991,7 @@ def _github_governance_cli_record(*, ok: bool):
             "required_pull_request_reviews": {
                 "dismiss_stale_reviews": ok,
                 "require_last_push_approval": ok,
-                "required_approving_review_count": 1 if ok else 0,
+                "required_approving_review_count": 1 if ok else None,
             },
             "required_linear_history": ok,
             "required_conversation_resolution": ok,
