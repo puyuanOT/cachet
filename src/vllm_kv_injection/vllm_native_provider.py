@@ -779,7 +779,7 @@ class DocumentKVNativeProvider:
         self._layer_mapping_inspection = inspection
 
     def start_load_kv(self, forward_context: object, **kwargs: object) -> None:
-        del forward_context, kwargs
+        del kwargs
         loads = self._metadata.loads
         if not loads:
             return
@@ -788,6 +788,10 @@ class DocumentKVNativeProvider:
         self._begin_step_timing(loads)
         if self._cold_load_strategy == "layerwise":
             loads = self._start_layerwise_loads(loads)
+            if _replays_full_cuda_graph(forward_context):
+                # A full-graph replay runs attention inside the graph, so vLLM never
+                # calls wait_for_layer_load; the KV must be in place before it starts.
+                self._finish_layerwise_job()
         for index, load in enumerate(loads):
             load_identity = _load_identity(load)
             loaded_identities = self._loaded_load_identities.setdefault(load.request_id, set())
@@ -3480,6 +3484,11 @@ def _layout_key_position_encoding(layout: object) -> KVKeyPositionEncoding:
         ),
     )
     return KVKeyPositionEncoding(getattr(value, "value", value))
+
+
+def _replays_full_cuda_graph(forward_context: object) -> bool:
+    mode = getattr(forward_context, "cudagraph_runtime_mode", None)
+    return getattr(mode, "name", None) == "FULL"
 
 
 def _rope_cos_sin_for_load(

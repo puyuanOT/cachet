@@ -353,7 +353,15 @@ def test_layerwise_job_failure_reaches_the_waiting_layer(tmp_path):
     assert isinstance(job.wait(), ValueError)
 
 
-def load_through_connector(tmp_path, monkeypatch, *, strategy: str, fraction: str | None = None):
+def load_through_connector(
+    tmp_path,
+    monkeypatch,
+    *,
+    strategy: str,
+    fraction: str | None = None,
+    forward_context=None,
+    wait_layers: bool = True,
+):
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", strategy)
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_READERS", "2")
     if fraction is None:
@@ -379,9 +387,12 @@ def load_through_connector(tmp_path, monkeypatch, *, strategy: str, fraction: st
     }
     connector.register_kv_caches(caches)
     connector.bind_connector_metadata(meta)
-    connector.start_load_kv(SimpleNamespace())
-    for layer_name in caches:
-        connector.wait_for_layer_load(layer_name)
+    connector.start_load_kv(SimpleNamespace() if forward_context is None else forward_context)
+    if wait_layers:
+        for layer_name in caches:
+            connector.wait_for_layer_load(layer_name)
+    else:
+        assert provider._layerwise_job is None
     connector.wait_for_save()
     connector.clear_connector_metadata()
     records = [json.loads(line) for line in telemetry_path.read_text(encoding="utf-8").splitlines()]
@@ -402,6 +413,24 @@ def test_cold_load_strategies_inject_the_same_kv_as_the_serial_path(tmp_path, mo
     assert record["cold_load"]["strategy"] == strategy
     assert record["cold_load"]["configured_strategy"] == strategy
     assert record["counts"]["layers_loaded"] == NUM_LAYERS
+
+
+def test_layerwise_load_finishes_before_a_full_cuda_graph_replay(tmp_path, monkeypatch):
+    _, expected, _ = load_through_connector(tmp_path / "serial", monkeypatch, strategy="serial")
+    full_graph = SimpleNamespace(cudagraph_runtime_mode=SimpleNamespace(name="FULL"))
+
+    _, observed, records = load_through_connector(
+        tmp_path / "layerwise",
+        monkeypatch,
+        strategy="layerwise",
+        forward_context=full_graph,
+        wait_layers=False,
+    )
+
+    for layer_name, cache in expected.items():
+        assert torch.equal(observed[layer_name], cache)
+    (record,) = records
+    assert record["success"] is True
 
 
 def test_serial_telemetry_has_no_cold_load_block_by_default(tmp_path, monkeypatch):
