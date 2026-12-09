@@ -19,9 +19,14 @@
   `benchmark_runner merge-isolated` subcommand (full record by default,
   `--sanitize-evidence` for the sanitized form; the library
   `merge_isolated_benchmark_run_records` gains `sanitize_evidence`, still
-  defaulting to sanitized), gates the comparison on latency
+  defaulting to sanitized), gates the latency evidence
   under the publication policy, and writes the plan-execution record the strict
-  release bundle requires. Plans gain `--isolated-arm-jobs`,
+  release bundle requires. The gate checks that the evidence is complete and
+  cold-read attested, not that the cache is faster: in the 0.3.0 release runs
+  (BF16 handoffs, 54 rows per dataset), the cache arm's median time to first
+  token was 0.66–0.84× of baseline prefill on L4 for biography, HotpotQA, and
+  MuSiQue (379–2,924 prompt tokens) and 1.22× on 19K-token NIAH prompts
+  (A10G: 0.71–0.72× and 1.03×). Plans gain `--isolated-arm-jobs`,
   `--benchmark-handoff-cache-method`, `--benchmark-handoff-segment-per-document`,
   and `--benchmark-handoff-generator-version`; generated bundles write their
   artifact identity (`--artifact-identity-output-json`); cache-state
