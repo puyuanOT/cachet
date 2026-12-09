@@ -28,7 +28,10 @@ recompute.
 Sidecars hold per-chunk SHA-256 digests and name the layer-major shadow. They are
 written next to each payload by ``python -m vllm_kv_injection.cold_load`` and are
 accepted only when their whole-payload SHA-256 equals the handoff's
-``payload_checksum``.
+``payload_checksum``. The loader never recomputes that whole-payload hash, so the
+chunk digests are trusted as the builder wrote them: whoever can rewrite a sidecar
+can substitute payload bytes. Carrying the digests in the handoff record would close
+that gap.
 """
 
 from __future__ import annotations
