@@ -11,7 +11,7 @@ Running these commands as Databricks jobs is covered in
 
 ## Benchmark Contract
 
-- The V1 surface targets Biography, HotpotQA, MusiQue, and NIAH with Qwen3 4B
+- The V1 surface targets Biography, HotpotQA, MuSiQue, and NIAH with Qwen3 4B
   Instruct, and compares document KV-cache reuse against the no-cache
   `baseline_prefill` arm.
 - `aws-g6-l4` (plain AWS `g6.8xlarge`) is the default and release target.
@@ -288,28 +288,35 @@ The run fails if any planned command fails or the merged evidence gate is not
 ok. The gate covers only the `latency` measurement scope, and it checks that
 the latency evidence is complete, arm-isolated, and cold-read attested, not
 that the cache arm is faster. In the 0.3.0 release runs (54 rows per dataset,
-BF16 handoffs, every load a cold read from local NVMe), the cache arm's median
-time to first token was slower than baseline prefill on the short-prompt
-datasets and faster only on long NIAH prompts:
+one request at a time, unquantized model weights, BF16 handoffs, every load a
+cold read from local disk), the cache arm's median time to first token was
+slower than baseline prefill on the short-prompt datasets and faster only on
+long NIAH prompts. TTFT speedup is baseline median TTFT divided by cache-arm
+median TTFT; below 1× the cache arm is slower.
 
-| Dataset | Mean prompt tokens | L4 TTFT speedup | A10G TTFT speedup |
+| Dataset | Prompt tokens (mean) | L4 TTFT speedup | A10G TTFT speedup |
 | --- | ---: | ---: | ---: |
 | Biography | 379 | 0.66× | 0.71× |
 | HotpotQA | 2,838 | 0.83× | 0.72× |
 | MuSiQue | 2,924 | 0.84× | 0.71× |
-| NIAH | 19,045 | 1.22× | 1.03× |
+| NIAH | 19,045 (8,004–32,759) | 1.22× | 1.03× |
 
-At these lengths baseline prefill reaches its first token in 0.09–0.52 s on
-L4, less than the cache arm takes with a cold BF16 load. The 2.7×–7.5× TTFT
-speedups in [`benchmarks/README.md`](../../../benchmarks/README.md) were
-measured on 8K–32K-token synthetic contexts with Q8 payloads; in that campaign,
-BF16 payloads reached a first token at 0.54× the speed of Q8 (16K tokens,
-concurrency 4).
+At the Biography, HotpotQA, and MuSiQue lengths, baseline prefill reaches its
+first token in 0.09–0.52 s on L4, less than the cache arm takes with a cold
+BF16 load (0.14–0.62 s). The campaign in
+[`benchmarks/README.md`](../../../benchmarks/README.md) measured TTFT speedups
+of 2.7×–7.5× at concurrency 1 (1.2×–7.5× across concurrency 1–4) on
+length-controlled 8K–32K-token prompts built from the same four datasets, but
+with bitsandbytes 4-bit weights and Q8 payloads. Its baseline was slower: at
+16K tokens and concurrency 1, campaign prefill took 7.53 s to a first token,
+against a 3.92 s median for NIAH here (median prompt 16,316 tokens). In that
+campaign, BF16 payloads also reached a first token at 0.54× the speed of Q8
+(16K tokens, concurrency 4).
 
 Answer quality is reported from the
 sealed [Quality v2 report](../../../benchmarks/appendix/vllm-0300-quality-v2/README.md),
 where Vanilla does not meet answer-quality non-inferiority on HotpotQA or
-MusiQue. `--max-model-len` defaults to 40960 so the 32K-token NIAH cell fits.
+MuSiQue. `--max-model-len` defaults to 40960 so the 32K-token NIAH cell fits.
 The vLLM provider copies each cache request's payload to the GPU in one piece,
 outside vLLM's memory budget (about 4.5 GiB for a 32K-token NIAH document), so
 release runs default to `--gpu-memory-utilization 0.70`, which 24 GB GPUs (L4,
@@ -326,14 +333,14 @@ The Databricks job runs only the `vanilla_prefill` method.
 ## Dataset Prep And Runner
 
 NIAH has no raw source file. Stage it, together with the other three datasets,
-from the public HotpotQA, MusiQue, and WikiBio sources:
+from the public HotpotQA, MuSiQue, and WikiBio sources:
 
 ```bash
 python -m cachet.benchmark_dataset_sources --output-dir /data/raw
 ```
 
 The NIAH grid comes from `build_quality_v2_niah_records` over every HotpotQA,
-then MusiQue, source paragraph in file order, with prompt tokens counted by the
+then MuSiQue, source paragraph in file order, with prompt tokens counted by the
 Qwen3 tokenizer at revision `cdbee75f17c01a7cc42f958dc650907174af0554`.
 Staging needs `pyarrow` and `transformers`, plus `huggingface_hub` unless
 `--hotpotqa-parquet`, `--musique-jsonl`, and `--wikibio-zip` point at local
