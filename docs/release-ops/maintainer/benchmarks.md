@@ -413,6 +413,12 @@ matched document prefix, in whole blocks, and leaves the rest for vLLM to
 recompute. Recomputed tokens attend across the full prompt, so a partial load is
 a different method for answer quality.
 
+A full load reads and verifies all of the payload's bytes under every strategy
+(from the layer-major copy for `layerwise`), including the tail past the last
+whole block, which vLLM recomputes. Its cold-read attestation therefore covers
+the whole payload, as the release gate requires. A partial load under `parallel`
+or `layerwise` reads only the blocks it injects and does not attest a cold read.
+
 `parallel` and `layerwise` read a sidecar written next to each payload:
 
 ```bash
@@ -489,6 +495,9 @@ defined in [vLLM Release Benchmark](#vllm-release-benchmark):
 - The first run also timed evicting pages the previous strategy had left
   resident. Its times were higher, and it also ranked `layerwise` above
   `parallel` at both reader counts.
+- Both runs predate full loads reading the payload tail. A load that ended on a
+  chunk boundary skipped the tail past the last whole block (at most 2.2 MB), so
+  21 loads per `parallel` run and 3 per `layerwise` run were not attested cold.
 
 ## Storage-Reader Benchmark
 

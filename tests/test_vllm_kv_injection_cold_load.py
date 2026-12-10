@@ -270,6 +270,27 @@ def test_parallel_reads_only_the_chunks_covering_the_token_range(tmp_path):
     assert stats["bytes_read"] == 4 * BYTES_PER_TOKEN
 
 
+def test_parallel_whole_payload_reads_every_chunk_but_copies_only_the_range(tmp_path):
+    path = write_payload(tmp_path)
+    sidecar = build_sidecar(path)
+    io = ColdLoadIO(device=None, readers=3, slot_bytes=16)
+    destination = torch.zeros(4 * BYTES_PER_TOKEN, dtype=torch.uint8)
+
+    stats = parallel_to_device(
+        path,
+        sidecar=sidecar,
+        token_start=0,
+        token_count=4,
+        io=io,
+        destination=destination,
+        whole_payload=True,
+    )
+
+    assert bytes(destination.tolist()) == PAYLOAD[:32]
+    assert stats["chunks"] == 3
+    assert stats["bytes_read"] == len(PAYLOAD)
+
+
 def test_parallel_rejects_a_chunk_that_does_not_match_its_digest(tmp_path):
     path = write_payload(tmp_path)
     sidecar = build_sidecar(path)
@@ -452,6 +473,19 @@ def test_page_cache_eviction_time_is_recorded_for_every_strategy(tmp_path, monke
     assert record["timings_ns"]["page_cache_evict"] > 0
 
 
+@pytest.mark.parametrize("strategy", ["serial", "split", "pipelined", "parallel", "layerwise"])
+def test_full_loads_attest_a_cold_read_of_the_whole_payload(tmp_path, monkeypatch, strategy):
+    monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", "1")
+
+    matched, _, records = load_through_connector(tmp_path, monkeypatch, strategy=strategy)
+
+    assert matched < TOTAL_TOKENS
+    (record,) = [record for record in records if record.get("event") == "load_request"]
+    attestation = record["cache_state_attestation"]
+    assert attestation["bytes_read"] == attestation["expected_bytes"] == len(PAYLOAD)
+    assert attestation["cold_read_attested"] is True
+
+
 @pytest.mark.parametrize("strategy", ["serial", "parallel", "layerwise"])
 def test_partial_loads_inject_only_the_leading_blocks(tmp_path, monkeypatch, strategy):
     _, full, _ = load_through_connector(tmp_path / "full", monkeypatch, strategy="serial")
@@ -470,6 +504,8 @@ def test_partial_loads_inject_only_the_leading_blocks(tmp_path, monkeypatch, str
     assert record["counts"]["source_token_start"] == 0
     assert record["counts"]["token_count"] == 2
     assert record["cold_load"]["partial_load_fraction"] == 0.5
+    expected_bytes_read = len(PAYLOAD) if strategy == "serial" else 2 * BYTES_PER_TOKEN
+    assert record["cache_state_attestation"]["bytes_read"] == expected_bytes_read
 
 
 def test_streamed_strategy_refuses_a_sidecar_for_other_bytes(tmp_path, monkeypatch):

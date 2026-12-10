@@ -494,8 +494,13 @@ def parallel_to_device(
     token_count: int,
     io: ColdLoadIO,
     destination: Any,
+    whole_payload: bool = False,
 ) -> dict[str, int]:
-    """Read the chunks covering a token range concurrently, verify each, copy the range."""
+    """Read the chunks covering a token range concurrently, verify each, copy the range.
+
+    ``whole_payload`` reads and verifies every chunk, as the serial path reads the
+    whole file, so a cold-read attestation covers the payload and not just the range.
+    """
 
     bytes_per_token = sidecar.bytes_per_token
     chunk_tokens = sidecar.token_chunk_tokens
@@ -507,8 +512,10 @@ def parallel_to_device(
         raise ValueError("cold-load token range exceeds the payload")
     keep_start = token_start * bytes_per_token
     keep_end = token_end * bytes_per_token
-    first_chunk = token_start // chunk_tokens
-    last_chunk = -(-token_end // chunk_tokens)
+    if whole_payload:
+        first_chunk, last_chunk = 0, _chunk_count(sidecar.total_tokens, chunk_tokens)
+    else:
+        first_chunk, last_chunk = token_start // chunk_tokens, _chunk_count(token_end, chunk_tokens)
     stats = {"read_ns": 0, "hash_ns": 0, "chunks": 0, "bytes_read": 0}
     io.follow_current_stream()
     fd = os.open(path, os.O_RDONLY)
@@ -556,7 +563,8 @@ class LayerwiseItem:
     """One load served from a layer-major shadow.
 
     ``inject`` receives a layer index and that layer's bytes for the load's token
-    range on the device, and runs on the side stream.
+    range on the device, and runs on the side stream. ``whole_payload`` reads and
+    verifies every chunk of each layer, as in :func:`parallel_to_device`.
     """
 
     request_id: str
@@ -565,6 +573,7 @@ class LayerwiseItem:
     token_start: int
     token_count: int
     inject: Callable[[int, Any], None]
+    whole_payload: bool = False
     stats: dict[str, int] = field(
         default_factory=lambda: {"read_ns": 0, "hash_ns": 0, "chunks": 0, "bytes_read": 0, "pieces": 0}
     )
@@ -632,8 +641,11 @@ class LayerwiseJob:
                 chunks_per_piece = max(1, slot_bytes // (chunk_tokens * per_layer))
                 if chunk_tokens * per_layer > slot_bytes:
                     raise ValueError("cold-load layer chunks do not fit in one host slot")
-                first_chunk = item.token_start // chunk_tokens
-                last_chunk = -(-(item.token_start + item.token_count) // chunk_tokens)
+                if item.whole_payload:
+                    first_chunk, last_chunk = 0, _chunk_count(sidecar.total_tokens, chunk_tokens)
+                else:
+                    first_chunk = item.token_start // chunk_tokens
+                    last_chunk = _chunk_count(item.token_start + item.token_count, chunk_tokens)
                 for chunk_start in range(first_chunk, last_chunk, chunks_per_piece):
                     chunk_end = min(chunk_start + chunks_per_piece, last_chunk)
                     token_start = chunk_start * chunk_tokens

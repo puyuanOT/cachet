@@ -1567,6 +1567,7 @@ class DocumentKVNativeProvider:
                     token_count=load.token_count,
                     io=io,
                     destination=destination,
+                    whole_payload=self._partial_load_fraction >= 1.0,
                 )
                 checksum_scans = stats["chunks"]
             io.join_current_stream()
@@ -1809,6 +1810,7 @@ class DocumentKVNativeProvider:
                 token_start=load.source_token_start,
                 token_count=token_count,
                 inject=inject,
+                whole_payload=self._partial_load_fraction >= 1.0,
             ),
             residency=residency,
             layer_targets=sum(len(layer_targets) for layer_targets in targets.values()),
