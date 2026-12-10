@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.3.1
+
+- vLLM release benchmark: release runs load every payload with the
+  `layerwise` cold-load strategy and 8 readers, and the runner drops each
+  cache request's payload files from the page cache before sending it, outside
+  the request's latency timings, instead of the provider evicting inside the
+  measured load. In the 0.3.1 release runs (BF16 handoffs, 54 rows per dataset,
+  every cache load cold-attested), the cache arm's median TTFT speedup over
+  baseline prefill (baseline median TTFT divided by cache-arm median TTFT) on
+  L4 was 1.01× on Biography, 3.26× on HotpotQA, 3.32× on MuSiQue, and 5.57× on
+  NIAH, against 0.66×, 0.83×, 0.84×, and 1.22× in 0.3.0; A10G measured 1.01×,
+  2.32×, 2.25×, and 3.82× (0.71×, 0.72×, 0.71×, and 1.03× in 0.3.0).
+  `--release-cold-load-strategy` and `--release-cold-load-readers` (also
+  through `cachet-vllm-smoke-databricks-job`) declare another configuration for
+  comparison runs. Release servers pin the declared strategy, readers, and a
+  full load over the job's environment, the release metadata records them and
+  `page_cache_eviction: before_each_request`, and the run fails if any
+  successful cache load used another strategy or reader count.
+- Experimental vLLM cold-load strategies: `DOCUMENT_KV_COLD_LOAD_STRATEGY`
+  selects `split`, `pipelined`, `parallel`, or `layerwise` cold reads, and
+  `DOCUMENT_KV_COLD_LOAD_READERS` sets the reader threads; the default stays
+  `serial`. `parallel` and `layerwise` verify each chunk against a digest in a
+  `.coldload.json` sidecar (schema `cachet.cold_load_sidecar.v2`) that
+  `python -m vllm_kv_injection.cold_load` builds next to each payload;
+  `layerwise` reads a layer-major copy of the payload and holds each attention
+  layer in `wait_for_layer_load` until its KV is in place.
+  `DOCUMENT_KV_PARTIAL_LOAD_FRACTION` loads a block-aligned prefix and leaves
+  the rest for vLLM to recompute. Load telemetry gains a `cold_load` block, and
+  the provider writes per-step GPU timing records.
+- Handoffs generated with `--payload-chunk-checksums` carry
+  `handle.payload_chunk_checksum`: the token and layer chunk sizes and a
+  SHA-256 over the payload's chunk digests (`PayloadChunkChecksum` and
+  `payload_chunk_digests_sha256` in `document_kv_cache.engine_protocol`).
+  `parallel` and `layerwise` loads accept a sidecar only when its digests hash
+  to it and fail without it; `serial`, `split`, and `pipelined` loads still
+  hash the whole payload. Records without it serialize as before.
+- `DOCUMENT_KV_EVICT_PAGE_CACHE=external` makes the vLLM provider leave
+  page-cache eviction to the caller and only check, with `mincore`, that no
+  page of the file it reads is resident; load records carry
+  `timings_ns.page_cache_check`, and attestation records name the mode in
+  `page_cache_eviction`. The benchmark runner's
+  `--evict-page-cache-before-requests` (`OpenAICompatibleBenchmarkConfig` and
+  `BenchmarkPlanConfig` `evict_page_cache_before_requests`) drops each cache
+  request's payload, sidecar, and layer-major copy from the page cache before
+  sending it, through the new `before_request` hook of `run_benchmark_suite`.
+- Benchmark plans gain `--benchmark-handoff-payload-chunk-checksums` and
+  `--benchmark-handoff-cold-load-sidecars chunk_digests|layer_major`, which
+  adds a `build-<dataset>-cold-load-sidecars` step after each dataset's
+  handoff generation.
+
 ## 0.3.0
 
 - Direct pins refreshed to `poetry-core==2.5.0`, `databricks-sdk==0.170.0`,

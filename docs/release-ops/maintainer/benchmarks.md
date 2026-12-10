@@ -176,7 +176,7 @@ python -m document_kv_cache.benchmark_plan \
   --release-bundle-databricks-run-status-json /data/databricks-run-status-storage.json \
   --release-bundle-databricks-run-status-json /data/databricks-run-status-vllm-engine-probe.json \
   --release-bundle-databricks-run-status-json /data/databricks-run-status-sglang-engine-probe.json \
-  --release-bundle-package-wheel /data/dist/cachet_kv-0.3.0-py3-none-any.whl \
+  --release-bundle-package-wheel /data/dist/cachet_kv-0.3.1-py3-none-any.whl \
   --release-bundle-compatibility-benchmark-json /data/g5-v1-results.json \
   --release-bundle-pr-evidence-json /data/pr-evidence.json \
   --github-governance-output-json /data/github-governance.json \
@@ -318,35 +318,37 @@ load whose sidecar or chunk checksum is missing fails instead, and the gate
 requires every cache request to attest one successful load. The
 gate covers only the `latency` measurement scope, and it checks that
 the latency evidence is complete, arm-isolated, and cold-read attested, not
-that the cache arm is faster. In the 0.3.0 release runs (54 rows per dataset,
-one request at a time, unquantized model weights, BF16 handoffs, every load a
-cold read from local disk), the cache arm's median time to first token was
-slower than baseline prefill on the short-prompt datasets and faster only on
-long NIAH prompts. TTFT speedup is baseline median TTFT divided by cache-arm
-median TTFT; below 1× the cache arm is slower. In those runs the provider
-dropped each payload's pages inside the measured load, so cache-arm times
-include an eviction that a production cold start does not pay (see
-[Cold-Load Strategies](#cold-load-strategies-experimental)). The release flow
-now evicts before each request instead and loads with `layerwise`, so later
-release numbers are not directly comparable with these.
+that the cache arm is faster. TTFT speedup is baseline median TTFT divided by
+cache-arm median TTFT; below 1× the cache arm is slower. The table compares the
+0.3.0 and 0.3.1 release runs (54 rows per dataset, one request at a time,
+unquantized model weights, BF16 handoffs, every load a cold read from local
+disk). The 0.3.0 runs loaded with `serial` and dropped each payload's pages
+inside the measured load, an eviction that a production cold start does not pay
+(see [Cold-Load Strategies](#cold-load-strategies-experimental)); the cache arm
+was slower than baseline prefill on the short-prompt datasets and faster only on
+long NIAH prompts. The 0.3.1 runs evict before each request and load with
+`layerwise` and 8 readers.
 
-| Dataset | Prompt tokens, mean (range) | L4 TTFT speedup | A10G TTFT speedup |
-| --- | ---: | ---: | ---: |
-| Biography | 379 | 0.66× | 0.71× |
-| HotpotQA | 2,838 | 0.83× | 0.72× |
-| MuSiQue | 2,924 | 0.84× | 0.71× |
-| NIAH | 19,045 (8,004–32,759) | 1.22× | 1.03× |
+| Dataset | Prompt tokens, mean (range) | L4, 0.3.0 | L4, 0.3.1 | A10G, 0.3.0 | A10G, 0.3.1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Biography | 379 | 0.66× | 1.01× | 0.71× | 1.01× |
+| HotpotQA | 2,838 | 0.83× | 3.26× | 0.72× | 2.32× |
+| MuSiQue | 2,924 | 0.84× | 3.32× | 0.71× | 2.25× |
+| NIAH | 19,045 (8,004–32,759) | 1.22× | 5.57× | 1.03× | 3.82× |
 
 At the Biography, HotpotQA, and MuSiQue lengths, baseline prefill reaches its
-first token in 0.09–0.52 s on L4, less than the cache arm takes with a cold
-BF16 load (0.14–0.62 s). The campaign in
+first token in 0.09–0.53 s on L4, and the 0.3.1 cache arm in 0.09–0.16 s
+(0.14–0.62 s in 0.3.0). Biography's paired 95% interval on L4 (0.99×–1.05×)
+includes parity. On the 32K-token NIAH cell the 0.3.1 cache arm's median TTFT is
+1.48 s against 11.14 s for prefill; its 4.82 GB payload loads in about 1.36 s,
+at the disk's parallel read rate (see [L4 Results](#l4-results)). The campaign in
 [`benchmarks/README.md`](../../../benchmarks/README.md) measured TTFT speedups
 of 2.7×–7.5× at concurrency 1 (1.2×–7.5× across concurrency 1–4) on
 length-controlled 8K–32K-token prompts built from the same four datasets, but
 with bitsandbytes 4-bit weights and Q8 payloads. Its baseline was slower: at
 16K tokens and concurrency 1, campaign prefill took a 7.53 s median to a first
-token, against a 3.92 s median for NIAH on L4 here (median prompt 16,316
-tokens). In that
+token, against a 3.92 s median for NIAH on L4 in the 0.3.0 release runs (median
+prompt 16,316 tokens). In that
 campaign, BF16 payloads also reached a first token at 0.54× the speed of Q8
 (16K tokens, concurrency 4).
 
@@ -430,8 +432,9 @@ python -m document_kv_cache.benchmark_runner \
 The vLLM provider can load cold payloads with experimental strategies, selected
 by `DOCUMENT_KV_COLD_LOAD_STRATEGY` in the vLLM server environment. They are
 off by default. The release benchmark loads with `layerwise` and 8 readers
-(see [vLLM Release Benchmark](#vllm-release-benchmark)), but every published
-number so far uses `serial`.
+(see [vLLM Release Benchmark](#vllm-release-benchmark)) from 0.3.1; the 0.3.0
+release runs and the campaign in
+[`benchmarks/README.md`](../../../benchmarks/README.md) used `serial`.
 A strategy applies only to merged, raw-KV, token-major payloads read from a
 local path with the payload cache disabled; other loads keep the serial path.
 
