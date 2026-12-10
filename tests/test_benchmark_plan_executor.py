@@ -458,6 +458,17 @@ def test_execute_benchmark_job_plan_rejects_unsupported_experiment_keys():
         execute_benchmark_job_plan(plan, dry_run=True)
 
 
+def test_execute_benchmark_job_plan_checks_the_page_cache_eviction_experiment_flag():
+    command = (sys.executable, "-c", "pass")
+    for value in (True, False):
+        plan = {**plan_for(command), "experiment": {"evict_page_cache_before_requests": value}}
+        assert execute_benchmark_job_plan(plan, dry_run=True)[0].ok
+
+    plan = {**plan_for(command), "experiment": {"evict_page_cache_before_requests": "yes"}}
+    with pytest.raises(ValueError, match="evict_page_cache_before_requests must be a boolean"):
+        execute_benchmark_job_plan(plan, dry_run=True)
+
+
 def test_execute_benchmark_job_plan_rejects_unpaired_rope_experiment():
     plan = {
         **plan_for((sys.executable, "-c", "pass")),

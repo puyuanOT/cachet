@@ -1,9 +1,11 @@
 import json
 import math
+import os
 import threading
 import time
 from dataclasses import replace
 from hashlib import sha256
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,7 +14,10 @@ from document_kv_cache.benchmark_gates import (
     evaluate_benchmark_evidence_gate,
 )
 
+import document_kv_cache.benchmark_runner as benchmark_runner_module
 from document_kv_cache.benchmark_runner import (
+    _PageCacheEvictor,
+    _request_payload_paths,
     BENCHMARK_RUN_RECORD_TYPE,
     BenchmarkEngineRequest,
     BenchmarkGeneration,
@@ -1774,6 +1779,213 @@ def test_run_benchmark_suite_records_engine_errors_without_aborting():
     assert cache_measurement.error == "engine unavailable"
     assert cache_measurement.metadata == {"error_type": "RuntimeError"}
     assert result.comparisons[0].ttft_speedup is None
+
+
+def test_before_request_runs_ahead_of_every_warmup_and_measured_request():
+    suite = BenchmarkSuite(suite_id="v1-smoke", examples=(example(),))
+    events: list[tuple[str, str, str]] = []
+
+    class OrderedEngine(RecordingEngine):
+        def generate(self, request):
+            events.append(("generate", request.arm.arm_id, request.suite_id))
+            return super().generate(request)
+
+    result = run_benchmark_suite(
+        suite,
+        {BASELINE_PREFILL_ARM: OrderedEngine(), CACHE_REUSE_ARM: OrderedEngine()},
+        repeats=2,
+        warmups=1,
+        before_request=lambda request: events.append(
+            ("before", request.arm.arm_id, request.suite_id)
+        ),
+    )
+
+    assert len(events) == 2 * (2 + 4)
+    for before, generate in zip(events[0::2], events[1::2]):
+        assert before[0] == "before" and generate[0] == "generate"
+        assert before[1:] == generate[1:]
+    assert sum(suite_id == "v1-smoke:warmup" for _, _, suite_id in events) == 4
+    assert all(measurement.ok for measurement in result.measurements)
+    assert {measurement.ttft_seconds for measurement in result.measurements} == {1.0, 4.0}
+
+
+def test_before_request_failure_is_recorded_as_that_requests_error():
+    suite = BenchmarkSuite(suite_id="v1-smoke", examples=(example(),))
+    cache = RecordingEngine()
+
+    def before_request(request):
+        if request.arm.uses_cache:
+            raise ValueError("payload is not a local file")
+
+    result = run_benchmark_suite(
+        suite,
+        {BASELINE_PREFILL_ARM: RecordingEngine(), CACHE_REUSE_ARM: cache},
+        before_request=before_request,
+    )
+    cache_measurement = next(
+        measurement for measurement in result.measurements if measurement.arm_id == CACHE_REUSE_ARM
+    )
+
+    assert cache.requests == []
+    assert cache_measurement.error == "payload is not a local file"
+    assert cache_measurement.metadata == {"error_type": "ValueError"}
+
+
+def test_request_payload_paths_find_the_payload_and_its_cold_load_files(tmp_path):
+    payload = tmp_path / "req-1.kv"
+    payload.write_bytes(b"kv")
+    sidecar = tmp_path / "req-1.kv.coldload.json"
+    sidecar.write_text("{}", encoding="utf-8")
+    shadow = tmp_path / "req-1.kv.layer-major"
+    shadow.write_bytes(b"kv")
+    handoff_json = tmp_path / "req-1.handoff.json"
+    handoff_json.write_text(
+        json.dumps({"payload_source": {"uri": f"disk:{payload}"}}), encoding="utf-8"
+    )
+    everything = (payload, sidecar, shadow)
+
+    assert _request_payload_paths({DOCUMENT_KV_PAYLOAD_URI_PARAM: str(payload)}) == everything
+    assert _request_payload_paths({DOCUMENT_KV_HANDOFF_JSON_PARAM: str(handoff_json)}) == everything
+    assert (
+        _request_payload_paths(
+            {DOCUMENT_KV_HANDOFF_RECORD_PARAM: {"payload_source": {"uri": str(payload)}}}
+        )
+        == everything
+    )
+    assert (
+        _request_payload_paths(
+            {
+                DOCUMENT_KV_PAYLOAD_URI_PARAM: f"disk:{payload}",
+                DOCUMENT_KV_HANDOFF_JSON_PARAM: str(tmp_path / "unread.json"),
+            }
+        )
+        == everything
+    )
+    sidecar.unlink()
+    shadow.unlink()
+    assert _request_payload_paths({DOCUMENT_KV_PAYLOAD_URI_PARAM: str(payload)}) == (payload,)
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    (
+        ({}, "has no handoff to evict"),
+        ({DOCUMENT_KV_HANDOFF_RECORD_PARAM: {"payload_source": {}}}, "has no payload URI"),
+        ({DOCUMENT_KV_HANDOFF_RECORD_PARAM: ["not", "a", "record"]}, "has no payload URI"),
+        ({DOCUMENT_KV_PAYLOAD_URI_PARAM: "missing.kv"}, "is not a local file"),
+    ),
+)
+def test_request_payload_paths_reject_requests_without_a_local_payload(params, message):
+    with pytest.raises(ValueError, match=message):
+        _request_payload_paths(params)
+
+
+def test_page_cache_evictor_flushes_once_then_drops_each_cache_request_file(tmp_path, monkeypatch):
+    payload = tmp_path / "req-1.kv"
+    payload.write_bytes(b"kv")
+    shadow = tmp_path / "req-1.kv.layer-major"
+    shadow.write_bytes(b"kv")
+    advised: list[tuple[int, int, int, int]] = []
+    syncs: list[int] = []
+    monkeypatch.setattr(
+        os,
+        "posix_fadvise",
+        lambda fd, offset, length, advice: advised.append(
+            (os.fstat(fd).st_ino, offset, length, advice)
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising=False)
+    monkeypatch.setattr(os, "sync", lambda: syncs.append(1))
+    cache_request = SimpleNamespace(
+        arm=SimpleNamespace(requires_cachet_handoff=True),
+        kv_transfer_params={DOCUMENT_KV_PAYLOAD_URI_PARAM: str(payload)},
+    )
+    baseline_request = SimpleNamespace(
+        arm=SimpleNamespace(requires_cachet_handoff=False),
+        kv_transfer_params={},
+    )
+    evictor = _PageCacheEvictor()
+
+    evictor(baseline_request)
+    assert advised == [] and syncs == []
+    evictor(cache_request)
+    evictor(cache_request)
+
+    assert syncs == [1]
+    files = (payload.stat().st_ino, shadow.stat().st_ino)
+    assert advised == [(inode, 0, 0, 4) for inode in files * 2]
+
+
+def test_page_cache_evictor_without_fadvise_only_checks_the_payload(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "posix_fadvise", raising=False)
+    syncs: list[int] = []
+    monkeypatch.setattr(os, "sync", lambda: syncs.append(1))
+    payload = tmp_path / "req-1.kv"
+    payload.write_bytes(b"kv")
+
+    def request(uri):
+        return SimpleNamespace(
+            arm=SimpleNamespace(requires_cachet_handoff=True),
+            kv_transfer_params={DOCUMENT_KV_PAYLOAD_URI_PARAM: uri},
+        )
+
+    _PageCacheEvictor()(request(str(payload)))
+    with pytest.raises(ValueError, match="is not a local file"):
+        _PageCacheEvictor()(request(str(tmp_path / "missing.kv")))
+    assert syncs == []
+
+
+def test_openai_benchmark_evicts_before_requests_only_when_configured(tmp_path, monkeypatch):
+    path = tmp_path / "biography.jsonl"
+    path.write_text(
+        json.dumps({"query": "Who wrote notes?", "documents": ["Ada wrote notes."], "answer": "Ada Lovelace"})
+        + "\n",
+        encoding="utf-8",
+    )
+    evicted: list[str] = []
+
+    class RecordingEvictor:
+        def __call__(self, request):
+            evicted.append(request.arm.arm_id)
+
+    monkeypatch.setattr(benchmark_runner_module, "_PageCacheEvictor", RecordingEvictor)
+
+    def run(**overrides):
+        return run_openai_compatible_v1_benchmark(
+            OpenAICompatibleBenchmarkConfig(
+                suite_id="v1-openai",
+                dataset_paths={"biography": path},
+                base_url="http://baseline",
+                **overrides,
+            ),
+            engine_factory=lambda _arm, _config: RecordingEngine(),
+        )
+
+    run()
+    assert evicted == []
+    run(evict_page_cache_before_requests=True)
+    assert evicted == [BASELINE_PREFILL_ARM, CACHE_REUSE_ARM]
+    with pytest.raises(ValueError, match="evict_page_cache_before_requests must be a boolean"):
+        run(evict_page_cache_before_requests="yes")
+
+
+def test_runner_cli_passes_the_page_cache_eviction_flag(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "biography.jsonl"
+    path.write_text("{}\n", encoding="utf-8")
+    configs: list[OpenAICompatibleBenchmarkConfig] = []
+
+    def capture(config):
+        configs.append(config)
+        raise RuntimeError("captured")
+
+    monkeypatch.setattr(benchmark_runner_module, "run_openai_compatible_v1_benchmark", capture)
+    argv = ["--dataset", f"biography={path}", "--base-url", "http://server"]
+
+    assert benchmark_runner_main([*argv, "--evict-page-cache-before-requests"]) == 1
+    assert benchmark_runner_main(argv) == 1
+    assert [config.evict_page_cache_before_requests for config in configs] == [True, False]
+    assert '"error": "captured"' in capsys.readouterr().out
 
 
 def test_run_benchmark_suite_records_empty_message_engine_errors_without_aborting():

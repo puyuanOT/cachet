@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 import threading
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from document_kv_cache.benchmark_runner import _PageCacheEvictor
+from document_kv_cache.benchmarks import DOCUMENT_KV_PAYLOAD_URI_PARAM
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.engine_adapters import (
     build_engine_adapter_request,
@@ -489,6 +494,8 @@ def load_through_connector(
     forward_context=None,
     wait_layers: bool = True,
     chunk_checksum: PayloadChunkChecksum | None = CHUNK_CHECKSUM,
+    before_load=None,
+    loads: int = 1,
 ):
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", strategy)
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_READERS", "2")
@@ -505,27 +512,32 @@ def load_through_connector(
         telemetry_jsonl=str(telemetry_path),
     )
     connector = DocumentKVConnector(provider=provider)
-    request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
-
-    matched, load_async = connector.get_num_new_matched_tokens(request, 0)
-    assert load_async is False
-    block_ids = [5, 7][: matched // 2]
-    connector.update_state_after_alloc(request, AllocatedBlocks(block_ids), matched)
-    meta = connector.build_connector_meta(scheduler_output(block_ids))
     caches = {
         "layer.0": torch.zeros((8, 1, 2, 4), dtype=torch.int8),
         "layer.1": torch.zeros((8, 1, 2, 4), dtype=torch.int8),
     }
-    connector.register_kv_caches(caches)
-    connector.bind_connector_metadata(meta)
-    connector.start_load_kv(SimpleNamespace() if forward_context is None else forward_context)
-    if wait_layers:
-        for layer_name in caches:
-            connector.wait_for_layer_load(layer_name)
-    else:
-        assert provider._layerwise_job is None
-    connector.wait_for_save()
-    connector.clear_connector_metadata()
+    for load_index in range(loads):
+        if before_load is not None:
+            before_load(path)
+        request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
+        matched, load_async = connector.get_num_new_matched_tokens(request, 0)
+        assert load_async is False
+        block_ids = [5, 7][: matched // 2]
+        connector.update_state_after_alloc(request, AllocatedBlocks(block_ids), matched)
+        meta = connector.build_connector_meta(scheduler_output(block_ids))
+        if load_index == 0:
+            connector.register_kv_caches(caches)
+        connector.bind_connector_metadata(meta)
+        connector.start_load_kv(SimpleNamespace() if forward_context is None else forward_context)
+        if wait_layers:
+            for layer_name in caches:
+                connector.wait_for_layer_load(layer_name)
+        else:
+            assert provider._layerwise_job is None
+        connector.wait_for_save()
+        connector.clear_connector_metadata()
+        if load_index + 1 < loads:
+            connector.request_finished(request, block_ids)
     records = [json.loads(line) for line in telemetry_path.read_text(encoding="utf-8").splitlines()]
     return matched, caches, records
 
@@ -594,6 +606,81 @@ def test_full_loads_attest_a_cold_read_of_the_whole_payload(tmp_path, monkeypatc
     attestation = record["cache_state_attestation"]
     assert attestation["bytes_read"] == attestation["expected_bytes"] == len(PAYLOAD)
     assert attestation["cold_read_attested"] is True
+
+
+def evict_like_the_benchmark_runner(path: Path) -> None:
+    request = SimpleNamespace(
+        arm=SimpleNamespace(requires_cachet_handoff=True),
+        kv_transfer_params={DOCUMENT_KV_PAYLOAD_URI_PARAM: str(path)},
+    )
+    _PageCacheEvictor()(request)
+
+
+requires_page_cache_control = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"),
+    reason="page-cache eviction and mincore residency are Linux-only",
+)
+
+
+@requires_page_cache_control
+@pytest.mark.parametrize("strategy", ["serial", "split", "pipelined", "parallel", "layerwise"])
+def test_external_eviction_attests_reads_the_runner_evicted(tmp_path, monkeypatch, strategy):
+    monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", "external")
+    provider_evictions: list[int] = []
+    monkeypatch.setattr(vllm_native_provider, "_evict_file_from_page_cache", provider_evictions.append)
+
+    _, _, records = load_through_connector(
+        tmp_path,
+        monkeypatch,
+        strategy=strategy,
+        before_load=evict_like_the_benchmark_runner,
+    )
+
+    assert provider_evictions == []
+    (record,) = [record for record in records if record.get("event") == "load_request"]
+    attestation = record["cache_state_attestation"]
+    assert attestation["page_cache_eviction"] == "external"
+    assert attestation["page_cache_residency"]["resident_pages"] == 0
+    assert attestation["cold_read_attested"] is True
+    assert "page_cache_evict" not in record["timings_ns"]
+    assert record["timings_ns"]["page_cache_check"] > 0
+
+
+@requires_page_cache_control
+@pytest.mark.parametrize("strategy", ["serial", "split", "pipelined", "parallel", "layerwise"])
+def test_external_eviction_attests_a_payload_the_same_server_loads_again(tmp_path, monkeypatch, strategy):
+    # A release warmup and its measured request load the same payload in one
+    # server; the runner's eviction cannot drop pages the server still maps.
+    monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", "external")
+
+    _, _, records = load_through_connector(
+        tmp_path,
+        monkeypatch,
+        strategy=strategy,
+        before_load=evict_like_the_benchmark_runner,
+        loads=2,
+    )
+
+    attestations = [
+        record["cache_state_attestation"] for record in records if record.get("event") == "load_request"
+    ]
+    assert [attestation["page_cache_residency"]["resident_pages"] for attestation in attestations] == [0, 0]
+    assert [attestation["cold_read_attested"] for attestation in attestations] == [True, True]
+
+
+@requires_page_cache_control
+@pytest.mark.parametrize("strategy", ["serial", "split", "pipelined", "parallel", "layerwise"])
+def test_external_eviction_does_not_attest_a_read_nobody_evicted(tmp_path, monkeypatch, strategy):
+    monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", "external")
+
+    _, _, records = load_through_connector(tmp_path, monkeypatch, strategy=strategy)
+
+    (record,) = [record for record in records if record.get("event") == "load_request"]
+    attestation = record["cache_state_attestation"]
+    assert attestation["eviction_requested"] is True
+    assert attestation["eviction_succeeded"] is False
+    assert attestation["page_cache_residency"]["resident_pages"] > 0
+    assert attestation["cold_read_attested"] is False
 
 
 @pytest.mark.parametrize("strategy", ["serial", "parallel", "layerwise"])

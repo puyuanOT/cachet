@@ -130,6 +130,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             "draws from N distinct documents instead of repeating one example."
         ),
     )
+    parser.add_argument(
+        "--evict-page-cache-before-requests",
+        action="store_true",
+        help=(
+            "Drop each cache request's local payload files from the OS page cache "
+            "before sending it, outside its latency timings. Serve with "
+            "DOCUMENT_KV_EVICT_PAGE_CACHE=external so the vLLM provider attests "
+            "each read cold only when no payload page is resident."
+        ),
+    )
     parser.add_argument("--seed", type=int)
     parser.add_argument("--generation-seed", type=int)
     parser.add_argument("--warmups", type=int, default=0)
@@ -308,6 +318,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
             generation_seed=args.generation_seed,
             warmups=args.warmups,
+            evict_page_cache_before_requests=args.evict_page_cache_before_requests,
             evidence_policy=args.evidence_policy,
             isolate_arms=args.isolate_arms,
             api_key=args.api_key,

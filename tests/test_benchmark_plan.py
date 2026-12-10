@@ -1,6 +1,6 @@
 import json
 import sys
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -361,6 +361,7 @@ def test_plan_threads_complete_runtime_provenance_to_record_and_runner(tmp_path)
         "repeats": 1,
         "request_parallelism": 1,
         "warmups": 0,
+        "evict_page_cache_before_requests": False,
         "shuffle": False,
         "benchmark_seed": None,
         "generation_seed": None,
@@ -746,6 +747,61 @@ def test_build_v1_benchmark_plan_isolated_arm_jobs_run_each_arm_then_merge(tmp_p
     with pytest.raises(ValueError, match="cannot be written as a shell script"):
         write_benchmark_job_plan_shell(plan, tmp_path / "plan.sh")
     assert not (tmp_path / "plan.sh").exists()
+
+
+@pytest.mark.parametrize("isolated_arm_jobs", (False, True))
+def test_plan_has_every_runner_evict_the_page_cache_before_requests(tmp_path, isolated_arm_jobs):
+    config = BenchmarkPlanConfig(
+        suite_id="v1-g6-l4",
+        dataset_paths=dataset_paths(tmp_path),
+        base_url="http://localhost:8000",
+        benchmark_output_json=str(tmp_path / "results.json"),
+        runtime_id="databricks-run-1",
+        isolated_arm_jobs=isolated_arm_jobs,
+        evict_page_cache_before_requests=True,
+    )
+
+    plan = build_v1_benchmark_plan(config)
+    record = benchmark_job_plan_to_record(plan)
+    runners = plan.arm_benchmark_commands if isolated_arm_jobs else (plan.benchmark_command,)
+    default_plan = build_v1_benchmark_plan(replace(config, evict_page_cache_before_requests=False))
+
+    assert record["experiment"]["evict_page_cache_before_requests"] is True
+    assert runners and all("--evict-page-cache-before-requests" in command.argv for command in runners)
+    assert all(
+        "--evict-page-cache-before-requests" not in command.argv for command in default_plan.commands
+    )
+    with pytest.raises(ValueError, match="evict_page_cache_before_requests must be a boolean"):
+        replace(config, evict_page_cache_before_requests=1)
+
+
+def test_main_plans_runner_page_cache_eviction(capsys, tmp_path):
+    plan_json = tmp_path / "plan.json"
+
+    exit_code = main(
+        [
+            *(
+                argument
+                for dataset in SUPPORTED_V1_DATASETS
+                for argument in ("--raw-dataset", f"{dataset}={tmp_path / 'raw' / f'{dataset}.jsonl'}")
+            ),
+            "--prepared-dir",
+            str(tmp_path / "prepared"),
+            "--base-url",
+            "http://localhost:8000",
+            "--benchmark-output-json",
+            str(tmp_path / "results.json"),
+            "--evict-page-cache-before-requests",
+            "--plan-output-json",
+            str(plan_json),
+        ]
+    )
+
+    assert exit_code == 0, capsys.readouterr().out
+    record = json.loads(plan_json.read_text(encoding="utf-8"))
+    assert record["experiment"]["evict_page_cache_before_requests"] is True
+    (runner,) = [command for command in record["commands"] if command["name"] == "run-benchmark"]
+    assert "--evict-page-cache-before-requests" in runner["argv"]
 
 
 def test_main_rejects_plan_output_sh_for_isolated_arm_jobs(capsys, tmp_path):

@@ -1351,7 +1351,7 @@ def test_native_provider_evicts_page_cache_before_mmap_when_enabled(
         source=StaticHandoffSource(uri_load),
         telemetry_jsonl=str(telemetry_path),
     )
-    assert provider._evict_page_cache is True
+    assert provider._page_cache_eviction == "provider"
     connector = DocumentKVConnector(provider=provider)
     request = SimpleNamespace(request_id="req-1", num_tokens=5, kv_transfer_params={})
 
@@ -1377,7 +1377,96 @@ def test_native_provider_evicts_page_cache_before_mmap_when_enabled(
     assert cache_state["eviction_requested"] is True
     assert cache_state["eviction_succeeded"] is cold
     assert cache_state["cold_read_attested"] is cold
+    assert cache_state["page_cache_eviction"] == "provider"
     assert cache_state["page_cache_residency"] == residency
+
+
+@pytest.mark.parametrize("strategy", ["serial", "split"])
+@pytest.mark.parametrize(
+    ("residency", "cold"),
+    (
+        (_COLD_RESIDENCY, True),
+        ({**_COLD_RESIDENCY, "resident_fraction": 1.0, "resident_pages": 1}, False),
+    ),
+)
+def test_external_page_cache_eviction_checks_residency_without_evicting(
+    tmp_path, monkeypatch, residency, cold, strategy
+):
+    fadvise_calls: list[object] = []
+    sync_calls: list[int] = []
+    measured: list[int] = []
+
+    def fake_residency(fd):
+        measured.append(fd)
+        return dict(residency)
+
+    monkeypatch.setattr(vllm_native_provider, "_page_cache_residency", fake_residency)
+    monkeypatch.setattr(os, "posix_fadvise", lambda *a: fadvise_calls.append(a), raising=False)
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising=False)
+    monkeypatch.setattr(os, "sync", lambda: sync_calls.append(1), raising=False)
+    monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", "external")
+    monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", strategy)
+
+    payload_path = tmp_path / "req-1.kv"
+    payload_path.write_bytes(payload())
+    inline = handoff_load()
+    uri_load = DocumentKVHandoffLoad(actions=inline.actions, payload_uri=str(payload_path))
+    telemetry_path = tmp_path / "external-telemetry.jsonl"
+    provider = DocumentKVNativeProvider(
+        source=StaticHandoffSource(uri_load),
+        telemetry_jsonl=str(telemetry_path),
+    )
+    assert provider._page_cache_eviction == "external"
+    connector = DocumentKVConnector(provider=provider)
+    request = SimpleNamespace(request_id="req-1", num_tokens=5, kv_transfer_params={})
+
+    assert connector.get_num_new_matched_tokens(request, 0) == (2, False)
+    connector.update_state_after_alloc(request, AllocatedBlocks([5, 7]), 2)
+    meta = connector.build_connector_meta(scheduler_output([5, 7]))
+    layer_0 = torch.zeros((8, 1, 2, 4), dtype=torch.int8)
+    layer_1 = torch.zeros((8, 1, 2, 4), dtype=torch.int8)
+    connector.register_kv_caches({"layer.0": layer_0, "layer.1": layer_1})
+    connector.bind_connector_metadata(meta)
+    connector.start_load_kv(SimpleNamespace())
+
+    assert fadvise_calls == []
+    assert sync_calls == []
+    assert len(measured) == 1
+    assert torch.equal(logical_kv_slot(layer_0, 5, 0), torch.tensor([[[1, 2]], [[3, 4]]], dtype=torch.int8))
+    record = json.loads(telemetry_path.read_text(encoding="utf-8"))
+    cache_state = record["cache_state_attestation"]
+    assert cache_state["eviction_requested"] is True
+    assert cache_state["eviction_succeeded"] is cold
+    assert cache_state["cold_read_attested"] is cold
+    assert cache_state["page_cache_eviction"] == "external"
+    assert cache_state["page_cache_residency"] == residency
+    assert record["payload"]["page_cache_evicted"] is True
+    assert "page_cache_evict" not in record["timings_ns"]
+    assert record["timings_ns"]["page_cache_check"] >= 0
+
+
+@pytest.mark.parametrize(
+    ("value", "mode"),
+    (
+        (None, "off"),
+        ("", "off"),
+        ("0", "off"),
+        ("false", "off"),
+        ("1", "provider"),
+        ("true", "provider"),
+        (" YES ", "provider"),
+        ("on", "provider"),
+        ("external", "external"),
+        (" External ", "external"),
+    ),
+)
+def test_page_cache_eviction_mode_comes_from_the_environment(monkeypatch, value, mode):
+    if value is None:
+        monkeypatch.delenv("DOCUMENT_KV_EVICT_PAGE_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("DOCUMENT_KV_EVICT_PAGE_CACHE", value)
+
+    assert vllm_native_provider._page_cache_eviction_from_env() == mode
 
 
 @pytest.mark.skipif(
@@ -1416,25 +1505,19 @@ def test_page_cache_residency_counts_resident_pages_with_mincore(tmp_path, monke
     assert vllm_native_provider._page_cache_residency_is_cold(None) is False
 
 
-def test_mmap_payload_view_reports_residency_only_when_evicting(tmp_path, monkeypatch):
+def test_mmap_payload_view_hands_the_open_file_to_before_map(tmp_path):
     path = tmp_path / "payload.kv"
     path.write_bytes(b"hello cachet")
-    monkeypatch.setattr(os, "posix_fadvise", lambda *a: None, raising=False)
-    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising=False)
-    monkeypatch.setattr(
-        vllm_native_provider, "_page_cache_residency", lambda fd: dict(_COLD_RESIDENCY)
-    )
-    observed: list[object] = []
+    observed: list[int] = []
 
-    cold = vllm_native_provider._mmap_payload_view(
-        str(path), evict_page_cache=True, on_page_cache_residency=observed.append
-    )
-    warm = vllm_native_provider._mmap_payload_view(
-        str(path), on_page_cache_residency=observed.append
-    )
+    def before_map(fileno: int) -> None:
+        observed.append(os.fstat(fileno).st_size)
+
+    cold = vllm_native_provider._mmap_payload_view(str(path), before_map=before_map)
+    warm = vllm_native_provider._mmap_payload_view(str(path))
 
     assert bytes(cold) == bytes(warm) == b"hello cachet"
-    assert observed == [_COLD_RESIDENCY]
+    assert observed == [len(b"hello cachet")]
 
 
 def test_advise_sequential_readahead_issues_madvise_hints():
@@ -1478,7 +1561,7 @@ def test_native_provider_does_not_evict_page_cache_by_default(tmp_path, monkeypa
     uri_load = DocumentKVHandoffLoad(actions=inline.actions, payload_uri=str(payload_path))
 
     provider = DocumentKVNativeProvider(source=StaticHandoffSource(uri_load))
-    assert provider._evict_page_cache is False
+    assert provider._page_cache_eviction == "off"
     connector = DocumentKVConnector(provider=provider)
     request = SimpleNamespace(request_id="req-1", num_tokens=5, kv_transfer_params={})
     connector.get_num_new_matched_tokens(request, 0)
