@@ -277,8 +277,12 @@ datasets) runs the release benchmark as a plan on one GPU node:
 
 1. It writes `release-benchmark-plan.json`, which prepares the raw rows,
    generates Vanilla handoffs (`vanilla_prefill`, one segment per document,
-   bfloat16, Qwen3 revision `cdbee75f17c01a7cc42f958dc650907174af0554`) under
-   `<local-root>/<benchmark-id>/handoffs`, and attaches them.
+   bfloat16, Qwen3 revision `cdbee75f17c01a7cc42f958dc650907174af0554`, each
+   with its `payload_chunk_checksum`) under
+   `<local-root>/<benchmark-id>/handoffs`, and attaches them. It then builds
+   the sidecar and layer-major copy of each payload that the `layerwise`
+   cold-load strategy reads (see
+   [Cold-Load Strategies](#cold-load-strategies-experimental)).
 2. Each arm runs against a fresh vLLM server: `baseline_prefill` with a unique
    prefix-cache salt per request, and the cache arm with the payload cache
    disabled. Before it sends each cache request, the runner drops the request's
@@ -287,14 +291,32 @@ datasets) runs the release benchmark as a plan on one GPU node:
    arm's execution window and its aggregate throughput. The server runs with
    `DOCUMENT_KV_EVICT_PAGE_CACHE=external`, so the provider evicts nothing
    itself and attests a load as a cold read in its telemetry log only when none
-   of the payload's pages are resident as the read begins.
+   of the payload's pages are resident as the read begins. The server also
+   loads every payload in full with `layerwise` and 8 readers, whatever the
+   job's environment sets.
 3. The merged record is gated under the publication policy for the `latency`
    measurement scope, with every cache request cold-attested.
 4. It writes `release-plan-execution.json` with the plan's `plan_source`, the
    plan-execution record the strict release bundle requires.
 
-The run fails if any planned command fails or the merged evidence gate is not
-ok. The gate covers only the `latency` measurement scope, and it checks that
+`layerwise` with 8 readers loaded fastest in the L4 cold-start canary (see
+[Cold-Load Strategies](#cold-load-strategies-experimental)); the vLLM
+provider's own default stays `serial`. `--release-cold-load-strategy` declares
+another strategy for comparison runs, and `--release-cold-load-readers` sets
+`DOCUMENT_KV_COLD_LOAD_READERS` for `pipelined`, `parallel` and `layerwise`
+(default 8). The plan builds sidecars only for `parallel` and `layerwise`, and
+layer-major copies only for `layerwise`. The release metadata records the
+strategy and readers. The layer-major copies double the handoffs' disk
+footprint: the 216 handoffs of a 0.3.0 L4 release run took 199 GB, and an L4
+node's `/local_disk0` had 772 GB free.
+
+The run fails if any planned command fails, the merged evidence gate is not
+ok, or a successful cache load used a strategy or reader count other than the
+declared one. The provider falls back to `serial` for a load the strategy does
+not apply to, such as one with an inline payload. A `parallel` or `layerwise`
+load whose sidecar or chunk checksum is missing fails instead, and the gate
+requires every cache request to attest one successful load. The
+gate covers only the `latency` measurement scope, and it checks that
 the latency evidence is complete, arm-isolated, and cold-read attested, not
 that the cache arm is faster. In the 0.3.0 release runs (54 rows per dataset,
 one request at a time, unquantized model weights, BF16 handoffs, every load a
@@ -305,8 +327,8 @@ median TTFT; below 1× the cache arm is slower. In those runs the provider
 dropped each payload's pages inside the measured load, so cache-arm times
 include an eviction that a production cold start does not pay (see
 [Cold-Load Strategies](#cold-load-strategies-experimental)). The release flow
-now evicts before each request instead, so later release numbers are not
-directly comparable with these.
+now evicts before each request instead and loads with `layerwise`, so later
+release numbers are not directly comparable with these.
 
 | Dataset | Prompt tokens, mean (range) | L4 TTFT speedup | A10G TTFT speedup |
 | --- | ---: | ---: | ---: |
@@ -407,7 +429,9 @@ python -m document_kv_cache.benchmark_runner \
 
 The vLLM provider can load cold payloads with experimental strategies, selected
 by `DOCUMENT_KV_COLD_LOAD_STRATEGY` in the vLLM server environment. They are
-off by default; the release benchmark and every published number use `serial`.
+off by default. The release benchmark loads with `layerwise` and 8 readers
+(see [vLLM Release Benchmark](#vllm-release-benchmark)), but every published
+number so far uses `serial`.
 A strategy applies only to merged, raw-KV, token-major payloads read from a
 local path with the payload cache disabled; other loads keep the serial path.
 
@@ -442,6 +466,12 @@ python -m vllm_kv_injection.cold_load \
   --workers 8 \
   --summary-json /data/handoffs/cold-load-sidecars.json
 ```
+
+A benchmark plan that generates handoffs can do both:
+`cachet-benchmark-plan --benchmark-handoff-payload-chunk-checksums` records the
+checksums, and `--benchmark-handoff-cold-load-sidecars chunk_digests` (for
+`parallel`) or `layer_major` (for `layerwise`) adds a step after each dataset's
+generation that runs this builder with 8 workers.
 
 The builder verifies each payload against its handoff's `payload_checksum` and
 `payload_chunk_checksum`, then writes per-chunk SHA-256 digests (schema

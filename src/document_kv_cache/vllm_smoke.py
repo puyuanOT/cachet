@@ -24,6 +24,7 @@ import urllib.request
 import uuid
 
 from document_kv_cache._hardware_targets import validate_gpu_fingerprint_for_hardware_target
+from document_kv_cache.benchmark_gates import VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE
 from document_kv_cache.benchmark_handoffs import (
     enrich_benchmark_jsonl_with_handoffs,
     generate_benchmark_handoff_bundles,
@@ -88,6 +89,13 @@ from document_kv_cache.serving_env import (
     VLLM_SERVING_ENVIRONMENT_PROFILE,
     VLLM_VERSION,
 )
+from vllm_kv_injection.cold_load import (
+    COLD_LOAD_READERS_ENV,
+    COLD_LOAD_STRATEGIES,
+    COLD_LOAD_STRATEGY_ENV,
+    PARTIAL_LOAD_FRACTION_ENV,
+    STREAMED_COLD_LOAD_STRATEGIES,
+)
 from vllm_kv_injection.vllm_transfer_config import (
     document_kv_transfer_config,
     document_kv_transfer_config_json,
@@ -111,6 +119,15 @@ DOCUMENT_KV_PACKAGE_INSTALL_SPEC_ENV = "DOCUMENT_KV_PACKAGE_INSTALL_SPEC"
 VLLM_USE_FLASHINFER_SAMPLER_ENV = "VLLM_USE_FLASHINFER_SAMPLER"
 DOCUMENT_KV_EVICT_PAGE_CACHE_ENV = "DOCUMENT_KV_EVICT_PAGE_CACHE"
 RELEASE_PAGE_CACHE_EVICTION = "external"
+# Cold-load sidecars each strategy reads; the others hash the whole payload.
+RELEASE_COLD_LOAD_SIDECARS = {"parallel": "chunk_digests", "layerwise": "layer_major"}
+# Strategies that read through the provider's reader pool. pipelined reads on
+# one thread, but the pool's size, and so its read-ahead, follows the readers.
+RELEASE_COLD_LOAD_READER_STRATEGIES = frozenset({*STREAMED_COLD_LOAD_STRATEGIES, "layerwise"})
+# layerwise with 8 readers loaded fastest in the L4 cold-start canary. The
+# provider's own default stays serial, which needs no sidecars.
+RELEASE_COLD_LOAD_STRATEGY = "layerwise"
+RELEASE_COLD_LOAD_READERS = 8
 DEFAULT_MAX_MODEL_LEN = 4096
 RELEASE_MAX_MODEL_LEN = 40960
 DEFAULT_GPU_MEMORY_UTILIZATION = 0.85
@@ -256,6 +273,8 @@ class VLLMReleaseBenchmarkConfig:
     model_revision: str = QWEN3_4B_INSTRUCT_HF_REVISION
     limit_per_dataset: int = RELEASE_LIMIT_PER_DATASET
     warmups: int = 1
+    cold_load_strategy: str = RELEASE_COLD_LOAD_STRATEGY
+    cold_load_readers: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "raw_dataset_specs", tuple(self.raw_dataset_specs))
@@ -270,6 +289,29 @@ class VLLMReleaseBenchmarkConfig:
             raise ValueError("release limit_per_dataset must be a positive integer")
         if type(self.warmups) is not int or self.warmups < 0:
             raise ValueError("release warmups must be a non-negative integer")
+        if self.cold_load_strategy not in COLD_LOAD_STRATEGIES:
+            raise ValueError(f"release cold_load_strategy must be one of {', '.join(COLD_LOAD_STRATEGIES)}")
+        if self.cold_load_readers is not None:
+            if type(self.cold_load_readers) is not int or self.cold_load_readers <= 0:
+                raise ValueError("release cold_load_readers must be a positive integer")
+            if self.cold_load_strategy not in RELEASE_COLD_LOAD_READER_STRATEGIES:
+                raise ValueError(
+                    "release cold_load_readers applies only to the pipelined, parallel and layerwise strategies"
+                )
+
+    @property
+    def cold_load_sidecars(self) -> str | None:
+        """Sidecars the release plan builds for the declared strategy, if any."""
+
+        return RELEASE_COLD_LOAD_SIDECARS.get(self.cold_load_strategy)
+
+    @property
+    def effective_cold_load_readers(self) -> int | None:
+        """Readers the declared strategy loads with, or None if it has none."""
+
+        if self.cold_load_strategy not in RELEASE_COLD_LOAD_READER_STRATEGIES:
+            return None
+        return self.cold_load_readers or RELEASE_COLD_LOAD_READERS
 
     def to_metadata(self) -> dict[str, object]:
         return {
@@ -283,6 +325,8 @@ class VLLMReleaseBenchmarkConfig:
             "measurement_scopes": list(RELEASE_MEASUREMENT_SCOPES),
             "cache_state": "cold",
             "page_cache_eviction": "before_each_request",
+            "cold_load_strategy": self.cold_load_strategy,
+            "cold_load_readers": self.effective_cold_load_readers,
         }
 
 
@@ -591,6 +635,14 @@ def run_vllm_release_benchmark(
             f"release benchmark evidence gate failed with {len(issues)} issue(s): "
             f"{'; '.join(str(issue) for issue in issues[:5])}; see {config.release_evidence_gate_path}"
         )
+    telemetry_path = config.release_telemetry_path(CACHE_REUSE_ARM)
+    strategy_issues = release_cold_load_strategy_issues(release, telemetry_path)
+    if strategy_issues:
+        raise RuntimeError(
+            f"release benchmark declared the {release.cold_load_strategy} cold-load strategy, but "
+            f"{len(strategy_issues)} cache load(s) did not use it: {'; '.join(strategy_issues[:5])}; "
+            f"see {telemetry_path}"
+        )
     return results
 
 
@@ -677,6 +729,8 @@ def build_release_benchmark_plan_config(
         benchmark_handoff_dtype=RELEASE_HANDOFF_DTYPE,
         benchmark_handoff_cache_method=release.cache_method,
         benchmark_handoff_segment_per_document=True,
+        benchmark_handoff_payload_chunk_checksums=True,
+        benchmark_handoff_cold_load_sidecars=release.cold_load_sidecars,
         benchmark_handoff_generator_version=generator_version,
     )
 
@@ -1875,9 +1929,7 @@ def start_vllm_server(
     argv = build_vllm_server_args(config, python_executable, telemetry_jsonl=telemetry_jsonl)
     env = server_env(config)
     if config.release_benchmark is not None:
-        # The release runner evicts each cache request's payload before sending it;
-        # the provider only checks that the read starts with no resident pages.
-        env[DOCUMENT_KV_EVICT_PAGE_CACHE_ENV] = RELEASE_PAGE_CACHE_EVICTION
+        env.update(release_server_env(config.release_benchmark))
     print("+", " ".join(argv), flush=True)
     with log_path.open("w", encoding="utf-8") as log_handle:
         return subprocess.Popen(
@@ -2038,6 +2090,51 @@ def server_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
     _prepend_env_paths(env, "LIBRARY_PATH", paths["library"])
     _prepend_env_paths(env, "LD_LIBRARY_PATH", paths["library"])
     return env
+
+
+def release_server_env(release: VLLMReleaseBenchmarkConfig) -> dict[str, str]:
+    """Pin the provider settings a release server loads with, over the job's environment.
+
+    The release runner evicts each cache request's payload before sending it, so
+    the provider only checks that each read starts with no resident pages. Every
+    load is a full load with the declared cold-load strategy.
+    """
+
+    env = {
+        DOCUMENT_KV_EVICT_PAGE_CACHE_ENV: RELEASE_PAGE_CACHE_EVICTION,
+        COLD_LOAD_STRATEGY_ENV: release.cold_load_strategy,
+        PARTIAL_LOAD_FRACTION_ENV: "1",
+    }
+    readers = release.effective_cold_load_readers
+    if readers is not None:
+        env[COLD_LOAD_READERS_ENV] = str(readers)
+    return env
+
+
+def release_cold_load_strategy_issues(
+    release: VLLMReleaseBenchmarkConfig,
+    telemetry_jsonl: Path,
+) -> list[str]:
+    """Name the successful cache loads that did not use the declared strategy.
+
+    The provider falls back to ``serial`` for a load the strategy cannot serve
+    and records the strategy it used in the load record's ``cold_load`` block,
+    which it omits for ``serial`` full loads.
+    """
+
+    readers = release.effective_cold_load_readers
+    issues = []
+    for line in telemetry_jsonl.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record.get("record_type") != VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE or record.get("success") is not True:
+            continue
+        cold_load = record.get("cold_load") or {}
+        strategy = cold_load.get("strategy", "serial")
+        if strategy != release.cold_load_strategy:
+            issues.append(f"{record.get('request_id')} loaded with {strategy}")
+        elif readers is not None and cold_load.get("readers") != readers:
+            issues.append(f"{record.get('request_id')} loaded with {cold_load.get('readers')} readers")
+    return issues
 
 
 def vllm_server_env_overrides() -> dict[str, str]:
@@ -2255,6 +2352,25 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
     parser.add_argument("--release-warmups", type=int, default=1)
     parser.add_argument("--release-model-revision", default=QWEN3_4B_INSTRUCT_HF_REVISION)
     parser.add_argument("--release-generator-factory", default=RELEASE_GENERATOR_FACTORY)
+    parser.add_argument(
+        "--release-cold-load-strategy",
+        choices=COLD_LOAD_STRATEGIES,
+        default=RELEASE_COLD_LOAD_STRATEGY,
+        help=(
+            f"vLLM provider cold-load strategy for every cache load (default {RELEASE_COLD_LOAD_STRATEGY}). "
+            "The plan builds the sidecars parallel and layerwise need, and the run fails if any "
+            "cache load falls back to another strategy."
+        ),
+    )
+    parser.add_argument(
+        "--release-cold-load-readers",
+        type=int,
+        help=(
+            "Cold-load readers for pipelined, parallel or layerwise "
+            f"(default {RELEASE_COLD_LOAD_READERS}); pipelined reads on one thread "
+            "and sizes its read-ahead from this."
+        ),
+    )
 
 
 def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMReleaseBenchmarkConfig | None:
@@ -2266,6 +2382,8 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         model_revision=args.release_model_revision,
         limit_per_dataset=args.release_limit_per_dataset,
         warmups=args.release_warmups,
+        cold_load_strategy=args.release_cold_load_strategy,
+        cold_load_readers=args.release_cold_load_readers,
     )
 
 

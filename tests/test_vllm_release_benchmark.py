@@ -34,6 +34,8 @@ from document_kv_cache.benchmarks import (
     DOCUMENT_KV_PAYLOAD_URI_PARAM,
     SUPPORTED_V1_DATASETS,
 )
+from document_kv_cache.benchmark_gates import VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE
+from document_kv_cache.benchmark_plan_executor import BenchmarkCommandResult
 from document_kv_cache.storage import local_path
 from document_kv_cache.release_bundle import _plan_execution_sidecar_issues
 from document_kv_cache.release_evidence import _benchmark_evidence_gate_issues, _v1_benchmark_issues
@@ -43,13 +45,26 @@ from document_kv_cache.vllm_smoke import (
     build_release_benchmark_plan_config,
     build_vllm_server_args,
     parse_args,
+    release_cold_load_strategy_issues,
+    release_server_env,
     run_vllm_release_benchmark,
     run_vllm_smoke_benchmark,
+)
+from vllm_kv_injection.cold_load import (
+    COLD_LOAD_READERS_ENV,
+    COLD_LOAD_SIDECAR_SUFFIX,
+    COLD_LOAD_STRATEGY_ENV,
+    LAYER_MAJOR_SUFFIX,
+    PARTIAL_LOAD_FRACTION_ENV,
 )
 from vllm_kv_injection.vllm_native_provider import _page_cache_residency
 
 
 EXAMPLES_PER_DATASET = 4
+requires_page_cache_control = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"),
+    reason="page-cache eviction and mincore residency are Linux-only",
+)
 
 CHUNK_TOKEN_GENERATOR_MODULE = '''
 import hashlib
@@ -113,9 +128,17 @@ def create_generator():
 class StubVLLMServer:
     """Serve streamed completions and record one cold load per cache request."""
 
-    def __init__(self, port: int, telemetry_jsonl: Path | None, *, attest: bool = True) -> None:
+    def __init__(
+        self,
+        port: int,
+        telemetry_jsonl: Path | None,
+        *,
+        attest: bool = True,
+        cold_load: dict | None = None,
+    ) -> None:
         self.telemetry_jsonl = telemetry_jsonl
         self.attest = attest
+        self.cold_load = cold_load
         self.requests: list[dict] = []
         self.payload_residencies: list[dict] = []
         server = self
@@ -167,13 +190,21 @@ class StubVLLMServer:
         self.thread.start()
 
     @staticmethod
-    def payload_residency(params: dict) -> dict:
-        """Measure the payload's page-cache residency as the request arrives."""
+    def payload_residency(params: dict) -> dict[str, dict]:
+        """Measure the page-cache residency of the payload and its cold-load files as the request arrives."""
 
         handoff = json.loads(Path(params[DOCUMENT_KV_HANDOFF_JSON_PARAM]).read_text(encoding="utf-8"))
-        uri = params.get(DOCUMENT_KV_PAYLOAD_URI_PARAM) or handoff["payload_source"]["uri"]
-        with open(local_path(uri), "rb") as handle:
-            return _page_cache_residency(handle.fileno())
+        payload = local_path(params.get(DOCUMENT_KV_PAYLOAD_URI_PARAM) or handoff["payload_source"]["uri"])
+        residencies = {}
+        for name, path in (
+            ("payload", payload),
+            ("sidecar", Path(f"{payload}{COLD_LOAD_SIDECAR_SUFFIX}")),
+            ("layer_major", Path(f"{payload}{LAYER_MAJOR_SUFFIX}")),
+        ):
+            if path.is_file():
+                with open(path, "rb") as handle:
+                    residencies[name] = _page_cache_residency(handle.fileno())
+        return residencies
 
     def record_load(self, body: dict, params: dict) -> None:
         assert self.telemetry_jsonl is not None
@@ -183,9 +214,11 @@ class StubVLLMServer:
         ).artifact_id
         tokens = sum(segment["token_count"] for segment in handoff["handle"]["segments"])
         record = {
-            "record_type": "document_kv.vllm_native_provider_load.v1",
+            "record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE,
             "request_id": f"cmpl-{body['request_id']}-0",
             "benchmark_request_id": params[DOCUMENT_KV_BENCHMARK_REQUEST_ID_PARAM],
+            "success": True,
+            **({} if self.cold_load is None else {"cold_load": self.cold_load}),
             "cache_state_attestation": {
                 "cache_method": params[DOCUMENT_KV_CACHE_METHOD_PARAM],
                 "artifact_id": artifact_id,
@@ -248,7 +281,7 @@ def _write_raw_datasets(root: Path) -> tuple[str, ...]:
     return tuple(specs)
 
 
-def _release_config(tmp_path: Path, *, port: int = 8000) -> VLLMSmokeBenchmarkConfig:
+def _release_config(tmp_path: Path, *, port: int = 8000, **release_options) -> VLLMSmokeBenchmarkConfig:
     return VLLMSmokeBenchmarkConfig(
         benchmark_id="release-e2e",
         output_dir=tmp_path / "output",
@@ -258,6 +291,7 @@ def _release_config(tmp_path: Path, *, port: int = 8000) -> VLLMSmokeBenchmarkCo
         release_benchmark=VLLMReleaseBenchmarkConfig(
             raw_dataset_specs=_write_raw_datasets(tmp_path / "raw"),
             generator_factory="cachet_release_chunk_generator:create_generator",
+            **release_options,
         ),
     )
 
@@ -271,13 +305,23 @@ def _metadata() -> dict[str, object]:
     }
 
 
-def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True):
+def _stub_cold_load_block(env: dict[str, str]) -> dict | None:
+    """The cold_load block the provider records for each load under ``env``."""
+
+    strategy = env[COLD_LOAD_STRATEGY_ENV]
+    if strategy == "serial":
+        return None
+    readers = env.get(COLD_LOAD_READERS_ENV)
+    return {"strategy": strategy, **({} if readers is None else {"readers": int(readers)})}
+
+
+def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True, **release_options):
     (root / "cachet_release_chunk_generator.py").write_text(CHUNK_TOKEN_GENERATOR_MODULE, encoding="utf-8")
     monkeypatch.setenv(
         "PYTHONPATH",
         os.pathsep.join(filter(None, (str(root), os.environ.get("PYTHONPATH")))),
     )
-    config = _release_config(root, port=_free_port())
+    config = _release_config(root, port=_free_port(), **release_options)
     config.venv_python.parent.mkdir(parents=True)
     config.venv_python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
     config.venv_python.chmod(0o755)
@@ -287,7 +331,12 @@ def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True):
     def start_stub(config, python_executable, log_path, *, telemetry_jsonl=None):
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(" ".join(build_vllm_server_args(config, python_executable)), encoding="utf-8")
-        server = StubVLLMServer(config.server_port, telemetry_jsonl, attest=attest)
+        server = StubVLLMServer(
+            config.server_port,
+            telemetry_jsonl,
+            attest=attest,
+            cold_load=_stub_cold_load_block(release_server_env(config.release_benchmark)),
+        )
         servers.append((log_path.name, server))
         return server
 
@@ -317,6 +366,16 @@ def release_run(tmp_path_factory):
         metadata=metadata,
         results=results,
     )
+
+
+@pytest.fixture(scope="module")
+def serial_release_run(tmp_path_factory):
+    root = tmp_path_factory.mktemp("serial-release-run")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        config, servers, _budget_checks = _patch_release_runtime(monkeypatch, root, cold_load_strategy="serial")
+        metadata = _metadata()
+        results = run_vllm_release_benchmark(config, metadata)
+    return SimpleNamespace(config=config, servers=servers, metadata=metadata, results=results)
 
 
 def test_release_benchmark_plan_publishes_a_cold_latency_gate_end_to_end(release_run):
@@ -391,13 +450,10 @@ def test_release_plan_has_the_cache_runner_evict_before_each_request(release_run
     assert release_run.metadata["release_benchmark"]["page_cache_eviction"] == "before_each_request"
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"),
-    reason="page-cache eviction and mincore residency are Linux-only",
-)
+@requires_page_cache_control
 def test_release_cache_payloads_are_out_of_the_page_cache_when_requests_arrive(release_run):
     cache_server = release_run.servers[1][1]
-    residencies = cache_server.payload_residencies
+    residencies = [entry["payload"] for entry in cache_server.payload_residencies]
 
     assert len(residencies) == len(cache_server.requests) > 0
     assert all(item["method"] == "mincore" for item in residencies)
@@ -405,7 +461,93 @@ def test_release_cache_payloads_are_out_of_the_page_cache_when_requests_arrive(r
     params = cache_server.requests[-1]["kv_transfer_params"]
     handoff = json.loads(Path(params[DOCUMENT_KV_HANDOFF_JSON_PARAM]).read_text(encoding="utf-8"))
     local_path(handoff["payload_source"]["uri"]).read_bytes()
-    assert cache_server.payload_residency(params)["resident_pages"] > 0
+    assert cache_server.payload_residency(params)["payload"]["resident_pages"] > 0
+
+
+def test_release_builds_the_sidecars_and_layer_major_copies_layerwise_loads(release_run):
+    plan = json.loads(release_run.config.release_plan_path.read_text(encoding="utf-8"))
+    argv = {command["name"]: command["argv"] for command in plan["commands"]}
+    cache_server = release_run.servers[1][1]
+
+    assert plan["benchmark_handoff_payload_chunk_checksums"] is True
+    assert plan["benchmark_handoff_cold_load_sidecars"] == "layer_major"
+    for dataset in SUPPORTED_V1_DATASETS:
+        sidecar_argv = argv[f"build-{dataset}-cold-load-sidecars"]
+        summary_json = Path(sidecar_argv[sidecar_argv.index("--summary-json") + 1])
+        summary = json.loads(summary_json.read_text(encoding="utf-8"))
+        assert "--no-layer-major" not in sidecar_argv
+        assert (summary["payloads"], summary["layer_major"]) == (EXAMPLES_PER_DATASET, True)
+    for body in cache_server.requests:
+        handoff_json = Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM])
+        assert json.loads(handoff_json.read_text(encoding="utf-8"))["handle"]["payload_chunk_checksum"]
+    assert cache_server.payload_residencies
+    assert all(set(entry) == {"payload", "sidecar", "layer_major"} for entry in cache_server.payload_residencies)
+    assert release_run.metadata["release_benchmark"]["cold_load_strategy"] == "layerwise"
+    assert release_run.metadata["release_benchmark"]["cold_load_readers"] == 8
+
+
+def test_serial_release_records_chunk_checksums_without_building_sidecars(serial_release_run):
+    run = serial_release_run
+    plan = json.loads(run.config.release_plan_path.read_text(encoding="utf-8"))
+    cache_server = run.servers[1][1]
+
+    assert all(result.ok for result in run.results)
+    assert plan["benchmark_handoff_payload_chunk_checksums"] is True
+    assert plan["benchmark_handoff_cold_load_sidecars"] is None
+    assert not any(command["name"].startswith("build-") for command in plan["commands"])
+    for body in cache_server.requests:
+        handoff_json = Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM])
+        assert json.loads(handoff_json.read_text(encoding="utf-8"))["handle"]["payload_chunk_checksum"]
+    assert cache_server.payload_residencies
+    assert all(set(entry) == {"payload"} for entry in cache_server.payload_residencies)
+    assert run.metadata["release_benchmark"]["cold_load_strategy"] == "serial"
+    assert run.metadata["release_benchmark"]["cold_load_readers"] is None
+
+
+@requires_page_cache_control
+def test_release_evicts_every_file_a_layerwise_load_reads_before_each_request(release_run):
+    entries = release_run.servers[1][1].payload_residencies
+
+    assert entries
+    for entry in entries:
+        assert {name: item["resident_pages"] for name, item in entry.items()} == {
+            "payload": 0,
+            "sidecar": 0,
+            "layer_major": 0,
+        }
+
+
+def test_release_benchmark_fails_when_a_cache_load_falls_back_from_the_declared_strategy(tmp_path, monkeypatch):
+    config, _servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path, cold_load_strategy="layerwise")
+
+    def execute(plan, **_kwargs):
+        config.release_evidence_gate_path.parent.mkdir(parents=True, exist_ok=True)
+        config.release_evidence_gate_path.write_text(json.dumps({"ok": True}), encoding="utf-8")
+        telemetry = config.release_telemetry_path(CACHE_REUSE_ARM)
+        telemetry.parent.mkdir(parents=True, exist_ok=True)
+        loads = (
+            {"request_id": "cmpl-a-0", "cold_load": {"strategy": "layerwise", "readers": 8}},
+            {"request_id": "cmpl-b-0", "cold_load": {"strategy": "serial", "configured_strategy": "layerwise"}},
+        )
+        telemetry.write_text(
+            "".join(
+                json.dumps({"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "success": True, **load}) + "\n"
+                for load in loads
+            ),
+            encoding="utf-8",
+        )
+        return [
+            BenchmarkCommandResult(name=command["name"], argv=tuple(command["argv"]), returncode=0)
+            for command in plan["commands"]
+        ]
+
+    monkeypatch.setattr(vllm_smoke, "execute_benchmark_job_plan", execute)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"declared the layerwise cold-load strategy, but 1 cache load\(s\) did not use it: cmpl-b-0 loaded with serial",
+    ):
+        run_vllm_release_benchmark(config, _metadata())
 
 
 def test_merge_isolated_cli_rejects_release_records_without_cold_attestations(release_run, tmp_path):
@@ -616,6 +758,8 @@ def test_release_plan_config_matches_generated_vanilla_artifact_contract(tmp_pat
     assert plan_config.prefix_cache_salt_mode == "per_request"
     assert plan_config.isolated_arm_jobs is True
     assert plan_config.evict_page_cache_before_requests is True
+    assert plan_config.benchmark_handoff_payload_chunk_checksums is True
+    assert plan_config.benchmark_handoff_cold_load_sidecars == "layer_major"
     assert plan_config.benchmark_handoff_cache_method == "vanilla_prefill"
     assert plan_config.benchmark_handoff_segment_per_document is True
     assert plan_config.key_position_encoding == "pre_rope"
@@ -647,7 +791,7 @@ def test_release_server_args_pin_revision_and_block_size(tmp_path):
     assert str(config.release_telemetry_path(CACHE_REUSE_ARM)) in json.dumps(transfer_config)
 
 
-def test_release_server_checks_residency_and_leaves_eviction_to_the_runner(tmp_path, monkeypatch):
+def test_release_server_pins_the_provider_settings_over_the_job_environment(tmp_path, monkeypatch):
     config = _release_config(tmp_path)
     launched = {}
 
@@ -656,11 +800,125 @@ def test_release_server_checks_residency_and_leaves_eviction_to_the_runner(tmp_p
             launched.update(kwargs)
 
     monkeypatch.setattr(vllm_smoke.subprocess, "Popen", FakePopen)
+    monkeypatch.setenv(vllm_smoke.DOCUMENT_KV_EVICT_PAGE_CACHE_ENV, "1")
+    monkeypatch.setenv(COLD_LOAD_STRATEGY_ENV, "parallel")
+    monkeypatch.setenv(COLD_LOAD_READERS_ENV, "2")
+    monkeypatch.setenv(PARTIAL_LOAD_FRACTION_ENV, "0.5")
 
     vllm_smoke.start_vllm_server(config, config.venv_python, tmp_path / "server.log")
 
     assert launched["env"][vllm_smoke.DOCUMENT_KV_EVICT_PAGE_CACHE_ENV] == "external"
+    assert launched["env"][COLD_LOAD_STRATEGY_ENV] == "layerwise"
+    assert launched["env"][COLD_LOAD_READERS_ENV] == "8"
+    assert launched["env"][PARTIAL_LOAD_FRACTION_ENV] == "1"
     assert launched["start_new_session"] is True
+
+
+@pytest.mark.parametrize(
+    ("strategy", "readers", "sidecars", "effective_readers"),
+    (
+        ("serial", None, None, None),
+        ("split", None, None, None),
+        ("pipelined", None, None, 8),
+        ("pipelined", 2, None, 2),
+        ("parallel", None, "chunk_digests", 8),
+        ("layerwise", None, "layer_major", 8),
+        ("layerwise", 4, "layer_major", 4),
+    ),
+)
+def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
+    tmp_path,
+    strategy,
+    readers,
+    sidecars,
+    effective_readers,
+):
+    config = _release_config(tmp_path, cold_load_strategy=strategy, cold_load_readers=readers)
+    release = config.release_benchmark
+
+    plan_config = build_release_benchmark_plan_config(
+        config,
+        engine_version="0.30.0",
+        generator_version="5.24.0",
+        package_revisions=("vllm=0.30.0",),
+        hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run",
+        runtime_version="databricks-runtime-16.4",
+        serving_platform="databricks",
+    )
+
+    assert plan_config.benchmark_handoff_payload_chunk_checksums is True
+    assert plan_config.benchmark_handoff_cold_load_sidecars == sidecars
+    assert release_server_env(release) == {
+        vllm_smoke.DOCUMENT_KV_EVICT_PAGE_CACHE_ENV: "external",
+        COLD_LOAD_STRATEGY_ENV: strategy,
+        PARTIAL_LOAD_FRACTION_ENV: "1",
+        **({} if effective_readers is None else {COLD_LOAD_READERS_ENV: str(effective_readers)}),
+    }
+    metadata = release.to_metadata()
+    assert (metadata["cold_load_strategy"], metadata["cold_load_readers"]) == (strategy, effective_readers)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    (
+        ({"cold_load_strategy": "fastest"}, "cold_load_strategy must be one of serial, split"),
+        ({"cold_load_strategy": "serial", "cold_load_readers": 8}, "applies only to the pipelined, parallel and"),
+        ({"cold_load_strategy": "split", "cold_load_readers": 8}, "applies only to the pipelined, parallel and"),
+        ({"cold_load_strategy": "layerwise", "cold_load_readers": 0}, "cold_load_readers must be a positive integer"),
+        ({"cold_load_strategy": "layerwise", "cold_load_readers": True}, "cold_load_readers must be a positive integer"),
+    ),
+)
+def test_release_config_validates_the_cold_load_strategy(tmp_path, options, message):
+    specs = _write_raw_datasets(tmp_path / "raw")
+
+    with pytest.raises(ValueError, match=message):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, **options)
+
+
+def test_release_cold_load_strategy_issues_name_each_load_that_did_not_use_it(tmp_path):
+    specs = _write_raw_datasets(tmp_path / "raw")
+    telemetry = tmp_path / "telemetry.jsonl"
+
+    def write_loads(*loads):
+        telemetry.write_text(
+            json.dumps({"record_type": "document_kv_prefetch"})
+            + "\n"
+            + "".join(
+                json.dumps({"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "success": True, **load}) + "\n"
+                for load in loads
+            ),
+            encoding="utf-8",
+        )
+
+    write_loads(
+        {"request_id": "ok", "cold_load": {"strategy": "layerwise", "readers": 8}},
+        {"request_id": "fell-back", "cold_load": {"strategy": "serial", "configured_strategy": "layerwise"}},
+        {"request_id": "readers", "cold_load": {"strategy": "layerwise", "readers": 4}},
+        {"request_id": "no-block"},
+        {"request_id": "failed", "success": False, "cold_load": {"strategy": "serial"}},
+    )
+    layerwise = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, cold_load_strategy="layerwise", cold_load_readers=8)
+    assert release_cold_load_strategy_issues(layerwise, telemetry) == [
+        "fell-back loaded with serial",
+        "readers loaded with 4 readers",
+        "no-block loaded with serial",
+    ]
+
+    write_loads({"request_id": "serial"}, {"request_id": "partial", "cold_load": {"strategy": "serial"}})
+    serial = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, cold_load_strategy="serial")
+    assert release_cold_load_strategy_issues(serial, telemetry) == []
+
+    write_loads({"request_id": "split", "cold_load": {"strategy": "split", "read_ns": 1}})
+    split = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, cold_load_strategy="split")
+    assert release_cold_load_strategy_issues(split, telemetry) == []
+
+    write_loads(
+        {"request_id": "default", "cold_load": {"strategy": "pipelined", "readers": 8}},
+        {"request_id": "inherited", "cold_load": {"strategy": "pipelined", "readers": 2}},
+    )
+    pipelined = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, cold_load_strategy="pipelined")
+    assert release_cold_load_strategy_issues(pipelined, telemetry) == ["inherited loaded with 2 readers"]
 
 
 def _process_running(pid: int) -> bool:
@@ -792,11 +1050,38 @@ def test_parse_args_builds_release_benchmark_with_long_context(tmp_path):
 
     assert config.release_benchmark is not None
     assert config.release_benchmark.limit_per_dataset == vllm_smoke.RELEASE_LIMIT_PER_DATASET == 54
+    assert config.release_benchmark.cold_load_strategy == vllm_smoke.RELEASE_COLD_LOAD_STRATEGY == "layerwise"
+    assert config.release_benchmark.cold_load_readers is None
+    assert config.release_benchmark.effective_cold_load_readers == vllm_smoke.RELEASE_COLD_LOAD_READERS == 8
     assert config.max_model_len == vllm_smoke.RELEASE_MAX_MODEL_LEN
     assert config.gpu_memory_utilization == vllm_smoke.RELEASE_GPU_MEMORY_UTILIZATION == 0.70
     smoke = parse_args(["--benchmark-id", "smoke", "--output-dir", str(tmp_path)])
     assert smoke.max_model_len == vllm_smoke.DEFAULT_MAX_MODEL_LEN
     assert smoke.gpu_memory_utilization == vllm_smoke.DEFAULT_GPU_MEMORY_UTILIZATION
+
+
+def test_parse_args_declares_the_release_cold_load_strategy(tmp_path):
+    specs = _write_raw_datasets(tmp_path / "raw")
+
+    config = parse_args(
+        [
+            "--benchmark-id",
+            "release",
+            "--output-dir",
+            str(tmp_path / "output"),
+            *(argument for spec in specs for argument in ("--release-raw-dataset", spec)),
+            "--release-cold-load-strategy",
+            "parallel",
+            "--release-cold-load-readers",
+            "4",
+        ]
+    )
+
+    assert config.release_benchmark is not None
+    assert (config.release_benchmark.cold_load_strategy, config.release_benchmark.cold_load_readers) == (
+        "parallel",
+        4,
+    )
 
 
 def test_programmatic_release_config_uses_release_sizing_unless_overridden(tmp_path):

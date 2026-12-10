@@ -64,6 +64,8 @@ _BENCHMARK_JOB_PLAN_KEYS = frozenset(
         "benchmark_handoff_sglang_hicache_page_size",
         "benchmark_handoff_cache_method",
         "benchmark_handoff_segment_per_document",
+        "benchmark_handoff_payload_chunk_checksums",
+        "benchmark_handoff_cold_load_sidecars",
         "benchmark_handoff_generator_version",
         "isolated_arm_jobs",
         "planned_engine_probes",

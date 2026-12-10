@@ -224,7 +224,22 @@ def test_databricks_vllm_smoke_payload_passes_prepared_handoff_generation_flags(
     }
 
 
-def test_main_release_benchmark_parameters_round_trip_through_the_smoke_runner(tmp_path):
+@pytest.mark.parametrize(
+    ("cold_load_args", "cold_load_options"),
+    (
+        ((), {}),
+        (("--release-cold-load-strategy", "serial"), {"cold_load_strategy": "serial"}),
+        (
+            ("--release-cold-load-strategy", "parallel", "--release-cold-load-readers", "4"),
+            {"cold_load_strategy": "parallel", "cold_load_readers": 4},
+        ),
+    ),
+)
+def test_main_release_benchmark_parameters_round_trip_through_the_smoke_runner(
+    tmp_path,
+    cold_load_args,
+    cold_load_options,
+):
     payload_path = tmp_path / "payload.json"
 
     exit_code = main(
@@ -242,6 +257,7 @@ def test_main_release_benchmark_parameters_round_trip_through_the_smoke_runner(t
             *(item for spec in DATASET_SPECS for item in ("--release-raw-dataset", spec)),
             "--release-warmups",
             "2",
+            *cold_load_args,
             "--run-timeout-seconds",
             "10800",
             "--output-json",
@@ -268,6 +284,7 @@ def test_main_release_benchmark_parameters_round_trip_through_the_smoke_runner(t
         raw_dataset_specs=DATASET_SPECS,
         limit_per_dataset=54,
         warmups=2,
+        **cold_load_options,
     )
 
 
