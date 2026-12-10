@@ -51,6 +51,21 @@ from document_kv_cache.reuse_contract import (
 )
 from document_kv_cache.engine_probe import read_engine_adapter_payload
 from vllm_kv_injection.block_mapping import BlockSpan, plan_token_blocks
+from vllm_kv_injection.cold_load import (
+    STREAMED_COLD_LOAD_STRATEGIES,
+    ColdLoadIO,
+    LayerwiseItem,
+    LayerwiseJob,
+    cold_load_readers_from_env,
+    cold_load_strategy_from_env,
+    layer_major_path,
+    parallel_to_device,
+    partial_load_fraction_from_env,
+    partial_load_tokens,
+    pipelined_to_device,
+    read_cold_load_sidecar,
+    read_whole_file,
+)
 from vllm_kv_injection.paged_kv_copy import (
     TRITON_PACKED_KV_LAYOUT,
     inject_kv_cache_layer,
@@ -290,6 +305,20 @@ class _MaterializedPayload:
 
 
 _LoadIdentity = tuple[str, int, int, tuple[tuple[int, int, int, int], ...]]
+
+
+@dataclass(slots=True)
+class _LayerwiseLoadContext:
+    """Provider-side bookkeeping for one load served by a :class:`LayerwiseJob`."""
+
+    load: DocumentKVLoadRequest
+    item: LayerwiseItem
+    residency: Mapping[str, object] | None
+    layer_targets: int
+    started_ns: int
+    wall_start_s: float
+    evict_ns: int = 0
+    setup_ns: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,6 +591,20 @@ class DocumentKVNativeProvider:
         self._prefetch_pool: object | None = None
         self._prefetch_futures: dict[str, object] = {}
         self._stats_prefetch_submitted = 0
+        # Experimental cold-load strategies and partial loads; see
+        # vllm_kv_injection.cold_load. The defaults keep the path above.
+        self._cold_load_strategy = cold_load_strategy_from_env()
+        self._cold_load_readers = cold_load_readers_from_env()
+        self._partial_load_fraction = partial_load_fraction_from_env()
+        self._cold_load_io: ColdLoadIO | None = None
+        self._split_read_buffer = bytearray()
+        self._cold_load_observations: dict[str, dict[str, object]] = {}
+        self._page_cache_evict_ns: dict[str, int] = {}
+        self._layerwise_job: LayerwiseJob | None = None
+        self._layerwise_contexts: tuple[_LayerwiseLoadContext, ...] = ()
+        self._matched_token_starts: dict[str, int] = {}
+        self._step_timing: dict[str, Any] | None = None
+        self._pending_step_timings: list[dict[str, Any]] = []
         self._payload_cache = (
             None if payload_cache_max_bytes == 0 else _PayloadCache(max_bytes=payload_cache_max_bytes)
         )
@@ -608,7 +651,16 @@ class DocumentKVNativeProvider:
             self._loads.pop(request_id, None)
             return 0, False
 
-        return available_tokens - num_computed_tokens, False
+        new_tokens = partial_load_tokens(
+            available_tokens - num_computed_tokens,
+            fraction=self._partial_load_fraction,
+            block_size=block_size,
+        )
+        if new_tokens <= 0:
+            self._loads.pop(request_id, None)
+            return 0, False
+        self._matched_token_starts[request_id] = num_computed_tokens
+        return new_tokens, False
 
     def update_state_after_alloc(self, request: object, blocks: object, num_external_tokens: int) -> None:
         request_id = _request_id(request)
@@ -622,7 +674,14 @@ class DocumentKVNativeProvider:
         available_tokens = _matchable_prefix_tokens(load, request)
         if num_external_tokens > available_tokens:
             raise ValueError("num_external_tokens exceeds the available document KV token count")
-        source_token_start = available_tokens - num_external_tokens
+        # A partial load starts where vLLM's local prefix ends, not at the end of
+        # the matched range minus the loaded count.
+        source_token_start = self._matched_token_starts.pop(
+            request_id,
+            available_tokens - num_external_tokens,
+        )
+        if source_token_start + num_external_tokens > available_tokens:
+            raise ValueError("document KV load span exceeds the available document KV token count")
         if num_external_tokens % block_size != 0:
             raise ValueError(
                 "num_external_tokens must be block-aligned for document "
@@ -704,6 +763,7 @@ class DocumentKVNativeProvider:
             load.validate_method_contract(self.method_registry)
         self._metadata = connector_metadata
         self._submit_prefetch(connector_metadata.loads)
+        self._flush_step_timings()
 
     def clear_connector_metadata(self) -> None:
         self._metadata = DocumentKVConnectorMetadata()
@@ -721,12 +781,19 @@ class DocumentKVNativeProvider:
         self._layer_mapping_inspection = inspection
 
     def start_load_kv(self, forward_context: object, **kwargs: object) -> None:
-        del forward_context, kwargs
+        del kwargs
         loads = self._metadata.loads
         if not loads:
             return
         if not self._kv_caches:
             raise ValueError("document KV provider has no registered vLLM KV caches")
+        self._begin_step_timing(loads)
+        if self._cold_load_strategy == "layerwise":
+            loads = self._start_layerwise_loads(loads)
+            if _replays_full_cuda_graph(forward_context):
+                # A full-graph replay runs attention inside the graph, so vLLM never
+                # calls wait_for_layer_load; the KV must be in place before it starts.
+                self._finish_layerwise_job()
         for index, load in enumerate(loads):
             load_identity = _load_identity(load)
             loaded_identities = self._loaded_load_identities.setdefault(load.request_id, set())
@@ -738,17 +805,22 @@ class DocumentKVNativeProvider:
             self._stats_loads_started += 1
             self._events.append({"event": "document_kv_loaded", "request_id": load.request_id})
             self._metadata = DocumentKVConnectorMetadata(loads=loads[index + 1 :])
+        self._mark_step_load_done()
 
     def wait_for_layer_load(self, layer_name: str) -> None:
         if layer_name not in self._kv_caches:
             raise ValueError(f"Unknown vLLM KV cache layer {layer_name!r}")
+        job = self._layerwise_job
+        if job is not None:
+            job.wait_layer(self._layer_indices[layer_name])
 
     def save_kv_layer(self, layer_name: str, kv_layer: object, attn_metadata: object, **kwargs: object) -> None:
         del layer_name, kv_layer, attn_metadata, kwargs
         return None
 
     def wait_for_save(self) -> None:
-        return None
+        self._finish_layerwise_job()
+        self._end_step_timing()
 
     def request_finished(self, request: object, block_ids: list[int]) -> tuple[bool, Mapping[str, Any] | None]:
         del block_ids
@@ -832,9 +904,13 @@ class DocumentKVNativeProvider:
     def get_finished(self, finished_req_ids: set[str]) -> tuple[set[str] | None, set[str] | None]:
         for request_id in finished_req_ids:
             self._release_request(request_id)
+        self._flush_step_timings()
         return None, None
 
     def _load_request(self, load: DocumentKVLoadRequest) -> None:
+        if self._cold_load_strategy in STREAMED_COLD_LOAD_STRATEGIES and self._cold_load_applicable(load):
+            self._load_request_streamed(load)
+            return
         load_started_ns = time.perf_counter_ns()
         wall_start_s = time.time()
         payload_materialize_ns = 0
@@ -1047,6 +1123,7 @@ class DocumentKVNativeProvider:
                 payload_loading=payload_loading,
                 error_type=error_type,
                 error_message=error_message,
+                cold_load=self._cold_load_observations.pop(load.request_id, None),
             )
 
     def _read_payload(
@@ -1074,12 +1151,28 @@ class DocumentKVNativeProvider:
                 self._page_cache_synced = True
             self._reap_prefetch(payload_uri)
             residencies: list[Mapping[str, object]] = []
-            payload = _mmap_payload_view(
-                payload_uri,
-                expected_bytes=expected_bytes,
-                evict_page_cache=evict_here,
-                on_page_cache_residency=residencies.append,
-            )
+            if self._cold_load_strategy == "split":
+                payload = self._split_read_payload(
+                    payload_uri,
+                    expected_bytes=expected_bytes,
+                    evict_page_cache=evict_here,
+                    on_page_cache_residency=residencies.append,
+                    request_id=actions.reservation.request_id,
+                )
+            else:
+                request_id = actions.reservation.request_id
+                evict_started_ns = time.perf_counter_ns()
+
+                def on_page_cache_residency(residency: Mapping[str, object]) -> None:
+                    self._page_cache_evict_ns[request_id] = time.perf_counter_ns() - evict_started_ns
+                    residencies.append(residency)
+
+                payload = _mmap_payload_view(
+                    payload_uri,
+                    expected_bytes=expected_bytes,
+                    evict_page_cache=evict_here,
+                    on_page_cache_residency=on_page_cache_residency,
+                )
             residency = residencies[0] if residencies else None
             observation: dict[str, object] = {
                 "source": _payload_source_name(payload_uri),
@@ -1262,11 +1355,24 @@ class DocumentKVNativeProvider:
         scatter_ns: int | None = None,
         wall_start_s: float | None = None,
         wall_end_s: float | None = None,
+        cold_load: Mapping[str, object] | None = None,
     ) -> None:
         cache_state_observation = self._cache_state_observations.pop(
             load.request_id,
             None,
         )
+        page_cache_evict_ns = self._page_cache_evict_ns.pop(load.request_id, None)
+        cold_evict_ns = None if cold_load is None else cold_load.get("evict_ns")
+        if page_cache_evict_ns is None and self._evict_page_cache and type(cold_evict_ns) is int:
+            page_cache_evict_ns = cold_evict_ns
+        if cold_load is None and (self._cold_load_strategy != "serial" or self._partial_load_fraction < 1.0):
+            cold_load = {"strategy": "serial"}
+        if cold_load is not None:
+            cold_load = {
+                **cold_load,
+                "configured_strategy": self._cold_load_strategy,
+                "partial_load_fraction": self._partial_load_fraction,
+            }
         if self.telemetry_jsonl is None:
             return
         try:
@@ -1283,6 +1389,7 @@ class DocumentKVNativeProvider:
                 layer_load_ns=layer_load_ns,
                 h2d_ns=h2d_ns,
                 scatter_ns=scatter_ns,
+                page_cache_evict_ns=page_cache_evict_ns,
                 wall_start_s=wall_start_s,
                 wall_end_s=wall_end_s,
                 layers_loaded=layers_loaded,
@@ -1293,9 +1400,557 @@ class DocumentKVNativeProvider:
                 error_type=error_type,
                 error_message=error_message,
             )
+            if cold_load is not None:
+                record["cold_load"] = dict(cold_load)
             _append_jsonl(self.telemetry_jsonl, record)
         except Exception as exc:  # pragma: no cover - defensive runtime diagnostics path.
             warnings.warn(f"Could not write document KV telemetry: {exc}", RuntimeWarning, stacklevel=2)
+
+    def _split_read_payload(
+        self,
+        payload_uri: str,
+        *,
+        expected_bytes: int,
+        evict_page_cache: bool,
+        on_page_cache_residency: Callable[[Mapping[str, object]], None],
+        request_id: str,
+    ) -> memoryview:
+        path = local_path(payload_uri)
+        evict_ns = 0
+        if evict_page_cache:
+            started_ns = time.perf_counter_ns()
+            with open(path, "rb") as handle:
+                _evict_file_from_page_cache(handle.fileno())
+                on_page_cache_residency(_page_cache_residency(handle.fileno()))
+            evict_ns = time.perf_counter_ns() - started_ns
+        started_ns = time.perf_counter_ns()
+        if len(self._split_read_buffer) < expected_bytes:
+            self._split_read_buffer = bytearray(expected_bytes)
+        alloc_ns = time.perf_counter_ns() - started_ns
+        started_ns = time.perf_counter_ns()
+        payload = read_whole_file(path, self._split_read_buffer, expected_bytes)
+        self._cold_load_observations[request_id] = {
+            "strategy": "split",
+            "read_ns": time.perf_counter_ns() - started_ns,
+            "evict_ns": evict_ns,
+            "alloc_ns": alloc_ns,
+            "bytes_read": expected_bytes,
+        }
+        return payload
+
+    def _cold_load_applicable(self, load: DocumentKVLoadRequest) -> bool:
+        if load.payload is not None or load.payload_uri is None or self._payload_cache is not None:
+            return False
+        actions = load.actions
+        if (
+            _payload_mode(actions) != PayloadMode.MERGED
+            and _canonical_segmented_global_view_issue(actions) is not None
+        ):
+            return False
+        if actions.reuse_plan is None or actions.reuse_plan.runtime_operations:
+            return False
+        axis_order = getattr(actions.reservation.layout, "payload_axis_order", None)
+        if getattr(axis_order, "value", axis_order) not in (None, "token_major"):
+            return False
+        return len({getattr(cache, "device", None) for cache in self._kv_caches.values()}) == 1
+
+    def _ensure_cold_load_io(self) -> ColdLoadIO:
+        if self._cold_load_io is None:
+            device = getattr(next(iter(self._kv_caches.values())), "device", None)
+            self._cold_load_io = ColdLoadIO(device=device, readers=self._cold_load_readers)
+        return self._cold_load_io
+
+    def _evict_for_cold_read(self, path: str | os.PathLike[str]) -> Mapping[str, object] | None:
+        if not self._evict_page_cache:
+            return None
+        if not self._page_cache_synced:
+            os.sync()
+            self._page_cache_synced = True
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            _evict_file_from_page_cache(fd)
+            return _page_cache_residency(fd)
+        finally:
+            os.close(fd)
+
+    def _record_cold_read(
+        self,
+        load: DocumentKVLoadRequest,
+        *,
+        bytes_read: int,
+        residency: Mapping[str, object] | None,
+    ) -> None:
+        assert load.payload_uri is not None
+        observation: dict[str, object] = {
+            "source": _payload_source_name(load.payload_uri),
+            "bytes_read": bytes_read,
+            "payload_cache_hit": False,
+            "eviction_requested": self._evict_page_cache,
+            "eviction_succeeded": _page_cache_residency_is_cold(residency),
+            "direct_io": False,
+        }
+        if residency is not None:
+            observation["page_cache_residency"] = dict(residency)
+        self._cache_state_observations[load.request_id] = observation
+
+    def _cold_load_payload_loading(self, load: DocumentKVLoadRequest, *, checksum_scans: int) -> dict[str, object]:
+        return {
+            "configured_segmented_strategy": self._segmented_load_strategy,
+            "selected_strategy": f"cold_load_{self._cold_load_strategy}",
+            "payload_mode": _payload_mode(load.actions).value,
+            "canonical_segmented_global_view": False,
+            "segment_remerge_reason": None,
+            "checksum_validation_count": checksum_scans,
+            "snapshot_copy_bytes": 0,
+            "reassembly_copy_bytes": 0,
+            "copy_metadata_retained": True,
+            "copy_count": len(load.actions.copies),
+        }
+
+    def _mark_load_error(self, load: DocumentKVLoadRequest) -> None:
+        error_block_ids = {block.block_id for block in load.blocks}
+        self._load_errors.update(error_block_ids)
+        self._stats_load_error_blocks += len(error_block_ids)
+
+    def _load_request_streamed(self, load: DocumentKVLoadRequest) -> None:
+        """Load one payload with the ``pipelined`` or ``parallel`` strategy."""
+
+        load_started_ns = time.perf_counter_ns()
+        wall_start_s = time.time()
+        strategy = self._cold_load_strategy
+        read_phase_ns = 0
+        layer_load_ns = 0
+        layers_loaded = 0
+        decoded_runtime_bytes = 0
+        checksum_scans = 0
+        cold_load: dict[str, object] = {"strategy": strategy, "readers": self._cold_load_readers}
+        error_type: str | None = None
+        error_message: str | None = None
+        try:
+            torch = _torch()
+            actions = load.actions
+            reservation = actions.reservation
+            layout = reservation.layout
+            assert actions.reuse_plan is not None
+            actions.reuse_plan.validate_runtime_layout(layout)
+            path = local_path(_required_string(load.payload_uri, field_name="payload_uri"))
+            io = self._ensure_cold_load_io()
+            bytes_per_token = layout.bytes_per_token
+            started_ns = time.perf_counter_ns()
+            residency = self._evict_for_cold_read(path)
+            cold_load["evict_ns"] = time.perf_counter_ns() - started_ns
+            destination = torch.empty(load.token_count * bytes_per_token, dtype=torch.uint8, device=io.device)
+            started_ns = time.perf_counter_ns()
+            if strategy == "pipelined":
+                stats = pipelined_to_device(
+                    path,
+                    payload_bytes=_expected_payload_bytes(actions),
+                    keep_start=load.source_token_start * bytes_per_token,
+                    keep_end=(load.source_token_start + load.token_count) * bytes_per_token,
+                    expected_sha256=reservation.payload_checksum,
+                    io=io,
+                    destination=destination,
+                )
+                checksum_scans = _payload_checksum_scan_count(actions)
+            else:
+                sidecar = read_cold_load_sidecar(
+                    path,
+                    payload_sha256=reservation.payload_checksum,
+                    total_tokens=reservation.total_tokens,
+                    num_layers=layout.num_layers,
+                    bytes_per_token=bytes_per_token,
+                )
+                stats = parallel_to_device(
+                    path,
+                    sidecar=sidecar,
+                    token_start=load.source_token_start,
+                    token_count=load.token_count,
+                    io=io,
+                    destination=destination,
+                    whole_payload=self._partial_load_fraction >= 1.0,
+                )
+                checksum_scans = stats["chunks"]
+            io.join_current_stream()
+            read_phase_ns = time.perf_counter_ns() - started_ns
+            cold_load.update(stats)
+            self._record_cold_read(load, bytes_read=stats["bytes_read"], residency=residency)
+            scalars_per_token = bytes_per_token // _dtype_width(layout.dtype)
+            if scalars_per_token % layout.num_layers != 0:
+                raise ValueError("layout bytes_per_token is not divisible by num_layers")
+            device_token_slice = destination.view(_torch_dtype(layout.dtype)).reshape(
+                load.token_count,
+                scalars_per_token,
+            )
+            started_ns = time.perf_counter_ns()
+            layers_loaded = self._inject_device_token_slice(
+                load,
+                device_token_slice,
+                scalars_per_token // layout.num_layers,
+            )
+            layer_load_ns = time.perf_counter_ns() - started_ns
+            decoded_runtime_bytes = reservation.total_tokens * bytes_per_token
+        except Exception as exc:
+            error_type = type(exc).__name__
+            error_message = _truncated_error_message(exc)
+            self._mark_load_error(load)
+            raise
+        finally:
+            self._stats_payload_materialize_ns += read_phase_ns
+            self._stats_layer_load_ns += layer_load_ns
+            self._write_load_telemetry(
+                load,
+                total_ns=time.perf_counter_ns() - load_started_ns,
+                payload_materialize_ns=read_phase_ns,
+                payload_merge_ns=0,
+                payload_view_ns=0,
+                layer_load_ns=layer_load_ns,
+                wall_start_s=wall_start_s,
+                wall_end_s=time.time(),
+                layers_loaded=layers_loaded,
+                decoded_runtime_bytes=decoded_runtime_bytes,
+                payload_cache_hits=0,
+                payload_cache_misses=0,
+                payload_loading=self._cold_load_payload_loading(load, checksum_scans=checksum_scans),
+                error_type=error_type,
+                error_message=error_message,
+                cold_load=cold_load,
+            )
+
+    def _inject_device_token_slice(
+        self,
+        load: DocumentKVLoadRequest,
+        device_token_slice: object,
+        scalars_per_layer: int,
+    ) -> int:
+        layout = load.actions.reservation.layout
+        block_size = layout.block_size
+        key_position_encoding = _layout_key_position_encoding(layout)
+        rope_theta = getattr(layout, "rope_theta", None)
+        rope_rotary_dim = getattr(layout, "rope_rotary_dim", None)
+        slot_mapping = None
+        rope_cos_sin = None
+        layers_loaded = 0
+        for layer_name, dst_layer in self._kv_caches.items():
+            layer_index = self._layer_indices[layer_name]
+            if layer_index >= layout.num_layers:
+                continue
+            if slot_mapping is None:
+                slot_mapping = slot_mapping_from_blocks(
+                    load.blocks,
+                    block_size=block_size,
+                    device=getattr(dst_layer, "device", None),
+                )
+            if key_position_encoding == KVKeyPositionEncoding.PRE_ROPE and rope_cos_sin is None:
+                rope_cos_sin = _rope_cos_sin_for_load(
+                    load,
+                    dst_layer,
+                    head_dim=getattr(layout, "head_size", None),
+                    rope_theta=rope_theta,
+                    rotary_dim=rope_rotary_dim,
+                    key_position_encoding=key_position_encoding,
+                )
+            src_layer = _layer_values_from_token_slice(
+                device_token_slice,
+                scalars_per_layer,
+                layer_index=layer_index,
+                dst_kv_cache_layer=dst_layer,
+                layout=layout,
+            )
+            if rope_cos_sin is not None:
+                cos, sin = rope_cos_sin
+                src_layer = _rerope_src_layer_keys(
+                    src_layer,
+                    cos=cos,
+                    sin=sin,
+                    rope_theta=rope_theta,
+                    rotary_dim=rope_rotary_dim,
+                    payload_dtype=layout.dtype,
+                )
+            inject_kv_cache_layer(
+                dst_layer,
+                src_layer,
+                slot_mapping,
+                block_size=block_size,
+                layout=TRITON_PACKED_KV_LAYOUT,
+            )
+            self._stats_layers_loaded += 1
+            layers_loaded += 1
+        return layers_loaded
+
+    def _start_layerwise_loads(
+        self,
+        loads: tuple[DocumentKVLoadRequest, ...],
+    ) -> tuple[DocumentKVLoadRequest, ...]:
+        """Start a layer-wise job for the eligible loads; return the rest for the serial path."""
+
+        pending: list[DocumentKVLoadRequest] = []
+        remaining: list[DocumentKVLoadRequest] = []
+        for load in loads:
+            if _load_identity(load) in self._loaded_load_identities.get(load.request_id, set()):
+                continue
+            (pending if self._cold_load_applicable(load) else remaining).append(load)
+        if not pending:
+            return tuple(remaining)
+        self._finish_layerwise_job()
+        io = self._ensure_cold_load_io()
+        contexts: list[_LayerwiseLoadContext] = []
+        try:
+            for load in pending:
+                contexts.append(self._layerwise_context(load, io))
+            num_layers = {context.load.actions.reservation.layout.num_layers for context in contexts}
+            if len(num_layers) != 1:
+                raise ValueError("layer-wise loads in one step must share a layer count")
+            job = LayerwiseJob([context.item for context in contexts], num_layers=num_layers.pop(), io=io)
+        except Exception as exc:
+            for load in pending:
+                self._mark_load_error(load)
+                self._write_load_telemetry(
+                    load,
+                    total_ns=0,
+                    payload_materialize_ns=0,
+                    payload_merge_ns=0,
+                    payload_view_ns=0,
+                    layer_load_ns=0,
+                    layers_loaded=0,
+                    decoded_runtime_bytes=0,
+                    payload_cache_hits=0,
+                    payload_cache_misses=0,
+                    payload_loading=self._cold_load_payload_loading(load, checksum_scans=0),
+                    error_type=type(exc).__name__,
+                    error_message=_truncated_error_message(exc),
+                    cold_load={"strategy": "layerwise", "readers": self._cold_load_readers},
+                )
+            raise
+        setup_done_ns = time.perf_counter_ns()
+        for context in contexts:
+            context.setup_ns = setup_done_ns - context.started_ns
+            self._loaded_load_identities.setdefault(context.load.request_id, set()).add(
+                _load_identity(context.load)
+            )
+            self._stats_loads_started += 1
+            self._events.append({"event": "document_kv_loaded", "request_id": context.load.request_id})
+        self._layerwise_job = job
+        self._layerwise_contexts = tuple(contexts)
+        self._metadata = DocumentKVConnectorMetadata(loads=tuple(remaining))
+        return tuple(remaining)
+
+    def _layerwise_context(self, load: DocumentKVLoadRequest, io: ColdLoadIO) -> _LayerwiseLoadContext:
+        started_ns = time.perf_counter_ns()
+        wall_start_s = time.time()
+        actions = load.actions
+        reservation = actions.reservation
+        layout = reservation.layout
+        assert actions.reuse_plan is not None
+        actions.reuse_plan.validate_runtime_layout(layout)
+        path = local_path(_required_string(load.payload_uri, field_name="payload_uri"))
+        sidecar = read_cold_load_sidecar(
+            path,
+            payload_sha256=reservation.payload_checksum,
+            total_tokens=reservation.total_tokens,
+            num_layers=layout.num_layers,
+            bytes_per_token=layout.bytes_per_token,
+        )
+        shadow_path = layer_major_path(path, sidecar)
+        evict_started_ns = time.perf_counter_ns()
+        residency = self._evict_for_cold_read(shadow_path)
+        evict_ns = time.perf_counter_ns() - evict_started_ns
+        block_size = layout.block_size
+        slot_mapping = slot_mapping_from_blocks(load.blocks, block_size=block_size, device=io.device)
+        targets: dict[int, list[object]] = {}
+        for layer_name, dst_layer in self._kv_caches.items():
+            layer_index = self._layer_indices[layer_name]
+            if layer_index < layout.num_layers:
+                targets.setdefault(layer_index, []).append(dst_layer)
+        key_position_encoding = _layout_key_position_encoding(layout)
+        rope_theta = getattr(layout, "rope_theta", None)
+        rope_rotary_dim = getattr(layout, "rope_rotary_dim", None)
+        rope_cos_sin = None
+        if key_position_encoding == KVKeyPositionEncoding.PRE_ROPE:
+            rope_cos_sin = _rope_cos_sin_for_load(
+                load,
+                next(iter(self._kv_caches.values())),
+                head_dim=getattr(layout, "head_size", None),
+                rope_theta=rope_theta,
+                rotary_dim=rope_rotary_dim,
+                key_position_encoding=key_position_encoding,
+            )
+        dtype = _torch_dtype(layout.dtype)
+        scalars_per_layer = sidecar.bytes_per_layer_token // _dtype_width(layout.dtype)
+        token_count = load.token_count
+
+        def inject(layer_index: int, layer_bytes: Any) -> None:
+            values = layer_bytes.view(dtype).reshape(token_count, scalars_per_layer)
+            for position, dst_layer in enumerate(targets.get(layer_index, ())):
+                src_layer = _reshape_layer_values(values, dst_layer, layout)
+                if rope_cos_sin is not None:
+                    cos, sin = rope_cos_sin
+                    src_layer = _rerope_src_layer_keys(
+                        src_layer,
+                        cos=cos,
+                        sin=sin,
+                        rope_theta=rope_theta,
+                        rotary_dim=rope_rotary_dim,
+                        payload_dtype=layout.dtype,
+                    )
+                inject_kv_cache_layer(
+                    dst_layer,
+                    src_layer,
+                    slot_mapping,
+                    block_size=block_size,
+                    layout=TRITON_PACKED_KV_LAYOUT,
+                    validate=layer_index == 0 and position == 0,
+                )
+
+        return _LayerwiseLoadContext(
+            load=load,
+            item=LayerwiseItem(
+                request_id=load.request_id,
+                shadow_path=shadow_path,
+                sidecar=sidecar,
+                token_start=load.source_token_start,
+                token_count=token_count,
+                inject=inject,
+                whole_payload=self._partial_load_fraction >= 1.0,
+            ),
+            residency=residency,
+            layer_targets=sum(len(layer_targets) for layer_targets in targets.values()),
+            started_ns=started_ns,
+            wall_start_s=wall_start_s,
+            evict_ns=evict_ns,
+        )
+
+    def _finish_layerwise_job(self) -> None:
+        job = self._layerwise_job
+        if job is None:
+            return
+        contexts = self._layerwise_contexts
+        self._layerwise_job = None
+        self._layerwise_contexts = ()
+        error = job.wait()
+        job.io.join_current_stream()
+        job_telemetry = job.telemetry()
+        for context in contexts:
+            load = context.load
+            item = context.item
+            if error is None:
+                self._record_cold_read(load, bytes_read=item.stats["bytes_read"], residency=context.residency)
+                self._stats_layers_loaded += context.layer_targets
+            else:
+                self._mark_load_error(load)
+            self._stats_payload_materialize_ns += context.setup_ns
+            self._stats_layer_load_ns += int(job_telemetry["job_ns"])
+            self._write_load_telemetry(
+                load,
+                total_ns=time.perf_counter_ns() - context.started_ns,
+                payload_materialize_ns=context.setup_ns,
+                payload_merge_ns=0,
+                payload_view_ns=0,
+                layer_load_ns=int(job_telemetry["job_ns"]),
+                wall_start_s=context.wall_start_s,
+                wall_end_s=time.time(),
+                layers_loaded=context.layer_targets if error is None else 0,
+                decoded_runtime_bytes=(
+                    load.actions.reservation.total_tokens * load.actions.reservation.layout.bytes_per_token
+                    if error is None
+                    else 0
+                ),
+                payload_cache_hits=0,
+                payload_cache_misses=0,
+                payload_loading=self._cold_load_payload_loading(load, checksum_scans=item.stats["chunks"]),
+                error_type=None if error is None else type(error).__name__,
+                error_message=None if error is None else _truncated_error_message(error),
+                cold_load={
+                    "strategy": "layerwise",
+                    "readers": self._cold_load_readers,
+                    "evict_ns": context.evict_ns,
+                    **item.stats,
+                    **job_telemetry,
+                },
+            )
+        if error is not None:
+            raise RuntimeError("layer-wise document KV load failed") from error
+
+    def _begin_step_timing(self, loads: Sequence[DocumentKVLoadRequest]) -> None:
+        self._step_timing = None
+        device = getattr(next(iter(self._kv_caches.values())), "device", None)
+        if getattr(device, "type", None) != "cuda" or self.telemetry_jsonl is None:
+            return
+        torch = _torch()
+        start = torch.cuda.Event(enable_timing=True)
+        start.record(torch.cuda.current_stream(device))
+        self._step_timing = {
+            "device": device,
+            "request_ids": [load.request_id for load in loads],
+            "benchmark_request_ids": [
+                load.actions.bind.metadata.get(DOCUMENT_KV_BENCHMARK_REQUEST_ID_PARAM) for load in loads
+            ],
+            "token_counts": [load.token_count for load in loads],
+            "start": start,
+            "load_done": None,
+            "end": None,
+            "start_ns": time.perf_counter_ns(),
+            "load_done_ns": None,
+            "end_ns": None,
+        }
+
+    def _mark_step_load_done(self) -> None:
+        timing = self._step_timing
+        if timing is None:
+            return
+        torch = _torch()
+        event = torch.cuda.Event(enable_timing=True)
+        event.record(torch.cuda.current_stream(timing["device"]))
+        timing["load_done"] = event
+        timing["load_done_ns"] = time.perf_counter_ns()
+
+    def _end_step_timing(self) -> None:
+        timing = self._step_timing
+        if timing is None:
+            return
+        self._step_timing = None
+        torch = _torch()
+        event = torch.cuda.Event(enable_timing=True)
+        event.record(torch.cuda.current_stream(timing["device"]))
+        timing["end"] = event
+        timing["end_ns"] = time.perf_counter_ns()
+        self._pending_step_timings.append(timing)
+
+    def _flush_step_timings(self) -> None:
+        if not self._pending_step_timings:
+            return
+        pending: list[dict[str, Any]] = []
+        for timing in self._pending_step_timings:
+            if not timing["end"].query():
+                pending.append(timing)
+                continue
+            start, load_done, end = timing["start"], timing["load_done"], timing["end"]
+            record: dict[str, Any] = {
+                "record_type": "document_kv.vllm_native_provider_step.v1",
+                "schema_version": 1,
+                "event": "load_step",
+                "request_ids": timing["request_ids"],
+                "benchmark_request_ids": timing["benchmark_request_ids"],
+                "token_counts": timing["token_counts"],
+                "cold_load_strategy": self._cold_load_strategy,
+                "partial_load_fraction": self._partial_load_fraction,
+                "gpu_ms": {
+                    "start_load_kv_to_load_done": None if load_done is None else start.elapsed_time(load_done),
+                    "load_done_to_forward_end": None if load_done is None else load_done.elapsed_time(end),
+                    "step": start.elapsed_time(end),
+                },
+                "cpu_ns": {
+                    "start_load_kv": (
+                        None if timing["load_done_ns"] is None else timing["load_done_ns"] - timing["start_ns"]
+                    ),
+                    "start_load_kv_to_wait_for_save": timing["end_ns"] - timing["start_ns"],
+                },
+            }
+            if self.telemetry_jsonl is not None:
+                try:
+                    _append_jsonl(self.telemetry_jsonl, record)
+                except OSError as exc:  # pragma: no cover - defensive runtime diagnostics path.
+                    warnings.warn(f"Could not write document KV step telemetry: {exc}", RuntimeWarning, stacklevel=2)
+        self._pending_step_timings = pending
 
     def reset_cache(self) -> bool | None:
         if self._payload_cache is None:
@@ -1306,6 +1961,7 @@ class DocumentKVNativeProvider:
     def _release_request(self, request_id: str) -> None:
         self._loads.pop(request_id, None)
         self._allocated.pop(request_id, None)
+        self._matched_token_starts.pop(request_id, None)
         self._active_external_request_ids.discard(request_id)
         self._loaded_load_identities.pop(request_id, None)
 
@@ -2030,6 +2686,7 @@ def _load_telemetry_record(
     decoded_runtime_bytes: int | None = None,
     h2d_ns: int | None = None,
     scatter_ns: int | None = None,
+    page_cache_evict_ns: int | None = None,
     wall_start_s: float | None = None,
     wall_end_s: float | None = None,
 ) -> dict[str, Any]:
@@ -2063,6 +2720,10 @@ def _load_telemetry_record(
         timings_ns["h2d"] = h2d_ns
     if scatter_ns is not None:
         timings_ns["scatter"] = scatter_ns
+    if page_cache_evict_ns is not None:
+        # Benchmark-only cold-read setup (DOCUMENT_KV_EVICT_PAGE_CACHE): dropping the
+        # payload's resident pages; a payload already out of the page cache skips it.
+        timings_ns["page_cache_evict"] = page_cache_evict_ns
     record: dict[str, Any] = {
         "record_type": "document_kv.vllm_native_provider_load.v1",
         "schema_version": 1,
@@ -2835,6 +3496,24 @@ def _to_device_contiguous(token_slice: object, device: object) -> object:
     if getattr(contiguous, "device", None) == device:
         return contiguous
     return contiguous.to(device=device)
+
+
+def _layout_key_position_encoding(layout: object) -> KVKeyPositionEncoding:
+    value = getattr(
+        layout,
+        "key_position_encoding",
+        (
+            KVKeyPositionEncoding.PRE_ROPE
+            if bool(getattr(layout, "pre_rope", False))
+            else KVKeyPositionEncoding.STORED_POST_ROPE
+        ),
+    )
+    return KVKeyPositionEncoding(getattr(value, "value", value))
+
+
+def _replays_full_cuda_graph(forward_context: object) -> bool:
+    mode = getattr(forward_context, "cudagraph_runtime_mode", None)
+    return getattr(mode, "name", None) == "FULL"
 
 
 def _rope_cos_sin_for_load(

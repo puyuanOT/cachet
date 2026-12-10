@@ -1,10 +1,11 @@
 # Benchmarks
 
 Maintainer reference for the V1 benchmark contract: handoff generation,
-command plans, dataset preparation, the OpenAI-compatible runner, and the
-storage-reader benchmark. Published results live in
-[`benchmarks/README.md`](../../../benchmarks/README.md); what may be committed as
-evidence is defined in [`../../evidence-policy.md`](../../evidence-policy.md).
+command plans, dataset preparation, the OpenAI-compatible runner, experimental
+cold-load strategies, and the storage-reader benchmark. Published results live
+in [`benchmarks/README.md`](../../../benchmarks/README.md); what may be
+committed as evidence is defined in
+[`../../evidence-policy.md`](../../evidence-policy.md).
 Running these commands as Databricks jobs is covered in
 [`databricks.md`](databricks.md), and validating their outputs in
 [`release-and-governance.md`](release-and-governance.md).
@@ -292,7 +293,9 @@ one request at a time, unquantized model weights, BF16 handoffs, every load a
 cold read from local disk), the cache arm's median time to first token was
 slower than baseline prefill on the short-prompt datasets and faster only on
 long NIAH prompts. TTFT speedup is baseline median TTFT divided by cache-arm
-median TTFT; below 1× the cache arm is slower.
+median TTFT; below 1× the cache arm is slower. Cache-arm times include the
+benchmark's own page-cache eviction, which a production cold start does not pay
+(see [Cold-Load Strategies](#cold-load-strategies-experimental)).
 
 | Dataset | Prompt tokens, mean (range) | L4 TTFT speedup | A10G TTFT speedup |
 | --- | ---: | ---: | ---: |
@@ -388,6 +391,113 @@ python -m document_kv_cache.benchmark_runner \
   or proxy that binds the cached prefix out of band.
 - `--max-tokens` defaults to the Quality v2 budget of 256 and `--temperature`
   to 0.
+
+## Cold-Load Strategies (Experimental)
+
+The vLLM provider can load cold payloads with experimental strategies, selected
+by `DOCUMENT_KV_COLD_LOAD_STRATEGY` in the vLLM server environment. They are
+off by default; the release benchmark and every published number use `serial`.
+A strategy applies only to merged, raw-KV, token-major payloads read from a
+local path with the payload cache disabled; other loads keep the serial path.
+
+| Strategy | What it does |
+| --- | --- |
+| `serial` (default) | Memory-maps the payload, verifies its SHA-256 on one thread (which also faults every page in from disk), copies it to the GPU, then re-RoPEs and injects each layer. |
+| `split` | `serial`, but reads the whole file before hashing it, so telemetry separates read time from hash time. Diagnostic only. |
+| `pipelined` | One reader thread fills pinned 16 MiB chunks; the loading thread hashes them in order against the handoff checksum and copies each to the GPU on a side stream. |
+| `parallel` | `DOCUMENT_KV_COLD_LOAD_READERS` threads (default 4) read chunks and verify each against its digest in the payload's sidecar. |
+| `layerwise` | `parallel` over a layer-major copy of the payload. A loader thread injects each layer as it arrives, and vLLM's `wait_for_layer_load` holds each attention layer until its KV is in place, so the load overlaps the forward pass. A step that replays a full CUDA graph never calls `wait_for_layer_load`, so the provider finishes the load before that step starts. |
+
+`DOCUMENT_KV_PARTIAL_LOAD_FRACTION` (default 1) loads only that fraction of each
+matched document prefix, in whole blocks, and leaves the rest for vLLM to
+recompute. Recomputed tokens attend across the full prompt, so a partial load is
+a different method for answer quality.
+
+A full load reads and verifies all of the payload's bytes under every strategy
+(from the layer-major copy for `layerwise`), including the tail past the last
+whole block, which vLLM recomputes. Its cold-read attestation therefore covers
+the whole payload, as the release gate requires. A partial load under `parallel`
+or `layerwise` reads only the chunks that cover the blocks it injects.
+
+`parallel` and `layerwise` read a sidecar written next to each payload:
+
+```bash
+python -m vllm_kv_injection.cold_load \
+  --manifest /data/handoffs/hotpotqa-manifest.json \
+  --workers 8 \
+  --summary-json /data/handoffs/cold-load-sidecars.json
+```
+
+The builder verifies each payload against its handoff checksum, then writes
+per-chunk SHA-256 digests and a layer-major copy (twice the payload's disk
+footprint; `--no-layer-major` skips it). With 8 workers it built sidecars for
+72 payloads (67 GB) in 68 s on L4. The loader accepts a sidecar only when it
+names the handoff's checksum, but it never re-hashes the whole payload, so the
+chunk digests are trusted as written: whoever can rewrite a sidecar can
+substitute payload bytes. A load whose sidecar is missing or does not match
+fails, as a checksum mismatch does.
+
+With `telemetry_jsonl` set on a CUDA device, the provider also writes one
+`document_kv.vllm_native_provider_step.v1` record per step that carries loads,
+with GPU-event times from `start_load_kv` to the end of the load and from there
+to the end of the forward pass. Under `DOCUMENT_KV_EVICT_PAGE_CACHE=1`, every
+load record carries `timings_ns.page_cache_evict`, the time spent dropping the
+payload's pages before the read. That eviction runs inside the measured load.
+On L4 it took about 0.2 s/GB when the payload's pages were resident and about
+0.01 s/GB when they were not; in a release-flow run it added 0.97 s to the
+median 32K-token NIAH load. A cold start in production has no resident pages
+to drop.
+
+### L4 Results
+
+Two L4 runs (`g6.8xlarge`, Databricks runs `128617491309725` and
+`757316417920776`) compared the strategies on the first 18 rows of each release
+dataset (two per NIAH cell), one request at a time, with BF16 Vanilla handoffs
+on `/local_disk0`. The second run also dropped every handoff page from the page
+cache before each strategy. These are canary results, **provisional /
+non-publication-qualified**: the measurements are not committed as sanitized
+records. Median TTFT speedup over baseline prefill in the second run, as
+defined in [vLLM Release Benchmark](#vllm-release-benchmark):
+
+| Strategy | Biography | HotpotQA | MuSiQue | NIAH | NIAH 32K median TTFT |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline prefill | 1× | 1× | 1× | 1× | 10.79 s |
+| `serial` | 0.69× | 0.86× | 0.91× | 1.30× | 6.01 s |
+| `pipelined` | 0.74× | 1.28× | 1.41× | 2.27× | 3.57 s |
+| `parallel`, 4 readers | 0.83× | 1.76× | 1.86× | 2.93× | 2.64 s |
+| `parallel`, 8 readers | 0.83× | 2.25× | 2.49× | 4.10× | 1.88 s |
+| `layerwise`, 4 readers | 0.94× | 2.02× | 2.17× | 3.41× | 2.22 s |
+| `layerwise`, 8 readers | 0.94× | 2.95× | 3.38× | 5.69× | 1.53 s |
+| `layerwise`, 8 readers, partial 0.9 | 0.95× | 3.03× | 3.39× | 4.82× | 2.17 s |
+| `layerwise`, 8 readers, partial 0.75 | 0.93× | 2.25× | 2.42× | 2.54× | 4.30 s |
+
+- Every full-load strategy returned the same output as `serial` for all 72
+  requests (greedy, 16 tokens); partial loads changed 28 or 29 of them.
+- `serial` spends 86–89% of a HotpotQA, MuSiQue, or NIAH load (73% for
+  Biography) reading and hashing, back to back on one thread. A 32K-token NIAH
+  payload (4.82 GB) takes 4.88 s of 5.66 s, and `split` reads the same payload
+  in 2.35 s and hashes it in 2.75 s. `pipelined` overlaps the two and is then
+  bound by one-thread SHA-256 at about 1.7 GB/s.
+- Parallel reads scale until the disk: the node's NVMe RAID0 delivered about
+  3.6 GB/s to parallel readers, and `layerwise` with 8 readers loaded a
+  32K-token payload at about 3.5 GB/s. Faster loads need fewer bytes or faster
+  storage.
+- At the same reader count `layerwise` beats `parallel`, because it overlaps
+  the per-layer re-RoPE and injection (0.37 s for a 32K-token payload) as well
+  as the forward pass (37–72 ms) with the read.
+- Partial loads did not pay off. vLLM recomputes the unloaded tail in
+  chunked-prefill steps after the load step: on NIAH 32K, recomputing the last
+  quarter took about 3 s, against about 0.35 s to load it. At 0.9, Biography,
+  HotpotQA, MuSiQue, and NIAH 8K moved by under 3%, and NIAH 16K and 32K got
+  slower.
+- Biography stays below 1×: its documents have a median of 250 cached tokens,
+  and baseline prefill reaches a first token in 89 ms.
+- The first run also timed evicting pages the previous strategy had left
+  resident. Its times were higher, and it also ranked `layerwise` above
+  `parallel` at both reader counts.
+- Both runs predate full loads reading the payload tail. A load that ended on a
+  chunk boundary skipped the tail past the last whole block (at most 2.2 MB), so
+  21 loads per `parallel` run and 3 per `layerwise` run were not attested cold.
 
 ## Storage-Reader Benchmark
 
