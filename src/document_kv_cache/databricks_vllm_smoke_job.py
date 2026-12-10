@@ -354,8 +354,12 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
                 str(release.warmups),
                 "--release-limit-per-dataset",
                 str(release.limit_per_dataset),
+                "--release-cold-load-strategy",
+                release.cold_load_strategy,
             ]
         )
+        if release.cold_load_readers is not None:
+            parameters.extend(["--release-cold-load-readers", str(release.cold_load_readers)])
     return parameters
 
 
