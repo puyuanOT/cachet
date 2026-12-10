@@ -26,12 +26,11 @@ matched prefix, block aligned, and leaves the rest of the prompt for vLLM to
 recompute.
 
 Sidecars hold per-chunk SHA-256 digests and name the layer-major shadow. They are
-written next to each payload by ``python -m vllm_kv_injection.cold_load`` and are
-accepted only when their whole-payload SHA-256 equals the handoff's
-``payload_checksum``. The loader never recomputes that whole-payload hash, so the
-chunk digests are trusted as the builder wrote them: whoever can rewrite a sidecar
-can substitute payload bytes. Carrying the digests in the handoff record would close
-that gap.
+written next to each payload by ``python -m vllm_kv_injection.cold_load``. The
+handoff's ``payload_chunk_checksum`` is a SHA-256 over those digests, written when
+the handoff is generated, and a sidecar is accepted only when its digests hash to
+it. The loader never recomputes the whole-payload hash, so every chunk it injects
+is verified against a digest that the handoff record vouches for.
 """
 
 from __future__ import annotations
@@ -44,12 +43,14 @@ import os
 import queue
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+from document_kv_cache.engine_protocol import PayloadChunkChecksum, payload_chunk_digests_sha256
 
 __all__ = [
     "COLD_LOAD_READERS_ENV",
@@ -73,6 +74,7 @@ __all__ = [
     "parallel_to_device",
     "partial_load_fraction_from_env",
     "partial_load_tokens",
+    "payload_chunk_checksum",
     "pipelined_to_device",
     "read_cold_load_sidecar",
     "read_whole_file",
@@ -83,7 +85,7 @@ COLD_LOAD_READERS_ENV = "DOCUMENT_KV_COLD_LOAD_READERS"
 PARTIAL_LOAD_FRACTION_ENV = "DOCUMENT_KV_PARTIAL_LOAD_FRACTION"
 COLD_LOAD_STRATEGIES = ("serial", "split", "pipelined", "parallel", "layerwise")
 STREAMED_COLD_LOAD_STRATEGIES = frozenset({"pipelined", "parallel"})
-COLD_LOAD_SIDECAR_SCHEMA = "cachet.cold_load_sidecar.v1"
+COLD_LOAD_SIDECAR_SCHEMA = "cachet.cold_load_sidecar.v2"
 COLD_LOAD_SIDECAR_SUFFIX = ".coldload.json"
 LAYER_MAJOR_SUFFIX = ".layer-major"
 DEFAULT_TOKEN_CHUNK_TOKENS = 64
@@ -140,12 +142,19 @@ class ColdLoadSidecar:
     bytes_per_token: int
     token_chunk_tokens: int
     token_chunk_sha256: tuple[str, ...]
+    layer_chunk_tokens: int
+    layer_chunk_sha256: tuple[tuple[str, ...], ...]
     layer_major_file: str | None = None
-    layer_chunk_tokens: int = DEFAULT_LAYER_CHUNK_TOKENS
-    layer_chunk_sha256: tuple[tuple[str, ...], ...] = ()
 
     def __post_init__(self) -> None:
-        for name in ("payload_bytes", "total_tokens", "num_layers", "bytes_per_token"):
+        for name in (
+            "payload_bytes",
+            "total_tokens",
+            "num_layers",
+            "bytes_per_token",
+            "token_chunk_tokens",
+            "layer_chunk_tokens",
+        ):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"cold-load sidecar {name} must be a positive integer")
@@ -155,18 +164,34 @@ class ColdLoadSidecar:
             raise ValueError("cold-load sidecar payload_bytes must equal total_tokens * bytes_per_token")
         if len(self.token_chunk_sha256) != _chunk_count(self.total_tokens, self.token_chunk_tokens):
             raise ValueError("cold-load sidecar token chunk digest count does not match total_tokens")
-        if self.layer_major_file is not None:
-            if Path(self.layer_major_file).name != self.layer_major_file:
-                raise ValueError("cold-load sidecar layer_major_file must be a bare file name")
-            expected = _chunk_count(self.total_tokens, self.layer_chunk_tokens)
-            if len(self.layer_chunk_sha256) != self.num_layers or any(
-                len(digests) != expected for digests in self.layer_chunk_sha256
-            ):
-                raise ValueError("cold-load sidecar layer chunk digests do not match the layout")
+        expected = _chunk_count(self.total_tokens, self.layer_chunk_tokens)
+        if len(self.layer_chunk_sha256) != self.num_layers or any(
+            len(digests) != expected for digests in self.layer_chunk_sha256
+        ):
+            raise ValueError("cold-load sidecar layer chunk digests do not match the layout")
+        if self.layer_major_file is not None and Path(self.layer_major_file).name != self.layer_major_file:
+            raise ValueError("cold-load sidecar layer_major_file must be a bare file name")
 
     @property
     def bytes_per_layer_token(self) -> int:
         return self.bytes_per_token // self.num_layers
+
+    def chunk_checksum(self) -> PayloadChunkChecksum:
+        """Return the ``payload_chunk_checksum`` these digests hash to."""
+
+        return PayloadChunkChecksum(
+            token_chunk_tokens=self.token_chunk_tokens,
+            layer_chunk_tokens=self.layer_chunk_tokens,
+            sha256=payload_chunk_digests_sha256(
+                total_tokens=self.total_tokens,
+                num_layers=self.num_layers,
+                bytes_per_token=self.bytes_per_token,
+                token_chunk_tokens=self.token_chunk_tokens,
+                layer_chunk_tokens=self.layer_chunk_tokens,
+                token_chunk_sha256=self.token_chunk_sha256,
+                layer_chunk_sha256=self.layer_chunk_sha256,
+            ),
+        )
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -195,9 +220,9 @@ class ColdLoadSidecar:
             bytes_per_token=record["bytes_per_token"],
             token_chunk_tokens=record["token_chunk_tokens"],
             token_chunk_sha256=tuple(record["token_chunk_sha256"]),
+            layer_chunk_tokens=record["layer_chunk_tokens"],
+            layer_chunk_sha256=tuple(tuple(digests) for digests in record["layer_chunk_sha256"]),
             layer_major_file=record.get("layer_major_file"),
-            layer_chunk_tokens=record.get("layer_chunk_tokens", DEFAULT_LAYER_CHUNK_TOKENS),
-            layer_chunk_sha256=tuple(tuple(digests) for digests in record.get("layer_chunk_sha256", ())),
         )
 
 
@@ -215,14 +240,17 @@ def read_cold_load_sidecar(
     payload_path: str | os.PathLike[str],
     *,
     payload_sha256: str,
+    payload_chunk_checksum: PayloadChunkChecksum | None,
     total_tokens: int,
     num_layers: int,
     bytes_per_token: int,
 ) -> ColdLoadSidecar:
-    """Read the sidecar for ``payload_path`` and bind it to the handoff checksum."""
+    """Read the sidecar for ``payload_path`` and verify its digests against the handoff."""
 
     if not payload_sha256:
         raise ValueError("cold-load sidecars require a handoff payload_checksum to bind to")
+    if payload_chunk_checksum is None:
+        raise ValueError("cold-load sidecars require a handoff payload_chunk_checksum to verify against")
     path = cold_load_sidecar_path(payload_path)
     sidecar = ColdLoadSidecar.from_record(json.loads(path.read_text(encoding="utf-8")))
     if sidecar.payload_sha256 != payload_sha256:
@@ -233,7 +261,128 @@ def read_cold_load_sidecar(
         bytes_per_token,
     ):
         raise ValueError("cold-load sidecar layout does not match the handoff layout")
+    if sidecar.chunk_checksum() != payload_chunk_checksum:
+        raise ValueError("cold-load sidecar digests do not match the handoff payload_chunk_checksum")
     return sidecar
+
+
+class _ChunkDigester:
+    """Hash a token-major payload, fed in order, into per-chunk digests.
+
+    ``on_layer_bytes(layer, token_start, data)`` receives each token chunk's bytes
+    for one layer, which is how the sidecar builder writes the layer-major shadow.
+    """
+
+    def __init__(
+        self,
+        *,
+        total_tokens: int,
+        num_layers: int,
+        bytes_per_token: int,
+        token_chunk_tokens: int,
+        layer_chunk_tokens: int,
+        on_layer_bytes: Callable[[int, int, bytes], None] | None = None,
+    ) -> None:
+        if bytes_per_token % num_layers:
+            raise ValueError("bytes_per_token must divide evenly by num_layers")
+        if layer_chunk_tokens % token_chunk_tokens:
+            raise ValueError("layer_chunk_tokens must be a multiple of token_chunk_tokens")
+        self.total_tokens = total_tokens
+        self.num_layers = num_layers
+        self.bytes_per_token = bytes_per_token
+        self.token_chunk_tokens = token_chunk_tokens
+        self.layer_chunk_tokens = layer_chunk_tokens
+        self.on_layer_bytes = on_layer_bytes
+        self.token_digests: list[str] = []
+        self.layer_hashers = [hashlib.sha256() for _ in range(num_layers)]
+        self.layer_digests: list[list[str]] = [[] for _ in range(num_layers)]
+        self.token = 0
+        self.pending = bytearray()
+
+    def update(self, data: bytes | bytearray | memoryview) -> None:
+        view = memoryview(data).cast("B")
+        chunk_bytes = self.token_chunk_tokens * self.bytes_per_token
+        if self.pending:
+            take = min(chunk_bytes - len(self.pending), len(view))
+            self.pending += view[:take]
+            view = view[take:]
+            if len(self.pending) < chunk_bytes:
+                return
+            self._chunk(memoryview(self.pending))
+            self.pending = bytearray()
+        while len(view) >= chunk_bytes:
+            self._chunk(view[:chunk_bytes])
+            view = view[chunk_bytes:]
+        self.pending += view
+
+    def finish(self) -> tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]:
+        """Return the token chunk digests and, per layer, the layer chunk digests."""
+
+        if self.pending:
+            self._chunk(memoryview(self.pending))
+            self.pending = bytearray()
+        if self.token != self.total_tokens:
+            raise ValueError(f"payload holds {self.token} tokens, expected {self.total_tokens}")
+        return tuple(self.token_digests), tuple(tuple(digests) for digests in self.layer_digests)
+
+    def _chunk(self, chunk: memoryview) -> None:
+        chunk_tokens, remainder = divmod(len(chunk), self.bytes_per_token)
+        if remainder or self.token + chunk_tokens > self.total_tokens:
+            raise ValueError(f"payload does not hold exactly {self.total_tokens} tokens")
+        self.token_digests.append(hashlib.sha256(chunk).hexdigest())
+        per_layer = self.bytes_per_token // self.num_layers
+        for layer in range(self.num_layers):
+            layer_bytes = b"".join(
+                chunk[offset : offset + per_layer]
+                for offset in range(layer * per_layer, len(chunk), self.bytes_per_token)
+            )
+            self.layer_hashers[layer].update(layer_bytes)
+            if self.on_layer_bytes is not None:
+                self.on_layer_bytes(layer, self.token, layer_bytes)
+        self.token += chunk_tokens
+        if self.token % self.layer_chunk_tokens == 0 or self.token == self.total_tokens:
+            for layer in range(self.num_layers):
+                self.layer_digests[layer].append(self.layer_hashers[layer].hexdigest())
+                self.layer_hashers[layer] = hashlib.sha256()
+
+
+def payload_chunk_checksum(
+    payload: bytes | bytearray | memoryview | Iterable[bytes | bytearray | memoryview],
+    *,
+    total_tokens: int,
+    num_layers: int,
+    bytes_per_token: int,
+    token_chunk_tokens: int = DEFAULT_TOKEN_CHUNK_TOKENS,
+    layer_chunk_tokens: int = DEFAULT_LAYER_CHUNK_TOKENS,
+) -> PayloadChunkChecksum:
+    """Return the handoff ``payload_chunk_checksum`` of a token-major payload in memory.
+
+    ``payload`` is the payload bytes or its segments in order.
+    """
+
+    digester = _ChunkDigester(
+        total_tokens=total_tokens,
+        num_layers=num_layers,
+        bytes_per_token=bytes_per_token,
+        token_chunk_tokens=token_chunk_tokens,
+        layer_chunk_tokens=layer_chunk_tokens,
+    )
+    for piece in (payload,) if isinstance(payload, bytes | bytearray | memoryview) else payload:
+        digester.update(piece)
+    token_digests, layer_digests = digester.finish()
+    return PayloadChunkChecksum(
+        token_chunk_tokens=token_chunk_tokens,
+        layer_chunk_tokens=layer_chunk_tokens,
+        sha256=payload_chunk_digests_sha256(
+            total_tokens=total_tokens,
+            num_layers=num_layers,
+            bytes_per_token=bytes_per_token,
+            token_chunk_tokens=token_chunk_tokens,
+            layer_chunk_tokens=layer_chunk_tokens,
+            token_chunk_sha256=token_digests,
+            layer_chunk_sha256=layer_digests,
+        ),
+    )
 
 
 def build_cold_load_sidecar(
@@ -243,6 +392,7 @@ def build_cold_load_sidecar(
     num_layers: int,
     bytes_per_token: int,
     expected_sha256: str = "",
+    expected_chunk_checksum: PayloadChunkChecksum | None = None,
     token_chunk_tokens: int = DEFAULT_TOKEN_CHUNK_TOKENS,
     layer_chunk_tokens: int = DEFAULT_LAYER_CHUNK_TOKENS,
     write_layer_major: bool = True,
@@ -250,65 +400,57 @@ def build_cold_load_sidecar(
     """Hash a token-major payload in chunks and optionally write its layer-major shadow.
 
     The shadow stores ``[layer, token, K/V, kv_head, head_dim]``, so one layer of a
-    contiguous token range is one contiguous byte range.
+    contiguous token range is one contiguous byte range. With
+    ``expected_chunk_checksum`` the chunk sizes come from it, and the digests must
+    hash to it.
     """
 
     path = Path(payload_path)
     payload_bytes = total_tokens * bytes_per_token
     if path.stat().st_size != payload_bytes:
         raise ValueError(f"{path} holds {path.stat().st_size} bytes, expected {payload_bytes}")
-    if bytes_per_token % num_layers:
-        raise ValueError("bytes_per_token must divide evenly by num_layers")
-    if layer_chunk_tokens % token_chunk_tokens:
-        raise ValueError("layer_chunk_tokens must be a multiple of token_chunk_tokens")
+    if expected_chunk_checksum is not None:
+        token_chunk_tokens = expected_chunk_checksum.token_chunk_tokens
+        layer_chunk_tokens = expected_chunk_checksum.layer_chunk_tokens
     per_layer = bytes_per_token // num_layers
-    whole = hashlib.sha256()
-    token_digests: list[str] = []
-    layer_hashers = [hashlib.sha256() for _ in range(num_layers)]
-    layer_digests: list[list[str]] = [[] for _ in range(num_layers)]
     shadow_name = f"{path.name}{LAYER_MAJOR_SUFFIX}" if write_layer_major else None
     shadow_tmp = path.with_name(f"{shadow_name}.tmp") if shadow_name else None
+    shadow_fd: int | None = None
+
+    def write_shadow(layer: int, token_start: int, data: bytes) -> None:
+        assert shadow_fd is not None
+        _pwrite_exact(shadow_fd, data, (layer * total_tokens + token_start) * per_layer)
+
     buffer = bytearray(token_chunk_tokens * bytes_per_token)
     view = memoryview(buffer)
-    shadow_fd = None
     try:
         if shadow_tmp is not None:
             shadow_fd = os.open(shadow_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
             os.ftruncate(shadow_fd, payload_bytes)
+        digester = _ChunkDigester(
+            total_tokens=total_tokens,
+            num_layers=num_layers,
+            bytes_per_token=bytes_per_token,
+            token_chunk_tokens=token_chunk_tokens,
+            layer_chunk_tokens=layer_chunk_tokens,
+            on_layer_bytes=write_shadow if shadow_fd is not None else None,
+        )
+        whole = hashlib.sha256()
         with open(path, "rb", buffering=0) as source:
-            token = 0
-            while token < total_tokens:
-                chunk_tokens = min(token_chunk_tokens, total_tokens - token)
-                chunk = view[: chunk_tokens * bytes_per_token]
+            remaining = payload_bytes
+            while remaining:
+                chunk = view[: min(len(view), remaining)]
                 _readinto_exact(source, chunk)
                 whole.update(chunk)
-                token_digests.append(hashlib.sha256(chunk).hexdigest())
-                for layer in range(num_layers):
-                    start = layer * per_layer
-                    layer_bytes = b"".join(
-                        chunk[offset : offset + per_layer]
-                        for offset in range(start, len(chunk), bytes_per_token)
-                    )
-                    layer_hashers[layer].update(layer_bytes)
-                    if shadow_fd is not None:
-                        _pwrite_exact(shadow_fd, layer_bytes, (layer * total_tokens + token) * per_layer)
-                token += chunk_tokens
-                if token % layer_chunk_tokens == 0 or token == total_tokens:
-                    for layer in range(num_layers):
-                        layer_digests[layer].append(layer_hashers[layer].hexdigest())
-                        layer_hashers[layer] = hashlib.sha256()
+                digester.update(chunk)
+                remaining -= len(chunk)
+        token_digests, layer_digests = digester.finish()
+        payload_sha256 = whole.hexdigest()
         if shadow_fd is not None:
             os.fsync(shadow_fd)
     finally:
         if shadow_fd is not None:
             os.close(shadow_fd)
-    payload_sha256 = whole.hexdigest()
-    if expected_sha256 and payload_sha256 != expected_sha256:
-        if shadow_tmp is not None:
-            shadow_tmp.unlink(missing_ok=True)
-        raise ValueError(f"{path} does not match the handoff payload_checksum")
-    if shadow_tmp is not None and shadow_name is not None:
-        os.replace(shadow_tmp, path.with_name(shadow_name))
     sidecar = ColdLoadSidecar(
         payload_bytes=payload_bytes,
         payload_sha256=payload_sha256,
@@ -316,11 +458,22 @@ def build_cold_load_sidecar(
         num_layers=num_layers,
         bytes_per_token=bytes_per_token,
         token_chunk_tokens=token_chunk_tokens,
-        token_chunk_sha256=tuple(token_digests),
-        layer_major_file=shadow_name,
+        token_chunk_sha256=token_digests,
         layer_chunk_tokens=layer_chunk_tokens,
-        layer_chunk_sha256=tuple(tuple(digests) for digests in layer_digests) if shadow_name else (),
+        layer_chunk_sha256=layer_digests,
+        layer_major_file=shadow_name,
     )
+    mismatch = None
+    if expected_sha256 and payload_sha256 != expected_sha256:
+        mismatch = "payload_checksum"
+    elif expected_chunk_checksum is not None and sidecar.chunk_checksum() != expected_chunk_checksum:
+        mismatch = "payload_chunk_checksum"
+    if mismatch is not None:
+        if shadow_tmp is not None:
+            shadow_tmp.unlink(missing_ok=True)
+        raise ValueError(f"{path} does not match the handoff {mismatch}")
+    if shadow_tmp is not None and shadow_name is not None:
+        os.replace(shadow_tmp, path.with_name(shadow_name))
     sidecar_path = cold_load_sidecar_path(path)
     sidecar_tmp = sidecar_path.with_name(f"{sidecar_path.name}.tmp")
     sidecar_tmp.write_text(json.dumps(sidecar.to_record(), sort_keys=True), encoding="utf-8")
@@ -885,12 +1038,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if load is None or load.payload_uri is None:
                 raise ValueError(f"handoff {entry.request_id} has no external payload")
+            if load.payload_chunk_checksum is None:
+                raise ValueError(
+                    f"handoff {entry.request_id} has no payload_chunk_checksum; "
+                    "generate handoffs with --payload-chunk-checksums"
+                )
             reservation = load.actions.reservation
             payloads[str(local_path(load.payload_uri))] = {
                 "total_tokens": reservation.total_tokens,
                 "num_layers": reservation.layout.num_layers,
                 "bytes_per_token": reservation.layout.bytes_per_token,
                 "expected_sha256": reservation.payload_checksum,
+                "expected_chunk_checksum": load.payload_chunk_checksum,
             }
 
     started = time.perf_counter()

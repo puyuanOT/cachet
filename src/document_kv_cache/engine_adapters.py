@@ -20,6 +20,7 @@ from document_kv_cache.engine_protocol import (
     KVPayloadAxisOrder,
     KVSegment,
     KVStorageLayout,
+    PayloadChunkChecksum,
     kv_key_position_encoding_from_value,
     kv_payload_axis_order_from_value,
     kv_storage_layout_from_value,
@@ -661,6 +662,7 @@ class EngineKVInjectionPlan:
     reuse_plan: ReusePlan
     artifact_identity: ArtifactIdentity | None = None
     payload_checksum: str = ""
+    payload_chunk_checksum: PayloadChunkChecksum | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "backend", _backend_from_value(self.backend, field_name="backend"))
@@ -686,6 +688,10 @@ class EngineKVInjectionPlan:
             )
         _validate_optional_sha256(self.payload_checksum, field_name="payload_checksum")
         self.layout.validate()
+        if self.payload_chunk_checksum is not None:
+            if not isinstance(self.payload_chunk_checksum, PayloadChunkChecksum):
+                raise TypeError("payload_chunk_checksum must be a PayloadChunkChecksum or None")
+            self.payload_chunk_checksum.validate_for_layout(self.layout, payload_checksum=self.payload_checksum)
         _validate_nonnegative_int_value(self.total_tokens, field_name="total_tokens")
         _validate_nonnegative_int_value(self.total_bytes, field_name="total_bytes")
         _validate_nonnegative_int_value(self.total_blocks, field_name="total_blocks")
@@ -1445,6 +1451,7 @@ def build_engine_kv_injection_plan(
         reuse_plan=reuse_plan,
         artifact_identity=_optional_artifact_identity(handle, "artifact_identity"),
         payload_checksum=_optional_str(handle, "payload_checksum") or "",
+        payload_chunk_checksum=_optional_payload_chunk_checksum(handle),
     )
 
 
@@ -2022,7 +2029,7 @@ def _release_action_from_record(record: Mapping[str, Any]) -> EngineKVReleaseAct
 
 def _handle_to_record(request: EngineReadyRequest) -> dict[str, Any]:
     handle = request.handle
-    return {
+    record: dict[str, Any] = {
         "request_id": handle.request_id,
         "handle_uri": handle.handle_uri,
         "total_tokens": handle.total_tokens,
@@ -2042,6 +2049,9 @@ def _handle_to_record(request: EngineReadyRequest) -> dict[str, Any]:
             for segment, cache_tier in zip(handle.segments, request.segment_tiers, strict=True)
         ],
     }
+    if handle.payload_chunk_checksum is not None:
+        record["payload_chunk_checksum"] = handle.payload_chunk_checksum.to_record()
+    return record
 
 
 def _payload_source_to_record(request: EngineAdapterRequest, payload_uri: str | None) -> dict[str, Any]:
@@ -2120,6 +2130,11 @@ def _validate_handle_record(
     artifact_identity = _optional_artifact_identity(handle, "artifact_identity")
     payload_checksum = _optional_str(handle, "payload_checksum") or ""
     _validate_optional_sha256(payload_checksum, field_name="handle.payload_checksum")
+    payload_chunk_checksum = _optional_payload_chunk_checksum(handle)
+    if payload_chunk_checksum is not None:
+        if reuse_plan.artifact_format.encoding != ArtifactEncoding.RAW_KV:
+            raise ValueError("handle.payload_chunk_checksum requires a raw KV payload")
+        payload_chunk_checksum.validate_for_layout(kv_layout, payload_checksum=payload_checksum)
     if artifact_identity is not None:
         if artifact_identity.method_id != _required_str(handle, "cache_method"):
             raise ValueError("handle.artifact_identity.method_id must match cache_method")
@@ -2547,6 +2562,11 @@ def _optional_artifact_identity(
     if not isinstance(value, Mapping):
         raise TypeError(f"{key} must be null or a mapping")
     return ArtifactIdentity.from_record(value)
+
+
+def _optional_payload_chunk_checksum(handle: Mapping[str, Any]) -> PayloadChunkChecksum | None:
+    value = handle.get("payload_chunk_checksum")
+    return None if value is None else PayloadChunkChecksum.from_record(value)
 
 
 def _optional_token_contract(

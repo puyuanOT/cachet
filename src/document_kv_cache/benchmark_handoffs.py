@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib
 import json
 import math
@@ -54,7 +55,7 @@ from document_kv_cache.engine_adapters import (
     validate_engine_adapter_request_record,
     vllm_adapter_spec,
 )
-from document_kv_cache.reuse_contract import RuntimeOperationHandlerRegistry
+from document_kv_cache.reuse_contract import ArtifactEncoding, RuntimeOperationHandlerRegistry
 from document_kv_cache.engine_probe import _validate_local_payload_uri, write_engine_adapter_handoff_bundle
 from document_kv_cache.manifest import InMemoryManifestStore
 from document_kv_cache.model_profiles import layout_for_model
@@ -80,6 +81,7 @@ from document_kv_cache.workflow import (
     SourceDocument,
 )
 from sglang_kv_injection.hicache_keys import sglang_hicache_page_keys
+from vllm_kv_injection.cold_load import payload_chunk_checksum
 
 
 BENCHMARK_HANDOFF_MANIFEST_RECORD_TYPE = "document_kv.benchmark_handoffs.v1"
@@ -451,6 +453,7 @@ def generate_benchmark_handoff_bundles(
     sglang_hicache_page_size: int | None = None,
     prefix: str = BENCHMARK_CACHE_ARTIFACT_PREFIX,
     segment_per_document: bool = False,
+    payload_chunk_checksums: bool = False,
     disk_root: str | Path | None = None,
     uc_volume_root: str | Path | None = None,
     require_artifact_contract: bool = True,
@@ -469,6 +472,10 @@ def generate_benchmark_handoff_bundles(
     KV chunk per document, so the handoff assembles N document segments instead of a
     single monolithic prefix chunk (single-document examples are unchanged).
 
+    With ``payload_chunk_checksums`` each vLLM handoff records the
+    ``payload_chunk_checksum`` that the ``parallel`` and ``layerwise`` cold-load
+    strategies verify their sidecars against.
+
     Each row's cached prefix comes from its scorer's prompt, using the Quality v2
     registry unless ``scorer_registry`` is supplied, so the handoff matches the
     prompt the benchmark runner serves.
@@ -476,6 +483,8 @@ def generate_benchmark_handoff_bundles(
 
     if type(segment_per_document) is not bool:
         raise TypeError("segment_per_document must be a boolean")
+    if type(payload_chunk_checksums) is not bool:
+        raise TypeError("payload_chunk_checksums must be a boolean")
     if scorer_registry is None:
         scorer_registry = quality_v2_scorer_registry()
     if not isinstance(scorer_registry, DatasetScorerRegistry):
@@ -515,6 +524,13 @@ def generate_benchmark_handoff_bundles(
     )
     if sglang_hicache_page_size is not None and backend != ServingBackend.SGLANG:
         raise ValueError("sglang_hicache_page_size requires backend='sglang'")
+    if payload_chunk_checksums:
+        if backend != ServingBackend.VLLM:
+            raise ValueError("payload_chunk_checksums requires backend='vllm'")
+        if kv_payload_axis_order_from_value(layout.payload_axis_order) != KVPayloadAxisOrder.TOKEN_MAJOR:
+            raise ValueError("payload_chunk_checksums requires a token_major payload layout")
+        if method.artifact_format.encoding != ArtifactEncoding.RAW_KV:
+            raise ValueError("payload_chunk_checksums requires a raw_kv artifact format")
     output_base = _bundle_output_base(output_dir)
     shard_uri_text = _default_bundle_shard_uri(output_base, shard_uri=shard_uri)
     resolved_model_id = _optional_string(model_id, default=layout.model_id, field_name="model_id")
@@ -559,8 +575,6 @@ def generate_benchmark_handoff_bundles(
         # The generator captured keys before rotary; stamp the layout so injection
         # re-ropes at the true offset. rope_theta is read from the model config
         # (authoritative), making the handoff self-describing.
-        import dataclasses
-
         layout = dataclasses.replace(
             layout,
             pre_rope=True,
@@ -733,6 +747,20 @@ def generate_benchmark_handoff_bundles(
             kv_gpu_bytes_per_payload_byte=kv_gpu_bytes_per_payload_byte,
             require_registered_method=require_artifact_contract,
         )
+        if payload_chunk_checksums:
+            handle = ready.handle
+            ready = dataclasses.replace(
+                ready,
+                handle=dataclasses.replace(
+                    handle,
+                    payload_chunk_checksum=payload_chunk_checksum(
+                        ready.payload,
+                        total_tokens=handle.total_tokens,
+                        num_layers=handle.layout.num_layers,
+                        bytes_per_token=handle.layout.bytes_per_token,
+                    ),
+                ),
+            )
         adapter_request = build_engine_adapter_request(
             ready,
             spec=resolved_adapter_spec,
@@ -1070,6 +1098,14 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
             "assembles N document segments instead of one monolithic prefix chunk."
         ),
     )
+    parser.add_argument(
+        "--payload-chunk-checksums",
+        action="store_true",
+        help=(
+            "Record each vLLM handoff's payload_chunk_checksum, which the parallel and "
+            "layerwise cold-load strategies require to verify their sidecars."
+        ),
+    )
     parser.add_argument("--disk-root", help="Optional disk root for relative kvpack shard URIs.")
     parser.add_argument("--uc-volume-root", help="Optional UC Volume root for relative kvpack shard URIs.")
     parser.add_argument(
@@ -1133,6 +1169,7 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
             sglang_hicache_page_size=args.sglang_hicache_page_size,
             prefix=args.prefix,
             segment_per_document=args.segment_per_document,
+            payload_chunk_checksums=args.payload_chunk_checksums,
             disk_root=args.disk_root,
             uc_volume_root=args.uc_volume_root,
             require_artifact_contract=not args.allow_uncontracted_artifact,

@@ -24,6 +24,7 @@ from document_kv_cache.artifact_identity import (
 from document_kv_cache.cache import ByteLRU
 from document_kv_cache.engine_protocol import (
     KVKeyPositionEncoding,
+    PayloadChunkChecksum,
 )
 from document_kv_cache.storage import local_path
 from document_kv_cache.engine import EngineReadyRequest
@@ -156,6 +157,7 @@ class DocumentKVHandoffLoad:
     actions: EngineKVConnectorActions
     payload: bytes | tuple[bytes, ...] | None = None
     payload_uri: str | None = None
+    payload_chunk_checksum: PayloadChunkChecksum | None = None
     method_registry: MethodRegistry | None = field(
         default=None,
         repr=False,
@@ -172,6 +174,7 @@ class DocumentKVHandoffLoad:
         if self.actions.reservation.backend != ServingBackend.VLLM:
             raise ValueError("Document KV vLLM loads require vllm connector actions")
         _validate_payload_reference(self.actions, payload=self.payload, payload_uri=self.payload_uri)
+        _validate_payload_chunk_checksum(self.actions, self.payload_chunk_checksum)
 
     @property
     def request_id(self) -> str:
@@ -193,6 +196,7 @@ class DocumentKVLoadRequest:
     source_token_start: int
     token_count: int
     payload_uri: str | None = None
+    payload_chunk_checksum: PayloadChunkChecksum | None = None
     _validated_actions: EngineKVConnectorActions | None = field(
         default=None,
         init=False,
@@ -223,6 +227,7 @@ class DocumentKVLoadRequest:
         if self.source_token_start + self.token_count > actions.reservation.total_tokens:
             raise ValueError("load token span exceeds connector actions")
         _validate_payload_reference(actions, payload=self.payload, payload_uri=self.payload_uri)
+        _validate_payload_chunk_checksum(actions, self.payload_chunk_checksum)
         object.__setattr__(self, "_validated_actions", actions)
         return actions
 
@@ -245,6 +250,7 @@ class DocumentKVLoadRequest:
                 self.source_token_start,
                 self.token_count,
                 self.payload_uri,
+                self.payload_chunk_checksum,
             ),
         )
 
@@ -473,6 +479,7 @@ class KVTransferParamsDocumentKVSource:
         return DocumentKVHandoffLoad(
             actions=actions,
             payload_uri=payload_uri,
+            payload_chunk_checksum=plan.payload_chunk_checksum,
             method_registry=self.method_registry,
         )
 
@@ -714,6 +721,7 @@ class DocumentKVNativeProvider:
             source_token_start=source_token_start,
             token_count=num_external_tokens,
             payload_uri=load.payload_uri,
+            payload_chunk_checksum=load.payload_chunk_checksum,
         )
         allocated.validate_method_contract(self.method_registry)
         self._allocated[request_id] = allocated
@@ -742,6 +750,7 @@ class DocumentKVNativeProvider:
                 source_token_start=allocated.source_token_start,
                 token_count=allocated.token_count,
                 payload_uri=allocated.payload_uri,
+                payload_chunk_checksum=allocated.payload_chunk_checksum,
             )
             scheduled_load.validate_method_contract(self.method_registry)
             loads.append(scheduled_load)
@@ -1556,6 +1565,7 @@ class DocumentKVNativeProvider:
                 sidecar = read_cold_load_sidecar(
                     path,
                     payload_sha256=reservation.payload_checksum,
+                    payload_chunk_checksum=load.payload_chunk_checksum,
                     total_tokens=reservation.total_tokens,
                     num_layers=layout.num_layers,
                     bytes_per_token=bytes_per_token,
@@ -1746,6 +1756,7 @@ class DocumentKVNativeProvider:
         sidecar = read_cold_load_sidecar(
             path,
             payload_sha256=reservation.payload_checksum,
+            payload_chunk_checksum=load.payload_chunk_checksum,
             total_tokens=reservation.total_tokens,
             num_layers=layout.num_layers,
             bytes_per_token=layout.bytes_per_token,
@@ -2302,6 +2313,18 @@ def _validate_payload_reference(
         _validate_payload_matches_actions(actions, payload)
         return
     _required_string(payload_uri, field_name="payload_uri")
+
+
+def _validate_payload_chunk_checksum(
+    actions: EngineKVConnectorActions,
+    payload_chunk_checksum: PayloadChunkChecksum | None,
+) -> None:
+    if payload_chunk_checksum is None:
+        return
+    if not isinstance(payload_chunk_checksum, PayloadChunkChecksum):
+        raise TypeError("payload_chunk_checksum must be a PayloadChunkChecksum or None")
+    reservation = actions.reservation
+    payload_chunk_checksum.validate_for_layout(reservation.layout, payload_checksum=reservation.payload_checksum)
 
 
 def _validate_payload_matches_actions(
