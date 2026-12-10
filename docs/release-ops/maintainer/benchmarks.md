@@ -417,7 +417,7 @@ A full load reads and verifies all of the payload's bytes under every strategy
 (from the layer-major copy for `layerwise`), including the tail past the last
 whole block, which vLLM recomputes. Its cold-read attestation therefore covers
 the whole payload, as the release gate requires. A partial load under `parallel`
-or `layerwise` reads only the blocks it injects and does not attest a cold read.
+or `layerwise` reads only the chunks that cover the blocks it injects.
 
 `parallel` and `layerwise` read a sidecar written next to each payload:
 
