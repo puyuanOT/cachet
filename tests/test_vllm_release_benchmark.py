@@ -369,15 +369,10 @@ def release_run(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def layerwise_release_run(tmp_path_factory):
-    root = tmp_path_factory.mktemp("layerwise-release-run")
+def serial_release_run(tmp_path_factory):
+    root = tmp_path_factory.mktemp("serial-release-run")
     with pytest.MonkeyPatch.context() as monkeypatch:
-        config, servers, _budget_checks = _patch_release_runtime(
-            monkeypatch,
-            root,
-            cold_load_strategy="layerwise",
-            cold_load_readers=8,
-        )
+        config, servers, _budget_checks = _patch_release_runtime(monkeypatch, root, cold_load_strategy="serial")
         metadata = _metadata()
         results = run_vllm_release_benchmark(config, metadata)
     return SimpleNamespace(config=config, servers=servers, metadata=metadata, results=results)
@@ -469,28 +464,12 @@ def test_release_cache_payloads_are_out_of_the_page_cache_when_requests_arrive(r
     assert cache_server.payload_residency(params)["payload"]["resident_pages"] > 0
 
 
-def test_serial_release_records_chunk_checksums_without_building_sidecars(release_run):
+def test_release_builds_the_sidecars_and_layer_major_copies_layerwise_loads(release_run):
     plan = json.loads(release_run.config.release_plan_path.read_text(encoding="utf-8"))
+    argv = {command["name"]: command["argv"] for command in plan["commands"]}
     cache_server = release_run.servers[1][1]
 
     assert plan["benchmark_handoff_payload_chunk_checksums"] is True
-    assert plan["benchmark_handoff_cold_load_sidecars"] is None
-    assert not any(command["name"].startswith("build-") for command in plan["commands"])
-    for body in cache_server.requests:
-        handoff_json = Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM])
-        assert json.loads(handoff_json.read_text(encoding="utf-8"))["handle"]["payload_chunk_checksum"]
-    assert all(set(entry) == {"payload"} for entry in cache_server.payload_residencies)
-    assert release_run.metadata["release_benchmark"]["cold_load_strategy"] == "serial"
-    assert release_run.metadata["release_benchmark"]["cold_load_readers"] is None
-
-
-def test_layerwise_release_builds_the_sidecars_and_layer_major_copies_it_loads(layerwise_release_run):
-    run = layerwise_release_run
-    plan = json.loads(run.config.release_plan_path.read_text(encoding="utf-8"))
-    argv = {command["name"]: command["argv"] for command in plan["commands"]}
-    cache_server = run.servers[1][1]
-
-    assert all(result.ok for result in run.results)
     assert plan["benchmark_handoff_cold_load_sidecars"] == "layer_major"
     for dataset in SUPPORTED_V1_DATASETS:
         sidecar_argv = argv[f"build-{dataset}-cold-load-sidecars"]
@@ -498,15 +477,36 @@ def test_layerwise_release_builds_the_sidecars_and_layer_major_copies_it_loads(l
         summary = json.loads(summary_json.read_text(encoding="utf-8"))
         assert "--no-layer-major" not in sidecar_argv
         assert (summary["payloads"], summary["layer_major"]) == (EXAMPLES_PER_DATASET, True)
+    for body in cache_server.requests:
+        handoff_json = Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM])
+        assert json.loads(handoff_json.read_text(encoding="utf-8"))["handle"]["payload_chunk_checksum"]
     assert cache_server.payload_residencies
     assert all(set(entry) == {"payload", "sidecar", "layer_major"} for entry in cache_server.payload_residencies)
-    assert run.metadata["release_benchmark"]["cold_load_strategy"] == "layerwise"
-    assert run.metadata["release_benchmark"]["cold_load_readers"] == 8
+    assert release_run.metadata["release_benchmark"]["cold_load_strategy"] == "layerwise"
+    assert release_run.metadata["release_benchmark"]["cold_load_readers"] == 8
+
+
+def test_serial_release_records_chunk_checksums_without_building_sidecars(serial_release_run):
+    run = serial_release_run
+    plan = json.loads(run.config.release_plan_path.read_text(encoding="utf-8"))
+    cache_server = run.servers[1][1]
+
+    assert all(result.ok for result in run.results)
+    assert plan["benchmark_handoff_payload_chunk_checksums"] is True
+    assert plan["benchmark_handoff_cold_load_sidecars"] is None
+    assert not any(command["name"].startswith("build-") for command in plan["commands"])
+    for body in cache_server.requests:
+        handoff_json = Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM])
+        assert json.loads(handoff_json.read_text(encoding="utf-8"))["handle"]["payload_chunk_checksum"]
+    assert cache_server.payload_residencies
+    assert all(set(entry) == {"payload"} for entry in cache_server.payload_residencies)
+    assert run.metadata["release_benchmark"]["cold_load_strategy"] == "serial"
+    assert run.metadata["release_benchmark"]["cold_load_readers"] is None
 
 
 @requires_page_cache_control
-def test_layerwise_release_evicts_every_file_a_load_reads_before_each_request(layerwise_release_run):
-    entries = layerwise_release_run.servers[1][1].payload_residencies
+def test_release_evicts_every_file_a_layerwise_load_reads_before_each_request(release_run):
+    entries = release_run.servers[1][1].payload_residencies
 
     assert entries
     for entry in entries:
@@ -526,7 +526,7 @@ def test_release_benchmark_fails_when_a_cache_load_falls_back_from_the_declared_
         telemetry = config.release_telemetry_path(CACHE_REUSE_ARM)
         telemetry.parent.mkdir(parents=True, exist_ok=True)
         loads = (
-            {"request_id": "cmpl-a-0", "cold_load": {"strategy": "layerwise", "readers": 4}},
+            {"request_id": "cmpl-a-0", "cold_load": {"strategy": "layerwise", "readers": 8}},
             {"request_id": "cmpl-b-0", "cold_load": {"strategy": "serial", "configured_strategy": "layerwise"}},
         )
         telemetry.write_text(
@@ -759,7 +759,7 @@ def test_release_plan_config_matches_generated_vanilla_artifact_contract(tmp_pat
     assert plan_config.isolated_arm_jobs is True
     assert plan_config.evict_page_cache_before_requests is True
     assert plan_config.benchmark_handoff_payload_chunk_checksums is True
-    assert plan_config.benchmark_handoff_cold_load_sidecars is None
+    assert plan_config.benchmark_handoff_cold_load_sidecars == "layer_major"
     assert plan_config.benchmark_handoff_cache_method == "vanilla_prefill"
     assert plan_config.benchmark_handoff_segment_per_document is True
     assert plan_config.key_position_encoding == "pre_rope"
@@ -792,7 +792,7 @@ def test_release_server_args_pin_revision_and_block_size(tmp_path):
 
 
 def test_release_server_pins_the_provider_settings_over_the_job_environment(tmp_path, monkeypatch):
-    config = _release_config(tmp_path, cold_load_strategy="layerwise", cold_load_readers=8)
+    config = _release_config(tmp_path)
     launched = {}
 
     class FakePopen:
@@ -819,10 +819,11 @@ def test_release_server_pins_the_provider_settings_over_the_job_environment(tmp_
     (
         ("serial", None, None, None),
         ("split", None, None, None),
-        ("pipelined", None, None, 4),
+        ("pipelined", None, None, 8),
         ("pipelined", 2, None, 2),
-        ("parallel", None, "chunk_digests", 4),
-        ("layerwise", 8, "layer_major", 8),
+        ("parallel", None, "chunk_digests", 8),
+        ("layerwise", None, "layer_major", 8),
+        ("layerwise", 4, "layer_major", 4),
     ),
 )
 def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
@@ -862,7 +863,7 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
     ("options", "message"),
     (
         ({"cold_load_strategy": "fastest"}, "cold_load_strategy must be one of serial, split"),
-        ({"cold_load_readers": 8}, "applies only to the pipelined, parallel and layerwise strategies"),
+        ({"cold_load_strategy": "serial", "cold_load_readers": 8}, "applies only to the pipelined, parallel and"),
         ({"cold_load_strategy": "split", "cold_load_readers": 8}, "applies only to the pipelined, parallel and"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": 0}, "cold_load_readers must be a positive integer"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": True}, "cold_load_readers must be a positive integer"),
@@ -905,7 +906,7 @@ def test_release_cold_load_strategy_issues_name_each_load_that_did_not_use_it(tm
     ]
 
     write_loads({"request_id": "serial"}, {"request_id": "partial", "cold_load": {"strategy": "serial"}})
-    serial = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs)
+    serial = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, cold_load_strategy="serial")
     assert release_cold_load_strategy_issues(serial, telemetry) == []
 
     write_loads({"request_id": "split", "cold_load": {"strategy": "split", "read_ns": 1}})
@@ -913,7 +914,7 @@ def test_release_cold_load_strategy_issues_name_each_load_that_did_not_use_it(tm
     assert release_cold_load_strategy_issues(split, telemetry) == []
 
     write_loads(
-        {"request_id": "default", "cold_load": {"strategy": "pipelined", "readers": 4}},
+        {"request_id": "default", "cold_load": {"strategy": "pipelined", "readers": 8}},
         {"request_id": "inherited", "cold_load": {"strategy": "pipelined", "readers": 2}},
     )
     pipelined = VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, cold_load_strategy="pipelined")
@@ -1049,10 +1050,9 @@ def test_parse_args_builds_release_benchmark_with_long_context(tmp_path):
 
     assert config.release_benchmark is not None
     assert config.release_benchmark.limit_per_dataset == vllm_smoke.RELEASE_LIMIT_PER_DATASET == 54
-    assert (config.release_benchmark.cold_load_strategy, config.release_benchmark.cold_load_readers) == (
-        "serial",
-        None,
-    )
+    assert config.release_benchmark.cold_load_strategy == vllm_smoke.RELEASE_COLD_LOAD_STRATEGY == "layerwise"
+    assert config.release_benchmark.cold_load_readers is None
+    assert config.release_benchmark.effective_cold_load_readers == vllm_smoke.RELEASE_COLD_LOAD_READERS == 8
     assert config.max_model_len == vllm_smoke.RELEASE_MAX_MODEL_LEN
     assert config.gpu_memory_utilization == vllm_smoke.RELEASE_GPU_MEMORY_UTILIZATION == 0.70
     smoke = parse_args(["--benchmark-id", "smoke", "--output-dir", str(tmp_path)])
@@ -1071,16 +1071,16 @@ def test_parse_args_declares_the_release_cold_load_strategy(tmp_path):
             str(tmp_path / "output"),
             *(argument for spec in specs for argument in ("--release-raw-dataset", spec)),
             "--release-cold-load-strategy",
-            "layerwise",
+            "parallel",
             "--release-cold-load-readers",
-            "8",
+            "4",
         ]
     )
 
     assert config.release_benchmark is not None
     assert (config.release_benchmark.cold_load_strategy, config.release_benchmark.cold_load_readers) == (
-        "layerwise",
-        8,
+        "parallel",
+        4,
     )
 
 

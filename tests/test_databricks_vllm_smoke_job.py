@@ -228,9 +228,10 @@ def test_databricks_vllm_smoke_payload_passes_prepared_handoff_generation_flags(
     ("cold_load_args", "cold_load_options"),
     (
         ((), {}),
+        (("--release-cold-load-strategy", "serial"), {"cold_load_strategy": "serial"}),
         (
-            ("--release-cold-load-strategy", "layerwise", "--release-cold-load-readers", "8"),
-            {"cold_load_strategy": "layerwise", "cold_load_readers": 8},
+            ("--release-cold-load-strategy", "parallel", "--release-cold-load-readers", "4"),
+            {"cold_load_strategy": "parallel", "cold_load_readers": 4},
         ),
     ),
 )

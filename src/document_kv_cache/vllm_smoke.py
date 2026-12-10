@@ -93,7 +93,6 @@ from vllm_kv_injection.cold_load import (
     COLD_LOAD_READERS_ENV,
     COLD_LOAD_STRATEGIES,
     COLD_LOAD_STRATEGY_ENV,
-    DEFAULT_READERS as DEFAULT_COLD_LOAD_READERS,
     PARTIAL_LOAD_FRACTION_ENV,
     STREAMED_COLD_LOAD_STRATEGIES,
 )
@@ -125,6 +124,10 @@ RELEASE_COLD_LOAD_SIDECARS = {"parallel": "chunk_digests", "layerwise": "layer_m
 # Strategies that read through the provider's reader pool. pipelined reads on
 # one thread, but the pool's size, and so its read-ahead, follows the readers.
 RELEASE_COLD_LOAD_READER_STRATEGIES = frozenset({*STREAMED_COLD_LOAD_STRATEGIES, "layerwise"})
+# layerwise with 8 readers loaded fastest in the L4 cold-start canary. The
+# provider's own default stays serial, which needs no sidecars.
+RELEASE_COLD_LOAD_STRATEGY = "layerwise"
+RELEASE_COLD_LOAD_READERS = 8
 DEFAULT_MAX_MODEL_LEN = 4096
 RELEASE_MAX_MODEL_LEN = 40960
 DEFAULT_GPU_MEMORY_UTILIZATION = 0.85
@@ -270,7 +273,7 @@ class VLLMReleaseBenchmarkConfig:
     model_revision: str = QWEN3_4B_INSTRUCT_HF_REVISION
     limit_per_dataset: int = RELEASE_LIMIT_PER_DATASET
     warmups: int = 1
-    cold_load_strategy: str = "serial"
+    cold_load_strategy: str = RELEASE_COLD_LOAD_STRATEGY
     cold_load_readers: int | None = None
 
     def __post_init__(self) -> None:
@@ -308,7 +311,7 @@ class VLLMReleaseBenchmarkConfig:
 
         if self.cold_load_strategy not in RELEASE_COLD_LOAD_READER_STRATEGIES:
             return None
-        return self.cold_load_readers or DEFAULT_COLD_LOAD_READERS
+        return self.cold_load_readers or RELEASE_COLD_LOAD_READERS
 
     def to_metadata(self) -> dict[str, object]:
         return {
@@ -2352,11 +2355,11 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
     parser.add_argument(
         "--release-cold-load-strategy",
         choices=COLD_LOAD_STRATEGIES,
-        default="serial",
+        default=RELEASE_COLD_LOAD_STRATEGY,
         help=(
-            "vLLM provider cold-load strategy for every cache load (default serial). The plan "
-            "builds the sidecars parallel and layerwise need, and the run fails if any cache "
-            "load falls back to another strategy."
+            f"vLLM provider cold-load strategy for every cache load (default {RELEASE_COLD_LOAD_STRATEGY}). "
+            "The plan builds the sidecars parallel and layerwise need, and the run fails if any "
+            "cache load falls back to another strategy."
         ),
     )
     parser.add_argument(
@@ -2364,7 +2367,7 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         type=int,
         help=(
             "Cold-load readers for pipelined, parallel or layerwise "
-            f"(default {DEFAULT_COLD_LOAD_READERS}); pipelined reads on one thread "
+            f"(default {RELEASE_COLD_LOAD_READERS}); pipelined reads on one thread "
             "and sizes its read-ahead from this."
         ),
     )
