@@ -450,6 +450,7 @@ class BenchmarkPlanConfig:
     repeats: int = 1
     request_parallelism: int = 1
     warmups: int = 0
+    evict_page_cache_before_requests: bool = False
     shuffle: bool = False
     benchmark_seed: int | None = None
     generation_seed: int | None = None
@@ -561,7 +562,12 @@ class BenchmarkPlanConfig:
             raise ValueError("benchmark_seed must be an integer when provided")
         if self.generation_seed is not None and type(self.generation_seed) is not int:
             raise ValueError("generation_seed must be an integer when provided")
-        for field_name in ("shuffle", "interleave_examples", "isolate_arms"):
+        for field_name in (
+            "shuffle",
+            "interleave_examples",
+            "isolate_arms",
+            "evict_page_cache_before_requests",
+        ):
             if type(getattr(self, field_name)) is not bool:
                 raise ValueError(f"{field_name} must be a boolean")
         if self.prefix_cache_salt_mode not in {"static", "per_request"}:
@@ -974,6 +980,9 @@ def benchmark_job_plan_to_record(plan: BenchmarkJobPlan) -> dict[str, Any]:
             "repeats": plan.config.repeats,
             "request_parallelism": plan.config.request_parallelism,
             "warmups": plan.config.warmups,
+            "evict_page_cache_before_requests": (
+                plan.config.evict_page_cache_before_requests
+            ),
             "shuffle": plan.config.shuffle,
             "benchmark_seed": plan.config.benchmark_seed,
             "generation_seed": plan.config.generation_seed,
@@ -1534,6 +1543,8 @@ def _benchmark_runner_argv(
         argv = (*argv, "--shuffle")
     if config.interleave_examples:
         argv = (*argv, "--interleave-examples")
+    if config.evict_page_cache_before_requests:
+        argv = (*argv, "--evict-page-cache-before-requests")
     if not config.isolate_arms:
         argv = (*argv, "--no-isolate-arms")
     if config.complete_dataset_split:
@@ -2554,6 +2565,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--benchmark-seed", type=int)
     parser.add_argument("--generation-seed", type=int)
     parser.add_argument("--interleave-examples", action="store_true")
+    parser.add_argument(
+        "--evict-page-cache-before-requests",
+        action="store_true",
+        help=(
+            "Have the runner drop each cache request's payload files from the page "
+            "cache before sending it; serve with DOCUMENT_KV_EVICT_PAGE_CACHE=external."
+        ),
+    )
     parser.add_argument("--no-isolate-arms", dest="isolate_arms", action="store_false")
     parser.set_defaults(isolate_arms=True)
     parser.add_argument(
@@ -3019,6 +3038,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             benchmark_seed=args.benchmark_seed,
             generation_seed=args.generation_seed,
             interleave_examples=args.interleave_examples,
+            evict_page_cache_before_requests=args.evict_page_cache_before_requests,
             isolate_arms=args.isolate_arms,
             isolated_arm_jobs=args.isolated_arm_jobs,
             prefix_cache_salt_mode=args.prefix_cache_salt_mode,

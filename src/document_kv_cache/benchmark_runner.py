@@ -3,7 +3,9 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from hashlib import sha256
+import json
 import math
+import os
 import random
 import time
 from collections.abc import Mapping, Sequence
@@ -48,6 +50,9 @@ from document_kv_cache.benchmarks import (
     DEFAULT_V1_MODEL_ID,
     DOCUMENT_KV_ARTIFACT_ID_PARAM,
     DOCUMENT_KV_CACHE_METHOD_PARAM,
+    DOCUMENT_KV_HANDOFF_JSON_PARAM,
+    DOCUMENT_KV_HANDOFF_RECORD_PARAM,
+    DOCUMENT_KV_PAYLOAD_URI_PARAM,
     DOCUMENT_KV_REQUEST_ID_PARAM,
     DOCUMENT_KV_RUNTIME_PREFIX_TEXT_PARAM,
     BenchmarkArm,
@@ -90,6 +95,8 @@ from document_kv_cache.quality_v2 import (
     QUALITY_V2_PROMPT_TEMPLATE_VERSION,
     quality_v2_scorer_registry,
 )
+from document_kv_cache.storage import local_path
+from vllm_kv_injection.cold_load import COLD_LOAD_SIDECAR_SUFFIX, LAYER_MAJOR_SUFFIX
 
 
 DEFAULT_OPENAI_COMPLETIONS_ENDPOINT = "/v1/completions"
@@ -254,6 +261,7 @@ class OpenAICompatibleBenchmarkConfig:
     prefix_cache_salt_mode: Literal["static", "per_request"] = "static"
     interleave_examples: bool = False
     warmups: int = 0
+    evict_page_cache_before_requests: bool = False
     evidence_policy: Literal["smoke", "canary", "publication"] = "smoke"
     model_revision: str = "unresolved"
     canonical_model_id: str = ""
@@ -403,6 +411,8 @@ class OpenAICompatibleBenchmarkConfig:
         )
         if type(self.warmups) is not int or self.warmups < 0:
             raise ValueError("warmups must be a non-negative integer")
+        if type(self.evict_page_cache_before_requests) is not bool:
+            raise ValueError("evict_page_cache_before_requests must be a boolean")
         if self.evidence_policy not in {"smoke", "canary", "publication"}:
             raise ValueError("evidence_policy must be smoke, canary, or publication")
         # Validate all manifest metadata and normalize package/decode settings once.
@@ -813,7 +823,16 @@ def run_benchmark_suite(
     reference_arm_id: str | None = None,
     method_registry: MethodRegistry | None = None,
     request_customization_digests: Mapping[str, str] | None = None,
+    before_request: Callable[[BenchmarkEngineRequest], None] | None = None,
 ) -> BenchmarkRunResult:
+    """Run every request of ``suite`` through ``engines`` and summarize the arms.
+
+    ``before_request`` runs before each warmup and measured request is sent,
+    outside the request's latency timings but inside its arm's execution window
+    (and so its aggregate throughput); a failure there is recorded as that
+    request's error.
+    """
+
     if repeats <= 0:
         raise ValueError("repeats must be positive")
     _validate_positive_int(request_parallelism, "request_parallelism")
@@ -873,6 +892,7 @@ def run_benchmark_suite(
             scorers,
             warmups=warmups,
             allow_unscoped_cache_params=allow_unscoped_cache_params,
+            before_request=before_request,
         )
     requests = _build_default_benchmark_requests(
         suite,
@@ -914,6 +934,7 @@ def run_benchmark_suite(
                     engines,
                     scorer_registry=scorers,
                     request_parallelism=request_parallelism,
+                    before_request=before_request,
                 )
                 window_seconds = max(time.monotonic() - window_started, 1e-12)
                 window_ended_at = time.time()
@@ -935,6 +956,7 @@ def run_benchmark_suite(
             engines,
             scorer_registry=scorers,
             request_parallelism=request_parallelism,
+            before_request=before_request,
         )
         window_seconds = max(time.monotonic() - window_started, 1e-12)
         window_ended_at = time.time()
@@ -1137,7 +1159,71 @@ def run_openai_compatible_benchmark(
         reference_arm_id=config.reference_arm_id or None,
         method_registry=method_registry,
         request_customization_digests=request_customization_digests,
+        before_request=(
+            _PageCacheEvictor() if config.evict_page_cache_before_requests else None
+        ),
     )
+
+
+class _PageCacheEvictor:
+    """Drop each cache request's payload files from the OS page cache.
+
+    The runner calls it just before a request is sent, outside the request's
+    latency timings, so the cold read is measured without the eviction's cost.
+    ``posix_fadvise`` cannot drop dirty pages, so the first call flushes them
+    with ``os.sync()``. Eviction is best effort (a no-op without
+    ``posix_fadvise``): the vLLM provider under
+    ``DOCUMENT_KV_EVICT_PAGE_CACHE=external`` attests a read cold only when no
+    page of the file it reads is resident.
+    """
+
+    def __init__(self) -> None:
+        self._synced = False
+
+    def __call__(self, request: BenchmarkEngineRequest) -> None:
+        if not request.arm.requires_cachet_handoff:
+            return
+        paths = _request_payload_paths(request.kv_transfer_params)
+        fadvise = getattr(os, "posix_fadvise", None)
+        dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+        if fadvise is None or dontneed is None:
+            return
+        if not self._synced:
+            os.sync()
+            self._synced = True
+        for path in paths:
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                fadvise(fd, 0, 0, dontneed)
+            finally:
+                os.close(fd)
+
+
+def _request_payload_paths(kv_transfer_params: Mapping[str, Any]) -> tuple[Path, ...]:
+    """Return a request's local payload file and the cold-load files beside it."""
+
+    payload_uri = kv_transfer_params.get(DOCUMENT_KV_PAYLOAD_URI_PARAM)
+    if not isinstance(payload_uri, str) or not payload_uri:
+        record = kv_transfer_params.get(DOCUMENT_KV_HANDOFF_RECORD_PARAM)
+        if record is None:
+            handoff_json = kv_transfer_params.get(DOCUMENT_KV_HANDOFF_JSON_PARAM)
+            if not isinstance(handoff_json, str) or not handoff_json:
+                raise ValueError("cache request has no handoff to evict")
+            record = json.loads(Path(handoff_json).read_text(encoding="utf-8"))
+        payload_source = record.get("payload_source") if isinstance(record, Mapping) else None
+        payload_uri = (
+            payload_source.get("uri") if isinstance(payload_source, Mapping) else None
+        )
+        if not isinstance(payload_uri, str) or not payload_uri:
+            raise ValueError("cache request handoff has no payload URI to evict")
+    payload = local_path(payload_uri)
+    if not payload.is_file():
+        raise ValueError(f"cache request payload {payload} is not a local file")
+    beside = (
+        Path(f"{payload}{COLD_LOAD_SIDECAR_SUFFIX}"),
+        Path(f"{payload}{LAYER_MAJOR_SUFFIX}"),
+    )
+    return (payload, *(path for path in beside if path.is_file()))
 
 
 def _interleave_requests_by_example(
@@ -1166,6 +1252,7 @@ def _run_requests(
     *,
     scorer_registry: DatasetScorerRegistry,
     request_parallelism: int,
+    before_request: Callable[[BenchmarkEngineRequest], None] | None = None,
 ) -> list[InferenceMeasurement]:
     if request_parallelism == 1:
         return [
@@ -1173,6 +1260,7 @@ def _run_requests(
                 request,
                 engines[request.arm.arm_id],
                 scorer_registry=scorer_registry,
+                before_request=before_request,
             )
             for request in requests
         ]
@@ -1183,6 +1271,7 @@ def _run_requests(
                     request,
                     engines[request.arm.arm_id],
                     scorer_registry=scorer_registry,
+                    before_request=before_request,
                 ),
                 requests,
             )
@@ -1194,9 +1283,12 @@ def _run_engine(
     engine: BenchmarkEngine,
     *,
     scorer_registry: DatasetScorerRegistry,
+    before_request: Callable[[BenchmarkEngineRequest], None] | None = None,
 ) -> InferenceMeasurement:
     cache_method, artifact_id = _request_cache_identity(request)
     try:
+        if before_request is not None:
+            before_request(request)
         generation = engine.generate(request)
     except Exception as exc:  # pragma: no cover - exercised through tests with concrete exception type.
         return InferenceMeasurement(
@@ -1277,6 +1369,7 @@ def _run_benchmark_warmups(
     *,
     warmups: int,
     allow_unscoped_cache_params: bool,
+    before_request: Callable[[BenchmarkEngineRequest], None] | None = None,
 ) -> None:
     example = suite.examples[0]
     prompt_parts = build_prompt_parts(
@@ -1311,6 +1404,7 @@ def _run_benchmark_warmups(
                 request,
                 engines[arm.arm_id],
                 scorer_registry=scorer_registry,
+                before_request=before_request,
             )
             if not measurement.ok:
                 raise RuntimeError(
