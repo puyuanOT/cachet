@@ -2,14 +2,19 @@
 
 ## 0.3.1
 
-Cachet 0.3.1 makes cold cache loads faster than prefill in the vLLM release
-benchmark. Release runs now load with the `layerwise` cold-load strategy and 8
-readers and drop payloads from the page cache before each request rather than
-inside the measured load.
+In Cachet 0.3.1's vLLM release benchmark, the cache arm reaches its first token
+faster than baseline prefill on HotpotQA, MuSiQue, and NIAH, and matches it on
+Biography, on both L4 and A10G. Release runs now load with the `layerwise`
+cold-load strategy and 8 readers, and drop payloads from the page cache before
+each request instead of timing that eviction inside the load; both changes
+contribute to the gain.
 
-Median TTFT speedup of the cache arm over baseline prefill in the release runs
-(BF16 handoffs, 54 rows per dataset, one request at a time, every cache load a
-cold read from local disk):
+Median TTFT speedup of the cache arm over baseline prefill (baseline median
+TTFT divided by cache-arm median TTFT) in the release runs: BF16 handoffs, 54
+rows per dataset, one request at a time, and every cache load a cold-attested
+read from local disk inside the request's TTFT. The results cover the latency
+measurement scope, gated under the publication policy; their records are in
+each release's strict release bundle, not under `benchmarks/`.
 
 | Dataset | L4, 0.3.0 | L4, 0.3.1 | A10G, 0.3.0 | A10G, 0.3.1 |
 | --- | ---: | ---: | ---: | ---: |
@@ -25,21 +30,27 @@ Highlights:
 - handoff chunk checksums (`--payload-chunk-checksums`) that bind each
   cold-load sidecar's chunk digests to the handoff;
 - page-cache eviction by the benchmark runner before each request
-  (`--evict-page-cache-before-requests`), with the vLLM provider attesting
-  that each read starts cold (`DOCUMENT_KV_EVICT_PAGE_CACHE=external`);
+  (`--evict-page-cache-before-requests`), with the vLLM provider attesting a
+  read cold only when none of its pages are resident
+  (`DOCUMENT_KV_EVICT_PAGE_CACHE=external`);
 - benchmark plans that record chunk checksums and build the sidecars and
   layer-major copies the strategies read.
 
 Known limitations:
 
-- the vLLM provider's default strategy stays `serial`: `parallel` and
-  `layerwise` need handoffs with chunk checksums and a sidecar next to each
-  payload, and `layerwise` doubles the handoffs' disk footprint;
+- the speedups are for time to first token. The cache arm's answers differ
+  from prefill's: on MuSiQue they average 124.5 completion tokens against 25.4
+  on L4, so its median time to completion there is about four times prefill's;
 - reusing each document's KV cache separately (Vanilla) still does not meet
   answer-quality non-inferiority on HotpotQA or MuSiQue in the sealed Quality
   v2 report;
+- the vLLM provider's default strategy stays `serial`: `parallel` and
+  `layerwise` need handoffs with chunk checksums and a sidecar next to each
+  payload and fail without them, and `layerwise` also reads a layer-major copy
+  of each payload, a third copy of every handoff on disk;
 - the serving profile is pinned to vLLM 0.30.0 and the validated SGLang
-  provider profile; APIs are alpha and may change before a stable 1.0 release.
+  provider profile; newer engine releases need a fresh Databricks validation;
+- APIs are alpha and may change before a stable 1.0 release.
 
 ## 0.3.0
 

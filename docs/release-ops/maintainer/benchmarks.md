@@ -285,8 +285,9 @@ datasets) runs the release benchmark as a plan on one GPU node:
    [Cold-Load Strategies](#cold-load-strategies-experimental)).
 2. Each arm runs against a fresh vLLM server: `baseline_prefill` with a unique
    prefix-cache salt per request, and the cache arm with the payload cache
-   disabled. Before it sends each cache request, the runner drops the request's
-   payload files from the page cache (`--evict-page-cache-before-requests`).
+   disabled. Before it sends each cache request, warmups included, the runner
+   drops the request's payload files from the page cache
+   (`--evict-page-cache-before-requests`).
    That is outside the request's latency timings, though still inside the
    arm's execution window and its aggregate throughput. The server runs with
    `DOCUMENT_KV_EVICT_PAGE_CACHE=external`, so the provider evicts nothing
@@ -301,14 +302,14 @@ datasets) runs the release benchmark as a plan on one GPU node:
 
 `layerwise` with 8 readers loaded fastest in the L4 cold-start canary (see
 [Cold-Load Strategies](#cold-load-strategies-experimental)); the vLLM
-provider's own default stays `serial`. `--release-cold-load-strategy` declares
+provider's own default stays `serial`, which needs no chunk checksums or
+sidecars. `--release-cold-load-strategy` declares
 another strategy for comparison runs, and `--release-cold-load-readers` sets
 `DOCUMENT_KV_COLD_LOAD_READERS` for `pipelined`, `parallel` and `layerwise`
 (default 8). The plan builds sidecars only for `parallel` and `layerwise`, and
 layer-major copies only for `layerwise`. The release metadata records the
-strategy and readers. The layer-major copies double the handoffs' disk
-footprint: the 216 handoffs of a 0.3.0 L4 release run took 199 GB, and an L4
-node's `/local_disk0` had 772 GB free.
+strategy and readers. Each layer-major copy is as large as its payload (see the
+disk sizing below).
 
 The run fails if any planned command fails, the merged evidence gate is not
 ok, or a successful cache load used a strategy or reader count other than the
@@ -318,37 +319,48 @@ load whose sidecar or chunk checksum is missing fails instead, and the gate
 requires every cache request to attest one successful load. The
 gate covers only the `latency` measurement scope, and it checks that
 the latency evidence is complete, arm-isolated, and cold-read attested, not
-that the cache arm is faster. TTFT speedup is baseline median TTFT divided by
-cache-arm median TTFT; below 1× the cache arm is slower. The table compares the
-0.3.0 and 0.3.1 release runs (54 rows per dataset, one request at a time,
-unquantized model weights, BF16 handoffs, every load a cold read from local
-disk). The 0.3.0 runs loaded with `serial` and dropped each payload's pages
-inside the measured load, an eviction that a production cold start does not pay
-(see [Cold-Load Strategies](#cold-load-strategies-experimental)); the cache arm
-was slower than baseline prefill on the short-prompt datasets and faster only on
-long NIAH prompts. The 0.3.1 runs evict before each request and load with
-`layerwise` and 8 readers.
+that the cache arm is faster.
 
-| Dataset | Prompt tokens, mean (range) | L4, 0.3.0 | L4, 0.3.1 | A10G, 0.3.0 | A10G, 0.3.1 |
+The table gives the cache arm's median TTFT speedup (baseline median TTFT
+divided by cache-arm median TTFT; below 1× the cache arm is slower) in the 0.3.0
+and 0.3.1 release runs: 54 rows per dataset, one request at a time, unquantized
+model weights, BF16 handoffs, and every cache load a cold-attested read from
+local disk inside the request's TTFT. Their records are in each release's strict
+release bundle, not under `benchmarks/`. The releases differ in two settings, so
+this is not a one-variable comparison: 0.3.0 loaded with `serial` and timed a
+page-cache eviction inside each load, which a production cold start does not pay
+(see [Cold-Load Strategies](#cold-load-strategies-experimental)), and 0.3.1
+loads with `layerwise` and 8 readers and evicts before each request, outside its
+timings. With 18 rows in each NIAH length cell, the NIAH medians are those of
+the 16K-token cell.
+
+| Dataset | Prompt tokens, mean (range) | L4 TTFT speedup, 0.3.0 | L4, 0.3.1 | A10G, 0.3.0 | A10G, 0.3.1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Biography | 379 | 0.66× | 1.01× | 0.71× | 1.01× |
 | HotpotQA | 2,838 | 0.83× | 3.26× | 0.72× | 2.32× |
 | MuSiQue | 2,924 | 0.84× | 3.32× | 0.71× | 2.25× |
 | NIAH | 19,045 (8,004–32,759) | 1.22× | 5.57× | 1.03× | 3.82× |
 
-At the Biography, HotpotQA, and MuSiQue lengths, baseline prefill reaches its
-first token in 0.09–0.53 s on L4, and the 0.3.1 cache arm in 0.09–0.16 s
-(0.14–0.62 s in 0.3.0). Biography's paired 95% interval on L4 (0.99×–1.05×)
-includes parity. On the 32K-token NIAH cell the 0.3.1 cache arm's median TTFT is
-1.48 s against 11.14 s for prefill; its 4.82 GB payload loads in about 1.36 s,
-at the disk's parallel read rate (see [L4 Results](#l4-results)). The campaign in
-[`benchmarks/README.md`](../../../benchmarks/README.md) measured TTFT speedups
-of 2.7×–7.5× at concurrency 1 (1.2×–7.5× across concurrency 1–4) on
-length-controlled 8K–32K-token prompts built from the same four datasets, but
-with bitsandbytes 4-bit weights and Q8 payloads. Its baseline was slower: at
-16K tokens and concurrency 1, campaign prefill took a 7.53 s median to a first
-token, against a 3.92 s median for NIAH on L4 in the 0.3.0 release runs (median
-prompt 16,316 tokens). In that
+On L4, median TTFT at the Biography, HotpotQA, and MuSiQue lengths was
+0.09–0.53 s for baseline prefill, 0.09–0.16 s for the 0.3.1 cache arm, and
+0.14–0.62 s for the 0.3.0 cache arm. The 95% bootstrap interval of Biography's
+paired median speedup on L4 (0.99×–1.05×) includes 1×. On the 32K-token NIAH
+cell the 0.3.1 cache arm's median TTFT was 1.47 s against 11.14 s for prefill;
+the median 4.82 GB load took 1.35 s, about the 3.5–3.6 GB/s parallel read rate
+the [L4 canary](#l4-results) measured on the same `g6.8xlarge` node type. The
+table reports TTFT only. The cache arm's answers differ from prefill's (see
+answer quality below): on MuSiQue they averaged 124.5 completion tokens against
+25.4 on L4, so the cache arm's median time to completion there was about four
+times prefill's.
+
+The 0.3.1 NIAH cells on L4 (4.36× at 8K, 5.57× at 16K, and 7.55× at 32K tokens)
+match or exceed the concurrency-1 TTFT speedups of the campaign in
+[`benchmarks/README.md`](../../../benchmarks/README.md) (geometric means of
+2.7×, 4.2×, and 7.5×; 1.2×–7.5× across concurrency 1–4), which used
+length-controlled prompts built from the same four datasets, `serial` loads,
+bitsandbytes 4-bit weights, and Q8 payloads. Its baseline was slower: at 16K
+tokens and concurrency 1, campaign prefill took a 7.53 s median to a first
+token, against 4.02 s for NIAH on L4 here (median prompt 16,316 tokens). In that
 campaign, BF16 payloads also reached a first token at 0.54× the speed of Q8
 (16K tokens, concurrency 4).
 
@@ -362,10 +374,12 @@ release runs default to `--gpu-memory-utilization 0.70`, which 24 GB GPUs (L4,
 A10G) need; at 0.80 that copy runs out of GPU memory. Each dataset's prompts are
 checked against the context budget before its handoffs are generated. Handoffs
 are stored twice (build shard and per-request payload), at about 147 KB per
-token for Qwen3 4B in bfloat16. The default `--release-limit-per-dataset 54`
-takes the first 54 rows of each staged dataset (six per NIAH cell), about 1.1
-million document tokens, which need about 330 GB on `/local_disk0`; full
-datasets do not fit. `--release-limit-per-dataset`, `--release-warmups`,
+token for Qwen3 4B in bfloat16, and `layerwise` adds a layer-major copy of each
+payload. The default `--release-limit-per-dataset 54` takes the first 54 rows of
+each staged dataset (six per NIAH cell), about 1.35 million document tokens and
+199 GB per copy, so a release run writes about 600 GB to `/local_disk0`, which
+had 772 GB free on an L4 node; full datasets do not fit.
+`--release-limit-per-dataset`, `--release-warmups`,
 `--release-model-revision`, and `--release-generator-factory` adjust the plan.
 The Databricks job runs only the `vanilla_prefill` method.
 
@@ -431,8 +445,8 @@ python -m document_kv_cache.benchmark_runner \
 
 The vLLM provider can load cold payloads with experimental strategies, selected
 by `DOCUMENT_KV_COLD_LOAD_STRATEGY` in the vLLM server environment. They are
-off by default. The release benchmark loads with `layerwise` and 8 readers
-(see [vLLM Release Benchmark](#vllm-release-benchmark)) from 0.3.1; the 0.3.0
+off by default. From 0.3.1 the release benchmark loads with `layerwise` and 8
+readers (see [vLLM Release Benchmark](#vllm-release-benchmark)); the 0.3.0
 release runs and the campaign in
 [`benchmarks/README.md`](../../../benchmarks/README.md) used `serial`.
 A strategy applies only to merged, raw-KV, token-major payloads read from a
@@ -442,7 +456,7 @@ local path with the payload cache disabled; other loads keep the serial path.
 | --- | --- |
 | `serial` (default) | Memory-maps the payload, verifies its SHA-256 on one thread (which also faults every page in from disk), copies it to the GPU, then re-RoPEs and injects each layer. |
 | `split` | `serial`, but reads the whole file before hashing it, so telemetry separates read time from hash time. Diagnostic only. |
-| `pipelined` | One reader thread fills pinned 16 MiB chunks; the loading thread hashes them in order against the handoff checksum and copies each to the GPU on a side stream. |
+| `pipelined` | One reader thread fills pinned 16 MiB chunks, with up to `2 × DOCUMENT_KV_COLD_LOAD_READERS + 2` in flight; the loading thread hashes them in order against the handoff checksum and copies each to the GPU on a side stream. |
 | `parallel` | `DOCUMENT_KV_COLD_LOAD_READERS` threads (default 4) read chunks and verify each against its digest in the payload's sidecar. |
 | `layerwise` | `parallel` over a layer-major copy of the payload. A loader thread injects each layer as it arrives, and vLLM's `wait_for_layer_load` holds each attention layer until its KV is in place, so the load overlaps the forward pass. A step that replays a full CUDA graph never calls `wait_for_layer_load`, so the provider finishes the load before that step starts. |
 
@@ -478,8 +492,8 @@ generation that runs this builder with 8 workers.
 
 The builder verifies each payload against its handoff's `payload_checksum` and
 `payload_chunk_checksum`, then writes per-chunk SHA-256 digests (schema
-`cachet.cold_load_sidecar.v2`) and a layer-major copy (twice the payload's disk
-footprint; `--no-layer-major` skips it). With 8 workers the previous (v1)
+`cachet.cold_load_sidecar.v2`) and a layer-major copy as large as the payload
+(`--no-layer-major` skips it). With 8 workers the previous (v1)
 builder, which does the same reads and hashing, built sidecars for 72 payloads
 (67 GB) in 68 s on L4. The loader never re-hashes the whole payload; it accepts
 a sidecar only when the sidecar's digests hash to the handoff's
@@ -507,8 +521,8 @@ checks with `mincore` that no page of the file it reads (the layer-major copy
 under `layerwise`) is resident. Load records carry that check's time as
 `timings_ns.page_cache_check`, and attestation records name the mode in
 `page_cache_eviction` (`provider` or `external`). The check is part of the
-measured load; on a CPU VM it took 12 ms for a 4.83 GB (32K-token) payload with
-no resident pages. Eviction cannot drop pages that a process still maps, so a
+measured load: in the 0.3.1 release runs it took a median of 52 ms on L4 and 72
+ms on A10G for a 32K-token payload with no resident pages. Eviction cannot drop pages that a process still maps, so a
 payload the server maps across requests would fail the check rather than be
 measured warm.
 
@@ -554,8 +568,8 @@ defined in [vLLM Release Benchmark](#vllm-release-benchmark):
   quarter took about 3 s, against about 0.35 s to load it. At 0.9, Biography,
   HotpotQA, MuSiQue, and NIAH 8K moved by under 3%, and NIAH 16K and 32K got
   slower.
-- Biography stays below 1×: its documents have a median of 250 cached tokens,
-  and baseline prefill reaches a first token in 89 ms.
+- In these runs Biography stayed below 1×: its documents have a median of 250
+  cached tokens, and baseline prefill reached a first token in 89 ms.
 - The first run also timed evicting pages the previous strategy had left
   resident. Its times were higher, and it also ranked `layerwise` above
   `parallel` at both reader counts.
