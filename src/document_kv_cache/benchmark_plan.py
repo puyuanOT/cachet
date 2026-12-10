@@ -58,6 +58,11 @@ DEFAULT_BENCHMARK_HANDOFF_BUNDLE_DIRNAME = "handoff-bundles"
 DEFAULT_BENCHMARK_HANDOFF_BUNDLE_SHARD_FILENAME = "cachet-benchmark.kvpack"
 ISOLATED_ARM_COMMAND_PREFIX = "run-benchmark-"
 ISOLATED_ARM_MERGE_COMMAND = "merge-benchmark-arms"
+# ``chunk_digests`` writes the per-chunk digest sidecar the vLLM ``parallel``
+# cold-load strategy needs; ``layer_major`` also writes the layer-major copy
+# ``layerwise`` reads, which doubles the handoffs' disk footprint.
+COLD_LOAD_SIDECAR_MODES = ("chunk_digests", "layer_major")
+COLD_LOAD_SIDECAR_WORKERS = 8
 DEFAULT_ENGINE_LAUNCH_CONFIG_FILENAMES = {
     ServingBackend.VLLM: "vllm-launch-config.json",
     ServingBackend.SGLANG: "sglang-launch-config.json",
@@ -494,6 +499,8 @@ class BenchmarkPlanConfig:
     benchmark_handoff_sglang_hicache_page_size: int | None = None
     benchmark_handoff_cache_method: str | None = None
     benchmark_handoff_segment_per_document: bool = False
+    benchmark_handoff_payload_chunk_checksums: bool = False
+    benchmark_handoff_cold_load_sidecars: str | None = None
     benchmark_handoff_generator_version: str = "unresolved"
     isolated_arm_jobs: bool = False
     storage_benchmark: StorageBenchmarkPlanConfig | None = None
@@ -722,11 +729,29 @@ class BenchmarkPlanConfig:
             raise ValueError("benchmark_handoff_dtype requires benchmark_handoff_generator_factory")
         if type(self.benchmark_handoff_segment_per_document) is not bool:
             raise ValueError("benchmark_handoff_segment_per_document must be a boolean")
+        if type(self.benchmark_handoff_payload_chunk_checksums) is not bool:
+            raise ValueError("benchmark_handoff_payload_chunk_checksums must be a boolean")
+        if (
+            self.benchmark_handoff_payload_chunk_checksums
+            and self.benchmark_handoff_backend != ServingBackend.VLLM
+        ):
+            raise ValueError("benchmark_handoff_payload_chunk_checksums requires benchmark_handoff_backend='vllm'")
+        if self.benchmark_handoff_cold_load_sidecars is not None:
+            if self.benchmark_handoff_cold_load_sidecars not in COLD_LOAD_SIDECAR_MODES:
+                raise ValueError(
+                    "benchmark_handoff_cold_load_sidecars must be one of "
+                    f"{', '.join(COLD_LOAD_SIDECAR_MODES)}"
+                )
+            if not self.benchmark_handoff_payload_chunk_checksums:
+                raise ValueError(
+                    "benchmark_handoff_cold_load_sidecars requires benchmark_handoff_payload_chunk_checksums"
+                )
         if not isinstance(self.benchmark_handoff_generator_version, str) or not self.benchmark_handoff_generator_version:
             raise ValueError("benchmark_handoff_generator_version must be non-empty")
         if self.benchmark_handoff_generator_factory is None and (
             self.benchmark_handoff_cache_method is not None
             or self.benchmark_handoff_segment_per_document
+            or self.benchmark_handoff_payload_chunk_checksums
             or self.benchmark_handoff_generator_version != "unresolved"
         ):
             raise ValueError(
@@ -1079,6 +1104,8 @@ def benchmark_job_plan_to_record(plan: BenchmarkJobPlan) -> dict[str, Any]:
         ),
         "benchmark_handoff_cache_method": plan.config.benchmark_handoff_cache_method,
         "benchmark_handoff_segment_per_document": plan.config.benchmark_handoff_segment_per_document,
+        "benchmark_handoff_payload_chunk_checksums": plan.config.benchmark_handoff_payload_chunk_checksums,
+        "benchmark_handoff_cold_load_sidecars": plan.config.benchmark_handoff_cold_load_sidecars,
         "benchmark_handoff_generator_version": plan.config.benchmark_handoff_generator_version,
         "isolated_arm_jobs": plan.config.isolated_arm_jobs,
         "planned_engine_probes": [_planned_engine_probe_to_record(probe) for probe in plan.config.engine_probes],
@@ -1196,6 +1223,8 @@ def _dataset_preparation_commands(
     if dataset_path.handoff_manifest_json is not None:
         if config.benchmark_handoff_generator_factory is not None:
             commands.append(_benchmark_handoff_bundle_command(config, dataset_path))
+            if config.benchmark_handoff_cold_load_sidecars is not None:
+                commands.append(_cold_load_sidecar_command(config, dataset_path))
         commands.append(_benchmark_handoff_command(config, dataset_path))
     return tuple(commands)
 
@@ -1243,6 +1272,8 @@ def _benchmark_handoff_bundle_command(
         argv = (*argv, "--cache-method", config.benchmark_handoff_cache_method)
     if config.benchmark_handoff_segment_per_document:
         argv = (*argv, "--segment-per-document")
+    if config.benchmark_handoff_payload_chunk_checksums:
+        argv = (*argv, "--payload-chunk-checksums")
     if config.benchmark_handoff_dtype is not None:
         argv = (*argv, "--dtype", config.benchmark_handoff_dtype)
     if config.benchmark_handoff_sglang_hicache_page_size is not None:
@@ -1255,6 +1286,25 @@ def _benchmark_handoff_bundle_command(
         name=f"generate-{dataset_path.dataset}-handoff-bundles",
         argv=argv,
     )
+
+
+def _cold_load_sidecar_command(config: BenchmarkPlanConfig, dataset_path: BenchmarkDatasetPath) -> BenchmarkCommand:
+    if config.benchmark_handoff_output_dir is None or dataset_path.handoff_manifest_json is None:
+        raise ValueError("cold-load sidecars require benchmark_handoff_output_dir and handoff_manifest_json")
+    argv: tuple[str, ...] = (
+        config.python_executable,
+        "-m",
+        "vllm_kv_injection.cold_load",
+        "--manifest",
+        dataset_path.handoff_manifest_json,
+        "--workers",
+        str(COLD_LOAD_SIDECAR_WORKERS),
+        "--summary-json",
+        _uri_child(config.benchmark_handoff_output_dir, f"{dataset_path.dataset}-cold-load-sidecars.json"),
+    )
+    if config.benchmark_handoff_cold_load_sidecars == "chunk_digests":
+        argv = (*argv, "--no-layer-major")
+    return BenchmarkCommand(name=f"build-{dataset_path.dataset}-cold-load-sidecars", argv=argv)
 
 
 def _benchmark_handoff_command(config: BenchmarkPlanConfig, dataset_path: BenchmarkDatasetPath) -> BenchmarkCommand:
@@ -2721,6 +2771,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Generate one KV chunk per document for multi-document examples (Vanilla).",
     )
     parser.add_argument(
+        "--benchmark-handoff-payload-chunk-checksums",
+        action="store_true",
+        help="Record each generated vLLM handoff's payload_chunk_checksum.",
+    )
+    parser.add_argument(
+        "--benchmark-handoff-cold-load-sidecars",
+        choices=COLD_LOAD_SIDECAR_MODES,
+        help=(
+            "Build vLLM cold-load sidecars after generating each dataset's handoffs: "
+            "chunk_digests for the parallel strategy, layer_major (which also writes a "
+            "layer-major copy of every payload) for layerwise. Requires "
+            "--benchmark-handoff-payload-chunk-checksums."
+        ),
+    )
+    parser.add_argument(
         "--benchmark-handoff-generator-version",
         default="unresolved",
         help="Generator library version recorded in generated artifact identities.",
@@ -3099,6 +3164,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             benchmark_handoff_sglang_hicache_page_size=args.benchmark_handoff_sglang_hicache_page_size,
             benchmark_handoff_cache_method=args.benchmark_handoff_cache_method,
             benchmark_handoff_segment_per_document=args.benchmark_handoff_segment_per_document,
+            benchmark_handoff_payload_chunk_checksums=args.benchmark_handoff_payload_chunk_checksums,
+            benchmark_handoff_cold_load_sidecars=args.benchmark_handoff_cold_load_sidecars,
             benchmark_handoff_generator_version=args.benchmark_handoff_generator_version,
             benchmark_output_json=args.benchmark_output_json
             or str(prepared_dir / f"{args.suite_id}-results.json"),

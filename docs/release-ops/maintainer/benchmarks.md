@@ -443,6 +443,12 @@ python -m vllm_kv_injection.cold_load \
   --summary-json /data/handoffs/cold-load-sidecars.json
 ```
 
+A benchmark plan that generates handoffs can do both:
+`cachet-benchmark-plan --benchmark-handoff-payload-chunk-checksums` records the
+checksums, and `--benchmark-handoff-cold-load-sidecars chunk_digests` (for
+`parallel`) or `layer_major` (for `layerwise`) adds a step after each dataset's
+generation that runs this builder with 8 workers.
+
 The builder verifies each payload against its handoff's `payload_checksum` and
 `payload_chunk_checksum`, then writes per-chunk SHA-256 digests (schema
 `cachet.cold_load_sidecar.v2`) and a layer-major copy (twice the payload's disk

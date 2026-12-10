@@ -3478,6 +3478,144 @@ def test_main_can_plan_sglang_generated_benchmark_handoff_page_keys(tmp_path):
     assert record["benchmark_handoff_sglang_hicache_page_size"] == 16
 
 
+def test_main_can_plan_chunk_checksums_and_cold_load_sidecars(tmp_path):
+    plan_json = tmp_path / "plan.json"
+
+    exit_code = main(
+        [
+            "--raw-dataset",
+            f"biography={tmp_path / 'raw' / 'biography.jsonl'}",
+            "--prepared-dir",
+            str(tmp_path / "prepared"),
+            "--base-url",
+            "http://localhost:8000",
+            "--allow-partial",
+            "--benchmark-handoff-generator-factory",
+            "my_runtime.kv_generator:create_generator",
+            "--benchmark-handoff-output-dir",
+            str(tmp_path / "cachet-handoffs"),
+            "--benchmark-handoff-payload-chunk-checksums",
+            "--benchmark-handoff-cold-load-sidecars",
+            "layer_major",
+            "--plan-output-json",
+            str(plan_json),
+        ]
+    )
+
+    record = json.loads(plan_json.read_text(encoding="utf-8"))
+    commands = {command["name"]: command["argv"] for command in record["commands"]}
+
+    assert exit_code == 0
+    assert list(commands) == [
+        "prepare-biography",
+        "generate-biography-handoff-bundles",
+        "build-biography-cold-load-sidecars",
+        "enrich-biography-handoffs",
+        "run-benchmark",
+    ]
+    assert "--payload-chunk-checksums" in commands["generate-biography-handoff-bundles"]
+    assert commands["build-biography-cold-load-sidecars"] == [
+        sys.executable,
+        "-m",
+        "vllm_kv_injection.cold_load",
+        "--manifest",
+        str(tmp_path / "cachet-handoffs" / "biography-manifest.json"),
+        "--workers",
+        "8",
+        "--summary-json",
+        str(tmp_path / "cachet-handoffs" / "biography-cold-load-sidecars.json"),
+    ]
+    assert record["benchmark_handoff_payload_chunk_checksums"] is True
+    assert record["benchmark_handoff_cold_load_sidecars"] == "layer_major"
+
+
+@pytest.mark.parametrize("sidecars", (None, "chunk_digests", "layer_major"))
+def test_plan_builds_cold_load_sidecars_between_generation_and_enrichment(tmp_path, sidecars):
+    from document_kv_cache.benchmark_plan_executor import execute_benchmark_job_plan
+
+    handoff_dir = tmp_path / "handoff-bundles"
+    config = BenchmarkPlanConfig(
+        suite_id="v1-g6-l4",
+        dataset_paths=_v1_handoff_dataset_paths(tmp_path),
+        base_url="http://localhost:8000",
+        benchmark_output_json=str(tmp_path / "results.json"),
+        benchmark_handoff_generator_factory="my_runtime.kv_generator:create_generator",
+        benchmark_handoff_output_dir=str(handoff_dir),
+        benchmark_handoff_payload_chunk_checksums=True,
+        benchmark_handoff_cold_load_sidecars=sidecars,
+    )
+
+    plan = build_v1_benchmark_plan(config)
+    record = benchmark_job_plan_to_record(plan)
+    names = [command.name for command in plan.commands]
+    argv = {command.name: command.argv for command in plan.commands}
+
+    assert record["benchmark_handoff_payload_chunk_checksums"] is True
+    assert record["benchmark_handoff_cold_load_sidecars"] == sidecars
+    for dataset in SUPPORTED_V1_DATASETS:
+        generate = names.index(f"generate-{dataset}-handoff-bundles")
+        assert "--payload-chunk-checksums" in argv[names[generate]]
+        if sidecars is None:
+            assert names[generate + 1] == f"enrich-{dataset}-handoffs"
+            continue
+        assert names[generate + 1 : generate + 3] == [
+            f"build-{dataset}-cold-load-sidecars",
+            f"enrich-{dataset}-handoffs",
+        ]
+        assert argv[f"build-{dataset}-cold-load-sidecars"] == (
+            "python",
+            "-m",
+            "vllm_kv_injection.cold_load",
+            "--manifest",
+            str(handoff_dir / f"{dataset}-manifest.json"),
+            "--workers",
+            "8",
+            "--summary-json",
+            str(handoff_dir / f"{dataset}-cold-load-sidecars.json"),
+            *(("--no-layer-major",) if sidecars == "chunk_digests" else ()),
+        )
+    assert all(result.ok for result in execute_benchmark_job_plan(record, dry_run=True))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    (
+        ({"benchmark_handoff_payload_chunk_checksums": 1}, "payload_chunk_checksums must be a boolean"),
+        ({"benchmark_handoff_cold_load_sidecars": "shadow"}, "must be one of chunk_digests, layer_major"),
+        (
+            {"benchmark_handoff_payload_chunk_checksums": False},
+            "cold_load_sidecars requires benchmark_handoff_payload_chunk_checksums",
+        ),
+        ({"benchmark_handoff_backend": "sglang"}, "payload_chunk_checksums requires benchmark_handoff_backend='vllm'"),
+        (
+            {
+                "benchmark_handoff_generator_factory": None,
+                "benchmark_handoff_output_dir": None,
+                "benchmark_handoff_cold_load_sidecars": None,
+            },
+            "generator options require benchmark_handoff_generator_factory",
+        ),
+    ),
+)
+def test_plan_validates_chunk_checksum_and_cold_load_sidecar_options(tmp_path, overrides, message):
+    options = {
+        "benchmark_handoff_generator_factory": "my_runtime.kv_generator:create_generator",
+        "benchmark_handoff_output_dir": str(tmp_path / "handoff-bundles"),
+        "benchmark_handoff_payload_chunk_checksums": True,
+        "benchmark_handoff_cold_load_sidecars": "layer_major",
+        **overrides,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        BenchmarkPlanConfig(
+            suite_id="v1-g6-l4",
+            dataset_paths=_v1_handoff_dataset_paths(tmp_path),
+            base_url="http://localhost:8000",
+            benchmark_output_json=str(tmp_path / "results.json"),
+            **options,
+        )
+
+
 def test_main_can_use_explicit_benchmark_handoff_output_jsonl(tmp_path):
     plan_json = tmp_path / "plan.json"
     handoff_jsonl = tmp_path / "benchmarks" / "biography.enriched.jsonl"
