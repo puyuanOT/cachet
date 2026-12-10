@@ -323,7 +323,7 @@ class _LayerwiseLoadContext:
     layer_targets: int
     started_ns: int
     wall_start_s: float
-    evict_ns: int = 0
+    page_cache_ns: int = 0
     setup_ns: int = 0
 
 
@@ -567,7 +567,11 @@ class DocumentKVNativeProvider:
         # serving, which leaves them warm in the page cache; without eviction the
         # "cold_disk_to_gpu_hydrate" protocol actually measures warm page-cache reads.
         # Enable with DOCUMENT_KV_EVICT_PAGE_CACHE=1 to measure honest cold-disk hydrate.
-        self._evict_page_cache = _env_truthy("DOCUMENT_KV_EVICT_PAGE_CACHE")
+        # DOCUMENT_KV_EVICT_PAGE_CACHE=external leaves the eviction to the caller
+        # (the benchmark runner evicts before it sends each request, outside the
+        # timed region) and only measures residency. Either way a read is attested
+        # cold only when none of the file's pages are resident as it begins.
+        self._page_cache_eviction = _page_cache_eviction_from_env()
         # posix_fadvise(DONTNEED) can only drop *clean* pages, and freshly generated
         # payloads still have dirty (not-yet-written-back) pages, so plain eviction
         # leaves the read partially warm. A one-time global flush before the first
@@ -606,7 +610,7 @@ class DocumentKVNativeProvider:
         self._cold_load_io: ColdLoadIO | None = None
         self._split_read_buffer = bytearray()
         self._cold_load_observations: dict[str, dict[str, object]] = {}
-        self._page_cache_evict_ns: dict[str, int] = {}
+        self._page_cache_ns: dict[str, int] = {}
         self._layerwise_job: LayerwiseJob | None = None
         self._layerwise_contexts: tuple[_LayerwiseLoadContext, ...] = ()
         self._matched_token_starts: dict[str, int] = {}
@@ -1151,49 +1155,37 @@ class DocumentKVNativeProvider:
             # re-warmed the pages. When concurrent prefetch is active the
             # on-critical-path map must not re-evict those warm pages; otherwise
             # apply per-read eviction here for the honest cold-hydrate measurement.
-            evict_here = self._evict_page_cache and self._prefetch_workers <= 0
-            if evict_here and not self._page_cache_synced:
-                # Flush dirty (freshly written) payload pages to disk once so the
-                # per-file DONTNEED eviction below can drop every page and reads are
-                # measured fully cold instead of partially warm.
-                os.sync()
-                self._page_cache_synced = True
             self._reap_prefetch(payload_uri)
+            request_id = actions.reservation.request_id
             residencies: list[Mapping[str, object]] = []
+
+            def before_read(fileno: int) -> None:
+                started_ns = time.perf_counter_ns()
+                residency = self._cold_read_residency(fileno)
+                self._page_cache_ns[request_id] = time.perf_counter_ns() - started_ns
+                if residency is not None:
+                    residencies.append(residency)
+
+            cold_read = self._page_cache_eviction != "off" and self._prefetch_workers <= 0
             if self._cold_load_strategy == "split":
                 payload = self._split_read_payload(
                     payload_uri,
                     expected_bytes=expected_bytes,
-                    evict_page_cache=evict_here,
-                    on_page_cache_residency=residencies.append,
-                    request_id=actions.reservation.request_id,
+                    before_read=before_read if cold_read else None,
+                    request_id=request_id,
                 )
             else:
-                request_id = actions.reservation.request_id
-                evict_started_ns = time.perf_counter_ns()
-
-                def on_page_cache_residency(residency: Mapping[str, object]) -> None:
-                    self._page_cache_evict_ns[request_id] = time.perf_counter_ns() - evict_started_ns
-                    residencies.append(residency)
-
                 payload = _mmap_payload_view(
                     payload_uri,
                     expected_bytes=expected_bytes,
-                    evict_page_cache=evict_here,
-                    on_page_cache_residency=on_page_cache_residency,
+                    before_map=before_read if cold_read else None,
                 )
             residency = residencies[0] if residencies else None
-            observation: dict[str, object] = {
-                "source": _payload_source_name(payload_uri),
-                "bytes_read": expected_bytes,
-                "payload_cache_hit": False,
-                "eviction_requested": self._evict_page_cache,
-                "eviction_succeeded": _page_cache_residency_is_cold(residency),
-                "direct_io": False,
-            }
-            if residency is not None:
-                observation["page_cache_residency"] = dict(residency)
-            self._cache_state_observations[actions.reservation.request_id] = observation
+            self._cache_state_observations[request_id] = self._cold_read_observation(
+                payload_uri,
+                bytes_read=expected_bytes,
+                residency=residency,
+            )
             return payload
         result = self._payload_cache.read(
             payload_uri,
@@ -1276,7 +1268,7 @@ class DocumentKVNativeProvider:
         read_ns = 0
         read_bytes = 0
         try:
-            if self._evict_page_cache:
+            if self._page_cache_eviction == "provider":
                 if not self._page_cache_synced:
                     try:
                         os.sync()
@@ -1370,10 +1362,10 @@ class DocumentKVNativeProvider:
             load.request_id,
             None,
         )
-        page_cache_evict_ns = self._page_cache_evict_ns.pop(load.request_id, None)
-        cold_evict_ns = None if cold_load is None else cold_load.get("evict_ns")
-        if page_cache_evict_ns is None and self._evict_page_cache and type(cold_evict_ns) is int:
-            page_cache_evict_ns = cold_evict_ns
+        page_cache_ns = self._page_cache_ns.pop(load.request_id, None)
+        cold_page_cache_ns = None if cold_load is None else cold_load.get("page_cache_ns")
+        if page_cache_ns is None and self._page_cache_eviction != "off" and type(cold_page_cache_ns) is int:
+            page_cache_ns = cold_page_cache_ns
         if cold_load is None and (self._cold_load_strategy != "serial" or self._partial_load_fraction < 1.0):
             cold_load = {"strategy": "serial"}
         if cold_load is not None:
@@ -1389,7 +1381,7 @@ class DocumentKVNativeProvider:
                 load,
                 provider_factory=self.provider_factory,
                 payload_cache_enabled=self._payload_cache is not None,
-                page_cache_evicted=self._evict_page_cache,
+                page_cache_evicted=self._page_cache_eviction != "off",
                 cache_state_observation=cache_state_observation,
                 total_ns=total_ns,
                 payload_materialize_ns=payload_materialize_ns,
@@ -1398,7 +1390,8 @@ class DocumentKVNativeProvider:
                 layer_load_ns=layer_load_ns,
                 h2d_ns=h2d_ns,
                 scatter_ns=scatter_ns,
-                page_cache_evict_ns=page_cache_evict_ns,
+                page_cache_evict_ns=page_cache_ns if self._page_cache_eviction == "provider" else None,
+                page_cache_check_ns=page_cache_ns if self._page_cache_eviction == "external" else None,
                 wall_start_s=wall_start_s,
                 wall_end_s=wall_end_s,
                 layers_loaded=layers_loaded,
@@ -1420,18 +1413,16 @@ class DocumentKVNativeProvider:
         payload_uri: str,
         *,
         expected_bytes: int,
-        evict_page_cache: bool,
-        on_page_cache_residency: Callable[[Mapping[str, object]], None],
+        before_read: Callable[[int], None] | None,
         request_id: str,
     ) -> memoryview:
         path = local_path(payload_uri)
-        evict_ns = 0
-        if evict_page_cache:
+        page_cache_ns = 0
+        if before_read is not None:
             started_ns = time.perf_counter_ns()
             with open(path, "rb") as handle:
-                _evict_file_from_page_cache(handle.fileno())
-                on_page_cache_residency(_page_cache_residency(handle.fileno()))
-            evict_ns = time.perf_counter_ns() - started_ns
+                before_read(handle.fileno())
+            page_cache_ns = time.perf_counter_ns() - started_ns
         started_ns = time.perf_counter_ns()
         if len(self._split_read_buffer) < expected_bytes:
             self._split_read_buffer = bytearray(expected_bytes)
@@ -1441,7 +1432,7 @@ class DocumentKVNativeProvider:
         self._cold_load_observations[request_id] = {
             "strategy": "split",
             "read_ns": time.perf_counter_ns() - started_ns,
-            "evict_ns": evict_ns,
+            "page_cache_ns": page_cache_ns,
             "alloc_ns": alloc_ns,
             "bytes_read": expected_bytes,
         }
@@ -1469,18 +1460,50 @@ class DocumentKVNativeProvider:
             self._cold_load_io = ColdLoadIO(device=device, readers=self._cold_load_readers)
         return self._cold_load_io
 
-    def _evict_for_cold_read(self, path: str | os.PathLike[str]) -> Mapping[str, object] | None:
-        if not self._evict_page_cache:
+    def _cold_read_residency(self, fileno: int) -> Mapping[str, object] | None:
+        """Prepare an open payload file for a cold read and measure its residency."""
+
+        if self._page_cache_eviction == "off":
             return None
-        if not self._page_cache_synced:
-            os.sync()
-            self._page_cache_synced = True
+        if self._page_cache_eviction == "provider":
+            if not self._page_cache_synced:
+                # Flush dirty (freshly written) payload pages to disk once so the
+                # per-file DONTNEED eviction can drop every page and reads are
+                # measured fully cold instead of partially warm.
+                os.sync()
+                self._page_cache_synced = True
+            _evict_file_from_page_cache(fileno)
+        return _page_cache_residency(fileno)
+
+    def _prepare_cold_read(self, path: str | os.PathLike[str]) -> Mapping[str, object] | None:
+        if self._page_cache_eviction == "off":
+            return None
         fd = os.open(path, os.O_RDONLY)
         try:
-            _evict_file_from_page_cache(fd)
-            return _page_cache_residency(fd)
+            return self._cold_read_residency(fd)
         finally:
             os.close(fd)
+
+    def _cold_read_observation(
+        self,
+        payload_uri: str,
+        *,
+        bytes_read: int,
+        residency: Mapping[str, object] | None,
+    ) -> dict[str, object]:
+        observation: dict[str, object] = {
+            "source": _payload_source_name(payload_uri),
+            "bytes_read": bytes_read,
+            "payload_cache_hit": False,
+            "eviction_requested": self._page_cache_eviction != "off",
+            "eviction_succeeded": _page_cache_residency_is_cold(residency),
+            "direct_io": False,
+        }
+        if self._page_cache_eviction != "off":
+            observation["page_cache_eviction"] = self._page_cache_eviction
+        if residency is not None:
+            observation["page_cache_residency"] = dict(residency)
+        return observation
 
     def _record_cold_read(
         self,
@@ -1490,17 +1513,11 @@ class DocumentKVNativeProvider:
         residency: Mapping[str, object] | None,
     ) -> None:
         assert load.payload_uri is not None
-        observation: dict[str, object] = {
-            "source": _payload_source_name(load.payload_uri),
-            "bytes_read": bytes_read,
-            "payload_cache_hit": False,
-            "eviction_requested": self._evict_page_cache,
-            "eviction_succeeded": _page_cache_residency_is_cold(residency),
-            "direct_io": False,
-        }
-        if residency is not None:
-            observation["page_cache_residency"] = dict(residency)
-        self._cache_state_observations[load.request_id] = observation
+        self._cache_state_observations[load.request_id] = self._cold_read_observation(
+            load.payload_uri,
+            bytes_read=bytes_read,
+            residency=residency,
+        )
 
     def _cold_load_payload_loading(self, load: DocumentKVLoadRequest, *, checksum_scans: int) -> dict[str, object]:
         return {
@@ -1546,8 +1563,8 @@ class DocumentKVNativeProvider:
             io = self._ensure_cold_load_io()
             bytes_per_token = layout.bytes_per_token
             started_ns = time.perf_counter_ns()
-            residency = self._evict_for_cold_read(path)
-            cold_load["evict_ns"] = time.perf_counter_ns() - started_ns
+            residency = self._prepare_cold_read(path)
+            cold_load["page_cache_ns"] = time.perf_counter_ns() - started_ns
             destination = torch.empty(load.token_count * bytes_per_token, dtype=torch.uint8, device=io.device)
             started_ns = time.perf_counter_ns()
             if strategy == "pipelined":
@@ -1762,9 +1779,9 @@ class DocumentKVNativeProvider:
             bytes_per_token=layout.bytes_per_token,
         )
         shadow_path = layer_major_path(path, sidecar)
-        evict_started_ns = time.perf_counter_ns()
-        residency = self._evict_for_cold_read(shadow_path)
-        evict_ns = time.perf_counter_ns() - evict_started_ns
+        page_cache_started_ns = time.perf_counter_ns()
+        residency = self._prepare_cold_read(shadow_path)
+        page_cache_ns = time.perf_counter_ns() - page_cache_started_ns
         block_size = layout.block_size
         slot_mapping = slot_mapping_from_blocks(load.blocks, block_size=block_size, device=io.device)
         targets: dict[int, list[object]] = {}
@@ -1827,7 +1844,7 @@ class DocumentKVNativeProvider:
             layer_targets=sum(len(layer_targets) for layer_targets in targets.values()),
             started_ns=started_ns,
             wall_start_s=wall_start_s,
-            evict_ns=evict_ns,
+            page_cache_ns=page_cache_ns,
         )
 
     def _finish_layerwise_job(self) -> None:
@@ -1873,7 +1890,7 @@ class DocumentKVNativeProvider:
                 cold_load={
                     "strategy": "layerwise",
                     "readers": self._cold_load_readers,
-                    "evict_ns": context.evict_ns,
+                    "page_cache_ns": context.page_cache_ns,
                     **item.stats,
                     **job_telemetry,
                 },
@@ -2710,6 +2727,7 @@ def _load_telemetry_record(
     h2d_ns: int | None = None,
     scatter_ns: int | None = None,
     page_cache_evict_ns: int | None = None,
+    page_cache_check_ns: int | None = None,
     wall_start_s: float | None = None,
     wall_end_s: float | None = None,
 ) -> dict[str, Any]:
@@ -2747,6 +2765,9 @@ def _load_telemetry_record(
         # Benchmark-only cold-read setup (DOCUMENT_KV_EVICT_PAGE_CACHE): dropping the
         # payload's resident pages; a payload already out of the page cache skips it.
         timings_ns["page_cache_evict"] = page_cache_evict_ns
+    if page_cache_check_ns is not None:
+        # DOCUMENT_KV_EVICT_PAGE_CACHE=external: only the residency measurement.
+        timings_ns["page_cache_check"] = page_cache_check_ns
     record: dict[str, Any] = {
         "record_type": "document_kv.vllm_native_provider_load.v1",
         "schema_version": 1,
@@ -2878,6 +2899,9 @@ def _cache_state_attestation_record(
         "successful_loads": 1 if successful else 0,
         "cold_read_attested": cold_read_attested,
     }
+    eviction = observation.get("page_cache_eviction")
+    if isinstance(eviction, str):
+        record["page_cache_eviction"] = eviction
     residency = observation.get("page_cache_residency")
     if isinstance(residency, Mapping):
         record["page_cache_residency"] = dict(residency)
@@ -3090,8 +3114,7 @@ def _mmap_payload_view(
     payload_uri: str,
     *,
     expected_bytes: int | None = None,
-    evict_page_cache: bool = False,
-    on_page_cache_residency: Callable[[Mapping[str, object]], None] | None = None,
+    before_map: Callable[[int], None] | None = None,
 ) -> memoryview:
     """Memory-map a merged payload so the device copy faults pages on demand.
 
@@ -3102,19 +3125,15 @@ def _mmap_payload_view(
     the OS page cache (warm) or NVMe (cold). Falls back to a plain read when the
     backing filesystem cannot mmap the file (e.g. some FUSE mounts).
 
-    When ``evict_page_cache`` is set the file's pages are dropped from the OS page
-    cache before mapping, and ``on_page_cache_residency`` receives the residency
-    measured right after the drop (see ``_page_cache_residency``), so a caller
-    can tell an honest cold read from one the drop left partly warm.
+    ``before_map`` receives the open file descriptor before the file is mapped;
+    the cold-read path uses it to drop the file's pages and measure the residency
+    the read starts from (see ``_page_cache_residency``).
     """
 
     path = local_path(payload_uri)
     with open(path, "rb") as handle:
-        if evict_page_cache:
-            _evict_file_from_page_cache(handle.fileno())
-            residency = _page_cache_residency(handle.fileno())
-            if on_page_cache_residency is not None:
-                on_page_cache_residency(residency)
+        if before_map is not None:
+            before_map(handle.fileno())
         try:
             mapped = mmap.mmap(handle.fileno(), 0, prot=mmap.PROT_READ)
         except (ValueError, OSError):
@@ -3904,6 +3923,15 @@ def _env_truthy(name: str) -> bool:
     if value is None:
         return False
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _page_cache_eviction_from_env() -> str:
+    """Return ``off``, ``provider`` (truthy values), or ``external``."""
+
+    value = os.environ.get("DOCUMENT_KV_EVICT_PAGE_CACHE", "").strip().lower()
+    if value == "external":
+        return "external"
+    return "provider" if value in {"1", "true", "yes", "on"} else "off"
 
 
 def _env_int(name: str, default: int) -> int:
