@@ -336,31 +336,32 @@ the 16K-token cell.
 
 | Dataset | Prompt tokens, mean (range) | L4 TTFT speedup, 0.3.0 | L4, 0.3.1 | A10G, 0.3.0 | A10G, 0.3.1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Biography | 379 | 0.66× | 1.01× | 0.71× | 1.01× |
-| HotpotQA | 2,838 | 0.83× | 3.26× | 0.72× | 2.32× |
-| MuSiQue | 2,924 | 0.84× | 3.32× | 0.71× | 2.25× |
-| NIAH | 19,045 (8,004–32,759) | 1.22× | 5.57× | 1.03× | 3.82× |
+| Biography | 379 | 0.66× | 0.99× | 0.71× | 1.00× |
+| HotpotQA | 2,838 | 0.83× | 3.24× | 0.72× | 2.35× |
+| MuSiQue | 2,924 | 0.84× | 3.25× | 0.71× | 2.24× |
+| NIAH | 19,045 (8,004–32,759) | 1.22× | 5.30× | 1.03× | 3.89× |
 
 On L4, median TTFT at the Biography, HotpotQA, and MuSiQue lengths was
-0.09–0.53 s for baseline prefill, 0.09–0.16 s for the 0.3.1 cache arm, and
+0.09–0.51 s for baseline prefill, 0.09–0.16 s for the 0.3.1 cache arm, and
 0.14–0.62 s for the 0.3.0 cache arm. The 95% bootstrap interval of Biography's
-paired median speedup on L4 (0.99×–1.05×) includes 1×. On the 32K-token NIAH
-cell the 0.3.1 cache arm's median TTFT was 1.47 s against 11.14 s for prefill;
-the median 4.82 GB load took 1.35 s, about the 3.5–3.6 GB/s parallel read rate
+paired median speedup on L4 (0.98×–1.03×) includes 1×. On the 32K-token NIAH
+cell the 0.3.1 cache arm's median TTFT was 1.48 s against 10.80 s for prefill;
+the median 4.82 GB load took 1.36 s, about the 3.5–3.6 GB/s parallel read rate
 the [L4 canary](#l4-results) measured on the same `g6.8xlarge` node type. The
 table reports TTFT only. The cache arm's answers differ from prefill's (see
-answer quality below): on MuSiQue they averaged 124.5 completion tokens against
-25.4 on L4, so the cache arm's median time to completion there was about four
+answer quality below): on MuSiQue they averaged 123.6 completion tokens against
+23.7 on L4, so the cache arm's median time to completion there was about four
 times prefill's.
 
-The 0.3.1 NIAH cells on L4 (4.36× at 8K, 5.57× at 16K, and 7.55× at 32K tokens)
-match or exceed the concurrency-1 TTFT speedups of the campaign in
-[`benchmarks/README.md`](../../../benchmarks/README.md) (geometric means of
-2.7×, 4.2×, and 7.5×; 1.2×–7.5× across concurrency 1–4), which used
-length-controlled prompts built from the same four datasets, `serial` loads,
-bitsandbytes 4-bit weights, and Q8 payloads. Its baseline was slower: at 16K
-tokens and concurrency 1, campaign prefill took a 7.53 s median to a first
-token, against 4.02 s for NIAH on L4 here (median prompt 16,316 tokens). In that
+The 0.3.1 NIAH cells on L4 (4.06× at 8K, 5.30× at 16K, and 7.32× at 32K tokens)
+exceed the concurrency-1 TTFT speedups of the campaign in
+[`benchmarks/README.md`](../../../benchmarks/README.md) at 8K and 16K tokens
+and come close at 32K (geometric means of 2.7×, 4.2×, and 7.5×; 1.2×–7.5×
+across concurrency 1–4). The campaign used length-controlled prompts built from
+the same four datasets, `serial` loads, bitsandbytes 4-bit weights, and Q8
+payloads. Its baseline was slower: at 16K tokens and concurrency 1, campaign
+prefill took a 7.53 s median to a first token, against 3.90 s for NIAH on L4
+here (median prompt 16,316 tokens). In that
 campaign, BF16 payloads also reached a first token at 0.54× the speed of Q8
 (16K tokens, concurrency 4).
 

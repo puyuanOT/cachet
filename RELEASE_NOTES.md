@@ -18,10 +18,10 @@ each release's strict release bundle, not under `benchmarks/`.
 
 | Dataset | L4, 0.3.0 | L4, 0.3.1 | A10G, 0.3.0 | A10G, 0.3.1 |
 | --- | ---: | ---: | ---: | ---: |
-| Biography | 0.66× | 1.01× | 0.71× | 1.01× |
-| HotpotQA | 0.83× | 3.26× | 0.72× | 2.32× |
-| MuSiQue | 0.84× | 3.32× | 0.71× | 2.25× |
-| NIAH | 1.22× | 5.57× | 1.03× | 3.82× |
+| Biography | 0.66× | 0.99× | 0.71× | 1.00× |
+| HotpotQA | 0.83× | 3.24× | 0.72× | 2.35× |
+| MuSiQue | 0.84× | 3.25× | 0.71× | 2.24× |
+| NIAH | 1.22× | 5.30× | 1.03× | 3.89× |
 
 Highlights:
 
@@ -39,7 +39,7 @@ Highlights:
 Known limitations:
 
 - the speedups are for time to first token. The cache arm's answers differ
-  from prefill's: on MuSiQue they average 124.5 completion tokens against 25.4
+  from prefill's: on MuSiQue they average 123.6 completion tokens against 23.7
   on L4, so its median time to completion there is about four times prefill's;
 - reusing each document's KV cache separately (Vanilla) still does not meet
   answer-quality non-inferiority on HotpotQA or MuSiQue in the sealed Quality

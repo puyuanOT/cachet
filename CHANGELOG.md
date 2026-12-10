@@ -17,9 +17,9 @@
 - In the 0.3.1 release runs (BF16 handoffs, 54 rows per dataset, one request at
   a time, every cache load a cold-attested read from local disk), the cache
   arm's median TTFT speedup over baseline prefill (baseline median TTFT divided
-  by cache-arm median TTFT) on L4 was 1.01× on Biography, 3.26× on HotpotQA,
-  3.32× on MuSiQue, and 5.57× on NIAH, against 0.66×, 0.83×, 0.84×, and 1.22×
-  in 0.3.0; A10G measured 1.01×, 2.32×, 2.25×, and 3.82× (0.71×, 0.72×, 0.71×,
+  by cache-arm median TTFT) on L4 was 0.99× on Biography, 3.24× on HotpotQA,
+  3.25× on MuSiQue, and 5.30× on NIAH, against 0.66×, 0.83×, 0.84×, and 1.22×
+  in 0.3.0; A10G measured 1.00×, 2.35×, 2.24×, and 3.89× (0.71×, 0.72×, 0.71×,
   and 1.03× in 0.3.0). Both the load strategy and the eviction timing changed
   between the releases, so neither accounts for the gain alone.
 - Experimental vLLM cold-load strategies: `DOCUMENT_KV_COLD_LOAD_STRATEGY`
