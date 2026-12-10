@@ -351,7 +351,9 @@ the [L4 canary](#l4-results) measured on the same `g6.8xlarge` node type. The
 table reports TTFT only. The cache arm's answers differ from prefill's (see
 answer quality below): on MuSiQue they averaged 123.6 completion tokens against
 23.7 on L4, so the cache arm's median time to completion there was about four
-times prefill's.
+times prefill's. Loading with `layerwise` changed no answer: on both GPUs, every
+request in the 0.3.1 runs returned the same text as in the 0.3.0 runs, in both
+arms.
 
 The 0.3.1 NIAH cells on L4 (4.06× at 8K, 5.30× at 16K, and 7.32× at 32K tokens)
 exceed the concurrency-1 TTFT speedups of the campaign in
@@ -509,8 +511,9 @@ With `telemetry_jsonl` set on a CUDA device, the provider also writes one
 `document_kv.vllm_native_provider_step.v1` record per step that carries loads,
 with GPU-event times from `start_load_kv` to the end of the load and from there
 to the end of the forward pass. Under `DOCUMENT_KV_EVICT_PAGE_CACHE=1`, every
-load record carries `timings_ns.page_cache_evict`, the time spent dropping the
-payload's pages before the read. That eviction runs inside the measured load.
+load that reads its payload file cold carries `timings_ns.page_cache_evict`, the
+time spent dropping the payload's pages before the read. That eviction runs
+inside the measured load.
 On L4 it took about 0.2 s/GB when the payload's pages were resident and about
 0.01 s/GB when they were not; in a 0.3.0 release-flow run it added 0.97 s to
 the median 32K-token NIAH load. A cold start in production has no resident
@@ -522,10 +525,10 @@ checks with `mincore` that no page of the file it reads (the layer-major copy
 under `layerwise`) is resident. Load records carry that check's time as
 `timings_ns.page_cache_check`, and attestation records name the mode in
 `page_cache_eviction` (`provider` or `external`). The check is part of the
-measured load: in the 0.3.1 release runs it took a median of 52 ms on L4 and 72
-ms on A10G for a 32K-token payload with no resident pages. Eviction cannot drop pages that a process still maps, so a
-payload the server maps across requests would fail the check rather than be
-measured warm.
+measured load: in the 0.3.1 release runs it took a median of 52 ms on L4 and
+72 ms on A10G for a 32K-token payload with no resident pages. Eviction cannot
+drop pages that a process still maps, so a payload the server maps across
+requests would fail the check rather than be measured warm.
 
 ### L4 Results
 

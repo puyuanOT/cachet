@@ -11,9 +11,9 @@
   `--release-cold-load-readers` (also through
   `cachet-vllm-smoke-databricks-job`) declare another configuration for
   comparison runs. Release servers pin the declared strategy, readers, and a
-  full load over the job's environment; the release metadata records them and
-  `page_cache_eviction: before_each_request`; and the run fails if any
-  successful cache load used another strategy or reader count.
+  full load over the job's environment; the release metadata records the
+  strategy, readers, and `page_cache_eviction: before_each_request`; and the
+  run fails if any successful cache load used another strategy or reader count.
 - In the 0.3.1 release runs (BF16 handoffs, 54 rows per dataset, one request at
   a time, every cache load a cold-attested read from local disk), the cache
   arm's median TTFT speedup over baseline prefill (baseline median TTFT divided
@@ -32,11 +32,11 @@
   builds next to each payload; `layerwise` reads a layer-major copy of the
   payload and holds each attention layer in `wait_for_layer_load` until its KV
   is in place. `DOCUMENT_KV_PARTIAL_LOAD_FRACTION` loads a block-aligned prefix
-  and leaves the rest for vLLM to recompute. Load records of the non-`serial`
-  strategies gain a `cold_load` block, and under
-  `DOCUMENT_KV_EVICT_PAGE_CACHE=1` every load record carries
-  `timings_ns.page_cache_evict`. With `telemetry_jsonl` set on a CUDA device,
-  the provider also writes per-step GPU timing records.
+  and leaves the rest for vLLM to recompute. Load records gain a `cold_load`
+  block unless the provider runs full `serial` loads, and under
+  `DOCUMENT_KV_EVICT_PAGE_CACHE=1` every load that reads its payload file cold
+  carries `timings_ns.page_cache_evict`. With `telemetry_jsonl` set on a CUDA
+  device, the provider also writes per-step GPU timing records.
 - `cachet-benchmark-handoff-bundles --payload-chunk-checksums` (vLLM backend,
   token-major raw-KV payloads) records `handle.payload_chunk_checksum`: the
   token and layer chunk sizes and a SHA-256 over the payload's chunk digests
