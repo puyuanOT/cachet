@@ -281,8 +281,13 @@ datasets) runs the release benchmark as a plan on one GPU node:
    `<local-root>/<benchmark-id>/handoffs`, and attaches them.
 2. Each arm runs against a fresh vLLM server: `baseline_prefill` with a unique
    prefix-cache salt per request, and the cache arm with the payload cache
-   disabled and `DOCUMENT_KV_EVICT_PAGE_CACHE=1`, so every load is a cold read
-   attested in the provider telemetry log.
+   disabled. Before it sends each cache request, the runner drops the request's
+   payload files from the page cache (`--evict-page-cache-before-requests`).
+   That is outside the request's latency timings, though still inside the
+   arm's execution window and its aggregate throughput. The server runs with
+   `DOCUMENT_KV_EVICT_PAGE_CACHE=external`, so the provider evicts nothing
+   itself and attests a load as a cold read in its telemetry log only when none
+   of the payload's pages are resident as the read begins.
 3. The merged record is gated under the publication policy for the `latency`
    measurement scope, with every cache request cold-attested.
 4. It writes `release-plan-execution.json` with the plan's `plan_source`, the
@@ -296,9 +301,12 @@ one request at a time, unquantized model weights, BF16 handoffs, every load a
 cold read from local disk), the cache arm's median time to first token was
 slower than baseline prefill on the short-prompt datasets and faster only on
 long NIAH prompts. TTFT speedup is baseline median TTFT divided by cache-arm
-median TTFT; below 1× the cache arm is slower. Cache-arm times include the
-benchmark's own page-cache eviction, which a production cold start does not pay
-(see [Cold-Load Strategies](#cold-load-strategies-experimental)).
+median TTFT; below 1× the cache arm is slower. In those runs the provider
+dropped each payload's pages inside the measured load, so cache-arm times
+include an eviction that a production cold start does not pay (see
+[Cold-Load Strategies](#cold-load-strategies-experimental)). The release flow
+now evicts before each request instead, so later release numbers are not
+directly comparable with these.
 
 | Dataset | Prompt tokens, mean (range) | L4 TTFT speedup | A10G TTFT speedup |
 | --- | ---: | ---: | ---: |
@@ -456,9 +464,20 @@ to the end of the forward pass. Under `DOCUMENT_KV_EVICT_PAGE_CACHE=1`, every
 load record carries `timings_ns.page_cache_evict`, the time spent dropping the
 payload's pages before the read. That eviction runs inside the measured load.
 On L4 it took about 0.2 s/GB when the payload's pages were resident and about
-0.01 s/GB when they were not; in a release-flow run it added 0.97 s to the
-median 32K-token NIAH load. A cold start in production has no resident pages
-to drop.
+0.01 s/GB when they were not; in a 0.3.0 release-flow run it added 0.97 s to
+the median 32K-token NIAH load. A cold start in production has no resident
+pages to drop.
+
+The release flow therefore uses `DOCUMENT_KV_EVICT_PAGE_CACHE=external`: the
+benchmark runner evicts before it sends each request, and the provider only
+checks with `mincore` that no page of the file it reads (the layer-major copy
+under `layerwise`) is resident. Load records carry that check's time as
+`timings_ns.page_cache_check`, and attestation records name the mode in
+`page_cache_eviction` (`provider` or `external`). The check is part of the
+measured load; on a CPU VM it took 12 ms for a 4.83 GB (32K-token) payload with
+no resident pages. Eviction cannot drop pages that a process still maps, so a
+payload the server maps across requests would fail the check rather than be
+measured warm.
 
 ### L4 Results
 

@@ -110,6 +110,7 @@ DEFAULT_LOCAL_ROOT = Path("/local_disk0")
 DOCUMENT_KV_PACKAGE_INSTALL_SPEC_ENV = "DOCUMENT_KV_PACKAGE_INSTALL_SPEC"
 VLLM_USE_FLASHINFER_SAMPLER_ENV = "VLLM_USE_FLASHINFER_SAMPLER"
 DOCUMENT_KV_EVICT_PAGE_CACHE_ENV = "DOCUMENT_KV_EVICT_PAGE_CACHE"
+RELEASE_PAGE_CACHE_EVICTION = "external"
 DEFAULT_MAX_MODEL_LEN = 4096
 RELEASE_MAX_MODEL_LEN = 40960
 DEFAULT_GPU_MEMORY_UTILIZATION = 0.85
@@ -281,6 +282,7 @@ class VLLMReleaseBenchmarkConfig:
             "evidence_policy": "publication",
             "measurement_scopes": list(RELEASE_MEASUREMENT_SCOPES),
             "cache_state": "cold",
+            "page_cache_eviction": "before_each_request",
         }
 
 
@@ -633,6 +635,7 @@ def build_release_benchmark_plan_config(
         max_tokens=config.max_tokens,
         repeats=config.benchmark_repeats,
         warmups=release.warmups,
+        evict_page_cache_before_requests=True,
         timeout_seconds=config.timeout_seconds,
         server_usage=True,
         prefix_cache_salt_mode=PREPARED_PREFIX_CACHE_SALT_MODE,
@@ -1872,7 +1875,9 @@ def start_vllm_server(
     argv = build_vllm_server_args(config, python_executable, telemetry_jsonl=telemetry_jsonl)
     env = server_env(config)
     if config.release_benchmark is not None:
-        env[DOCUMENT_KV_EVICT_PAGE_CACHE_ENV] = "1"
+        # The release runner evicts each cache request's payload before sending it;
+        # the provider only checks that the read starts with no resident pages.
+        env[DOCUMENT_KV_EVICT_PAGE_CACHE_ENV] = RELEASE_PAGE_CACHE_EVICTION
     print("+", " ".join(argv), flush=True)
     with log_path.open("w", encoding="utf-8") as log_handle:
         return subprocess.Popen(

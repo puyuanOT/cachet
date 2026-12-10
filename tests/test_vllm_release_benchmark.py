@@ -31,8 +31,10 @@ from document_kv_cache.benchmarks import (
     DOCUMENT_KV_BENCHMARK_REQUEST_ID_PARAM,
     DOCUMENT_KV_CACHE_METHOD_PARAM,
     DOCUMENT_KV_HANDOFF_JSON_PARAM,
+    DOCUMENT_KV_PAYLOAD_URI_PARAM,
     SUPPORTED_V1_DATASETS,
 )
+from document_kv_cache.storage import local_path
 from document_kv_cache.release_bundle import _plan_execution_sidecar_issues
 from document_kv_cache.release_evidence import _benchmark_evidence_gate_issues, _v1_benchmark_issues
 from document_kv_cache.vllm_smoke import (
@@ -44,6 +46,7 @@ from document_kv_cache.vllm_smoke import (
     run_vllm_release_benchmark,
     run_vllm_smoke_benchmark,
 )
+from vllm_kv_injection.vllm_native_provider import _page_cache_residency
 
 
 EXAMPLES_PER_DATASET = 4
@@ -114,6 +117,7 @@ class StubVLLMServer:
         self.telemetry_jsonl = telemetry_jsonl
         self.attest = attest
         self.requests: list[dict] = []
+        self.payload_residencies: list[dict] = []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -132,6 +136,8 @@ class StubVLLMServer:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 server.requests.append(body)
                 params = body.get("kv_transfer_params") or {}
+                if params:
+                    server.payload_residencies.append(server.payload_residency(params))
                 time.sleep(0.004 if not params else 0.001)
                 if params and server.telemetry_jsonl is not None:
                     server.record_load(body, params)
@@ -159,6 +165,15 @@ class StubVLLMServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
+
+    @staticmethod
+    def payload_residency(params: dict) -> dict:
+        """Measure the payload's page-cache residency as the request arrives."""
+
+        handoff = json.loads(Path(params[DOCUMENT_KV_HANDOFF_JSON_PARAM]).read_text(encoding="utf-8"))
+        uri = params.get(DOCUMENT_KV_PAYLOAD_URI_PARAM) or handoff["payload_source"]["uri"]
+        with open(local_path(uri), "rb") as handle:
+            return _page_cache_residency(handle.fileno())
 
     def record_load(self, body: dict, params: dict) -> None:
         assert self.telemetry_jsonl is not None
@@ -364,6 +379,33 @@ def test_release_benchmark_plan_publishes_a_cold_latency_gate_end_to_end(release
     ) == ()
     assert metadata["release_plan_execution_path"] == str(config.release_plan_execution_path)
     assert (config.output_dir / f"vllm-telemetry-{CACHE_REUSE_ARM}.jsonl").exists()
+
+
+def test_release_plan_has_the_cache_runner_evict_before_each_request(release_run):
+    plan = json.loads(release_run.config.release_plan_path.read_text(encoding="utf-8"))
+    argv = {command["name"]: command["argv"] for command in plan["commands"]}
+
+    assert plan["experiment"]["evict_page_cache_before_requests"] is True
+    for arm_id in (BASELINE_PREFILL_ARM, CACHE_REUSE_ARM):
+        assert "--evict-page-cache-before-requests" in argv[f"{ISOLATED_ARM_COMMAND_PREFIX}{arm_id}"]
+    assert release_run.metadata["release_benchmark"]["page_cache_eviction"] == "before_each_request"
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"),
+    reason="page-cache eviction and mincore residency are Linux-only",
+)
+def test_release_cache_payloads_are_out_of_the_page_cache_when_requests_arrive(release_run):
+    cache_server = release_run.servers[1][1]
+    residencies = cache_server.payload_residencies
+
+    assert len(residencies) == len(cache_server.requests) > 0
+    assert all(item["method"] == "mincore" for item in residencies)
+    assert [item["resident_pages"] for item in residencies] == [0] * len(residencies)
+    params = cache_server.requests[-1]["kv_transfer_params"]
+    handoff = json.loads(Path(params[DOCUMENT_KV_HANDOFF_JSON_PARAM]).read_text(encoding="utf-8"))
+    local_path(handoff["payload_source"]["uri"]).read_bytes()
+    assert cache_server.payload_residency(params)["resident_pages"] > 0
 
 
 def test_merge_isolated_cli_rejects_release_records_without_cold_attestations(release_run, tmp_path):
@@ -573,6 +615,7 @@ def test_release_plan_config_matches_generated_vanilla_artifact_contract(tmp_pat
     assert plan_config.cache_state == "cold"
     assert plan_config.prefix_cache_salt_mode == "per_request"
     assert plan_config.isolated_arm_jobs is True
+    assert plan_config.evict_page_cache_before_requests is True
     assert plan_config.benchmark_handoff_cache_method == "vanilla_prefill"
     assert plan_config.benchmark_handoff_segment_per_document is True
     assert plan_config.key_position_encoding == "pre_rope"
@@ -604,7 +647,7 @@ def test_release_server_args_pin_revision_and_block_size(tmp_path):
     assert str(config.release_telemetry_path(CACHE_REUSE_ARM)) in json.dumps(transfer_config)
 
 
-def test_release_server_evicts_page_cache(tmp_path, monkeypatch):
+def test_release_server_checks_residency_and_leaves_eviction_to_the_runner(tmp_path, monkeypatch):
     config = _release_config(tmp_path)
     launched = {}
 
@@ -616,7 +659,7 @@ def test_release_server_evicts_page_cache(tmp_path, monkeypatch):
 
     vllm_smoke.start_vllm_server(config, config.venv_python, tmp_path / "server.log")
 
-    assert launched["env"][vllm_smoke.DOCUMENT_KV_EVICT_PAGE_CACHE_ENV] == "1"
+    assert launched["env"][vllm_smoke.DOCUMENT_KV_EVICT_PAGE_CACHE_ENV] == "external"
     assert launched["start_new_session"] is True
 
 
