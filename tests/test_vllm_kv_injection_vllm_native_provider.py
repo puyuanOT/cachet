@@ -51,6 +51,7 @@ from document_kv_cache.workflow import (
     DocumentKVWorkflow,
     SourceDocument,
 )
+from vllm_kv_injection.cold_load import payload_chunk_checksum
 from vllm_kv_injection.protocol import KVCacheHandle, KVLayout, KVSegment
 from vllm_kv_injection.vllm_dynamic_connector import (
     DOCUMENT_KV_PROVIDER_FACTORY_CONFIG_KEY,
@@ -2374,6 +2375,33 @@ def test_kv_transfer_params_source_builds_lazy_cachet_handoff_load(tmp_path, mon
     assert load.total_tokens == 3
     assert load.payload is None
     assert load.payload_uri == payload_uri
+
+
+def test_kv_transfer_params_source_carries_the_handoff_payload_chunk_checksum(tmp_path):
+    ready = ready_request()
+    checksum = payload_chunk_checksum(ready.payload, total_tokens=3, num_layers=2, bytes_per_token=8)
+    ready = replace(
+        ready,
+        handle=replace(
+            ready.handle,
+            payload_checksum=hashlib.sha256(payload()).hexdigest(),
+            payload_chunk_checksum=checksum,
+        ),
+    )
+    handoff_path, _payload_path = write_engine_adapter_handoff_bundle(
+        build_engine_adapter_request(ready, spec=vllm_adapter_spec()),
+        tmp_path / "handoff.json",
+        payload_uri=f"disk:{tmp_path / 'req-1.kv'}",
+    )
+    request = SimpleNamespace(
+        request_id="req-1",
+        kv_transfer_params={DOCUMENT_KV_HANDOFF_JSON_PARAM: str(handoff_path)},
+    )
+
+    load = KVTransferParamsDocumentKVSource().get_load(request)
+
+    assert load is not None
+    assert load.payload_chunk_checksum == checksum
 
 
 def test_kv_transfer_params_source_uses_cachet_request_id_for_wrapped_vllm_request(tmp_path):

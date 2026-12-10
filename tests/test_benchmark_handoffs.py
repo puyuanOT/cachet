@@ -45,6 +45,7 @@ from document_kv_cache.benchmarks import (
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.engine_adapters import (
     build_engine_adapter_request,
+    build_engine_kv_injection_plan,
     engine_adapter_request_to_record,
     vllm_adapter_spec,
 )
@@ -67,7 +68,9 @@ from document_kv_cache.reference_method import (
     REFERENCE_METHOD_ID,
     register as register_reference_method,
 )
+from document_kv_cache.storage import local_path
 from sglang_kv_injection.hicache_keys import sglang_hicache_page_keys
+from vllm_kv_injection.cold_load import payload_chunk_checksum
 
 
 class AlignedGenerator:
@@ -725,6 +728,82 @@ def test_generate_benchmark_handoff_bundles_writes_payloads_manifest_and_handoff
         assert handoff_record["payload_source"]["uri"] == str(payload_path)
         assert handoff_record["handle"]["layout"]["bytes_per_token"] == 1
         assert handoff_record["handle"]["total_bytes"] == payload_path.stat().st_size
+        assert "payload_chunk_checksum" not in handoff_record["handle"]
+
+
+def toy_one_byte_layout() -> KVLayout:
+    return KVLayout(
+        model_id="qwen3:4b-instruct",
+        lora_id="base",
+        layout_version="toy-one-byte-v1",
+        dtype="int8",
+        num_layers=1,
+        block_size=8,
+        bytes_per_token=1,
+    )
+
+
+def test_generate_benchmark_handoff_bundles_can_record_payload_chunk_checksums(tmp_path):
+    input_path = tmp_path / "bio.jsonl"
+    input_path.write_text(
+        json.dumps(record("bio-1")) + "\n" + json.dumps(record("bio-2")) + "\n",
+        encoding="utf-8",
+    )
+
+    result = generate_benchmark_handoff_bundles(
+        input_path,
+        output_dir=tmp_path / "bundles",
+        generator=AlignedGenerator(),
+        layout=toy_one_byte_layout(),
+        align_bytes=1,
+        require_artifact_contract=False,
+        payload_chunk_checksums=True,
+    )
+
+    checksums = []
+    for entry in result.manifest.entries:
+        handoff_record = json.loads(
+            (tmp_path / "bundles" / "biography" / f"{entry.request_id}.handoff.json").read_text(encoding="utf-8")
+        )
+        payload = (tmp_path / "bundles" / "biography" / f"{entry.request_id}.kv").read_bytes()
+        expected = payload_chunk_checksum(
+            payload,
+            total_tokens=handoff_record["handle"]["total_tokens"],
+            num_layers=1,
+            bytes_per_token=1,
+        )
+        assert handoff_record["handle"]["payload_chunk_checksum"] == expected.to_record()
+        assert build_engine_kv_injection_plan(handoff_record, expected_backend="vllm").payload_chunk_checksum == expected
+        checksums.append(expected.sha256)
+    assert len(set(checksums)) == 2
+
+
+def test_generate_benchmark_handoff_bundles_records_payload_chunk_checksums_only_for_vllm(tmp_path):
+    input_path = tmp_path / "bio.jsonl"
+    input_path.write_text(json.dumps(record("bio-1")) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="payload_chunk_checksums requires backend='vllm'"):
+        generate_benchmark_handoff_bundles(
+            input_path,
+            output_dir=tmp_path / "bundles",
+            generator=AlignedGenerator(),
+            layout=toy_one_byte_layout(),
+            backend="sglang",
+            align_bytes=1,
+            require_artifact_contract=False,
+            payload_chunk_checksums=True,
+        )
+    with pytest.raises(TypeError, match="payload_chunk_checksums must be a boolean"):
+        generate_benchmark_handoff_bundles(
+            input_path,
+            output_dir=tmp_path / "bundles",
+            generator=AlignedGenerator(),
+            layout=toy_one_byte_layout(),
+            align_bytes=1,
+            require_artifact_contract=False,
+            payload_chunk_checksums="yes",
+        )
+    assert not (tmp_path / "bundles").exists()
 
 
 @pytest.mark.parametrize("declared_revision", ["unresolved", "other-revision"])
@@ -1712,6 +1791,54 @@ def test_bundle_main_writes_manifest_from_generator_factory(tmp_path, monkeypatc
     assert output["cache_refs"] == 1
     assert output["manifest_json"] == str(manifest_path)
     assert read_benchmark_handoff_manifest_json(manifest_path).entries[0].example_id == "bio-1"
+
+
+def test_bundle_main_can_record_payload_chunk_checksums(tmp_path, monkeypatch, capsys):
+    write_generator_module(tmp_path, "chunk_checksum_cli_generator")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    input_path = tmp_path / "bio.jsonl"
+    input_path.write_text(json.dumps(record("bio-1")) + "\n", encoding="utf-8")
+    manifest_path = tmp_path / "handoffs.json"
+
+    exit_code = public_benchmark_handoffs.bundle_main(
+        [
+            "--input-jsonl",
+            str(input_path),
+            "--output-dir",
+            str(tmp_path / "bundles"),
+            "--output-manifest-json",
+            str(manifest_path),
+            "--generator-factory",
+            "chunk_checksum_cli_generator:factory",
+            "--layout-version",
+            "toy-one-byte-v1",
+            "--dtype",
+            "int8",
+            "--num-layers",
+            "1",
+            "--block-size",
+            "8",
+            "--bytes-per-token",
+            "1",
+            "--align-bytes",
+            "1",
+            "--allow-uncontracted-artifact",
+            "--payload-chunk-checksums",
+        ]
+    )
+
+    assert exit_code == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    (entry,) = read_benchmark_handoff_manifest_json(manifest_path).entries
+    assert entry.handoff_json is not None
+    handle = json.loads(local_path(entry.handoff_json).read_text(encoding="utf-8"))["handle"]
+    assert entry.payload_uri is not None
+    assert handle["payload_chunk_checksum"] == payload_chunk_checksum(
+        local_path(entry.payload_uri).read_bytes(),
+        total_tokens=handle["total_tokens"],
+        num_layers=1,
+        bytes_per_token=1,
+    ).to_record()
 
 
 def test_bundle_main_can_write_sglang_hicache_page_keys(tmp_path, monkeypatch, capsys):

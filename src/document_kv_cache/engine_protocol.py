@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Set as AbstractSet
+import hashlib
+import struct
+from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -27,6 +29,8 @@ __all__ = [
     "KVLayout",
     "KVSegment",
     "KVCacheHandle",
+    "PayloadChunkChecksum",
+    "payload_chunk_digests_sha256",
 ]
 
 
@@ -367,6 +371,108 @@ class KVSegment:
                 raise ValueError("segment.token_contract token_count must match segment.token_count")
 
 
+_PAYLOAD_CHUNK_CHECKSUM_KEYS = frozenset({"token_chunk_tokens", "layer_chunk_tokens", "sha256"})
+_PAYLOAD_CHUNK_DIGESTS_DOMAIN = b"cachet.payload_chunk_digests.v1\x00"
+
+
+@dataclass(frozen=True, slots=True)
+class PayloadChunkChecksum:
+    """SHA-256 over the per-chunk digests of a token-major raw KV payload.
+
+    The digests cover consecutive ``token_chunk_tokens``-token chunks of the
+    payload and, for each layer, consecutive ``layer_chunk_tokens``-token chunks of
+    that layer's bytes. ``sha256`` is :func:`payload_chunk_digests_sha256` over
+    them, so a loader that verifies chunks one at a time can trust digests stored
+    beside the payload only when they hash to it.
+    """
+
+    token_chunk_tokens: int
+    layer_chunk_tokens: int
+    sha256: str
+
+    def validate(self) -> None:
+        _validate_positive_integer("payload_chunk_checksum.token_chunk_tokens", self.token_chunk_tokens)
+        _validate_positive_integer("payload_chunk_checksum.layer_chunk_tokens", self.layer_chunk_tokens)
+        if self.layer_chunk_tokens % self.token_chunk_tokens:
+            raise ValueError("payload_chunk_checksum.layer_chunk_tokens must be a multiple of token_chunk_tokens")
+        _validate_sha256("payload_chunk_checksum.sha256", self.sha256)
+
+    def validate_for_layout(self, layout: KVLayout, *, payload_checksum: str) -> None:
+        self.validate()
+        if not payload_checksum:
+            raise ValueError("payload_chunk_checksum requires a payload_checksum")
+        if kv_payload_axis_order_from_value(layout.payload_axis_order) != KVPayloadAxisOrder.TOKEN_MAJOR:
+            raise ValueError("payload_chunk_checksum requires a token_major payload")
+        if layout.bytes_per_token % layout.num_layers:
+            raise ValueError("payload_chunk_checksum requires bytes_per_token to divide evenly by num_layers")
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "token_chunk_tokens": self.token_chunk_tokens,
+            "layer_chunk_tokens": self.layer_chunk_tokens,
+            "sha256": self.sha256,
+        }
+
+    @classmethod
+    def from_record(cls, record: object) -> PayloadChunkChecksum:
+        if not isinstance(record, Mapping):
+            raise TypeError("payload_chunk_checksum must be a mapping")
+        if set(record) != _PAYLOAD_CHUNK_CHECKSUM_KEYS:
+            raise ValueError("payload_chunk_checksum must have exactly " + ", ".join(sorted(_PAYLOAD_CHUNK_CHECKSUM_KEYS)))
+        checksum = cls(
+            token_chunk_tokens=record["token_chunk_tokens"],
+            layer_chunk_tokens=record["layer_chunk_tokens"],
+            sha256=record["sha256"],
+        )
+        checksum.validate()
+        return checksum
+
+
+def payload_chunk_digests_sha256(
+    *,
+    total_tokens: int,
+    num_layers: int,
+    bytes_per_token: int,
+    token_chunk_tokens: int,
+    layer_chunk_tokens: int,
+    token_chunk_sha256: Sequence[str],
+    layer_chunk_sha256: Sequence[Sequence[str]],
+) -> str:
+    """Return the SHA-256 that a :class:`PayloadChunkChecksum` holds for these digests."""
+
+    for name, value in (
+        ("total_tokens", total_tokens),
+        ("num_layers", num_layers),
+        ("bytes_per_token", bytes_per_token),
+        ("token_chunk_tokens", token_chunk_tokens),
+        ("layer_chunk_tokens", layer_chunk_tokens),
+    ):
+        _validate_positive_integer(name, value)
+    token_chunks = -(-total_tokens // token_chunk_tokens)
+    layer_chunks = -(-total_tokens // layer_chunk_tokens)
+    if len(token_chunk_sha256) != token_chunks:
+        raise ValueError(f"expected {token_chunks} token chunk digests, got {len(token_chunk_sha256)}")
+    if len(layer_chunk_sha256) != num_layers or any(len(digests) != layer_chunks for digests in layer_chunk_sha256):
+        raise ValueError(f"expected {num_layers} layers of {layer_chunks} layer chunk digests")
+    digests = [*token_chunk_sha256, *(digest for layer in layer_chunk_sha256 for digest in layer)]
+    if any(not isinstance(digest, str) or len(digest) != 64 for digest in digests):
+        raise ValueError("chunk digests must be lowercase SHA-256 hex digests")
+    joined = "".join(digests)
+    try:
+        raw = bytes.fromhex(joined)
+    except ValueError:
+        raise ValueError("chunk digests must be lowercase SHA-256 hex digests") from None
+    # fromhex accepts uppercase digits and whitespace; the round trip rejects both.
+    if raw.hex() != joined:
+        raise ValueError("chunk digests must be lowercase SHA-256 hex digests")
+    hasher = hashlib.sha256(_PAYLOAD_CHUNK_DIGESTS_DOMAIN)
+    hasher.update(
+        struct.pack(">5Q", total_tokens, num_layers, bytes_per_token, token_chunk_tokens, layer_chunk_tokens)
+    )
+    hasher.update(raw)
+    return hasher.hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class KVCacheHandle:
     request_id: str
@@ -380,12 +486,17 @@ class KVCacheHandle:
     adapter_ids: tuple[str, ...] = field(default_factory=tuple)
     artifact_identity: ArtifactIdentity | None = None
     payload_checksum: str = ""
+    payload_chunk_checksum: PayloadChunkChecksum | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "metadata", MappingProxyType(_validated_string_mapping("metadata", self.metadata)))
         object.__setattr__(self, "adapter_ids", _normalized_adapter_ids(self.adapter_ids))
         if self.artifact_identity is not None and not isinstance(self.artifact_identity, ArtifactIdentity):
             raise TypeError("artifact_identity must be an ArtifactIdentity or None")
+        if self.payload_chunk_checksum is not None and not isinstance(
+            self.payload_chunk_checksum, PayloadChunkChecksum
+        ):
+            raise TypeError("payload_chunk_checksum must be a PayloadChunkChecksum or None")
 
     def validate(self) -> None:
         if not isinstance(self.layout, KVLayout):
@@ -400,6 +511,8 @@ class KVCacheHandle:
         _validate_nonempty_string("cache_method", self.cache_method)
         if self.payload_checksum:
             _validate_sha256("payload_checksum", self.payload_checksum)
+        if self.payload_chunk_checksum is not None:
+            self.payload_chunk_checksum.validate_for_layout(self.layout, payload_checksum=self.payload_checksum)
         if self.artifact_identity is not None:
             identity = self.artifact_identity
             if self.cache_method != identity.method_id:

@@ -17,6 +17,7 @@ from document_kv_cache.engine_adapters import (
     view_engine_adapter_payload,
     vllm_adapter_spec,
 )
+from document_kv_cache.engine_protocol import PayloadChunkChecksum
 from vllm_kv_injection import cold_load, vllm_native_provider
 from vllm_kv_injection.cold_load import (
     ColdLoadIO,
@@ -28,6 +29,7 @@ from vllm_kv_injection.cold_load import (
     layer_major_path,
     parallel_to_device,
     partial_load_tokens,
+    payload_chunk_checksum,
     pipelined_to_device,
     read_cold_load_sidecar,
 )
@@ -44,6 +46,8 @@ NUM_LAYERS = 2
 BYTES_PER_TOKEN = 8
 TOTAL_TOKENS = 5
 PAYLOAD = bytes(range(1, TOTAL_TOKENS * BYTES_PER_TOKEN + 1))
+SHAPE = {"total_tokens": TOTAL_TOKENS, "num_layers": NUM_LAYERS, "bytes_per_token": BYTES_PER_TOKEN}
+CHUNK_CHECKSUM = payload_chunk_checksum(PAYLOAD, **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2)
 
 
 def layout() -> KVLayout:
@@ -62,7 +66,7 @@ def layout() -> KVLayout:
     )
 
 
-def uri_load(payload_path) -> DocumentKVHandoffLoad:
+def uri_load(payload_path, *, chunk_checksum: PayloadChunkChecksum | None = CHUNK_CHECKSUM) -> DocumentKVHandoffLoad:
     handle = KVCacheHandle(
         request_id="req-1",
         handle_uri="document-kv://req-1",
@@ -87,7 +91,7 @@ def uri_load(payload_path) -> DocumentKVHandoffLoad:
         actions,
         reservation=replace(actions.reservation, payload_checksum=hashlib.sha256(PAYLOAD).hexdigest()),
     )
-    return DocumentKVHandoffLoad(actions=actions, payload_uri=str(payload_path))
+    return DocumentKVHandoffLoad(actions=actions, payload_uri=str(payload_path), payload_chunk_checksum=chunk_checksum)
 
 
 class StaticSource:
@@ -167,26 +171,129 @@ def test_sidecar_records_chunk_digests_and_writes_layer_major_shadow(tmp_path):
         assert sidecar.layer_chunk_sha256[layer] == tuple(
             hashlib.sha256(layer_bytes[start : start + 2 * 4]).hexdigest() for start in range(0, len(layer_bytes), 8)
         )
+    assert sidecar.chunk_checksum() == CHUNK_CHECKSUM
     assert read_cold_load_sidecar(
         path,
         payload_sha256=sidecar.payload_sha256,
-        total_tokens=TOTAL_TOKENS,
-        num_layers=NUM_LAYERS,
-        bytes_per_token=BYTES_PER_TOKEN,
+        payload_chunk_checksum=CHUNK_CHECKSUM,
+        **SHAPE,
     ) == sidecar
+
+
+def test_sidecar_without_a_shadow_still_records_layer_digests(tmp_path):
+    path = write_payload(tmp_path)
+
+    sidecar = build_cold_load_sidecar(path, **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2, write_layer_major=False)
+
+    assert sidecar.layer_major_file is None
+    assert sidecar.chunk_checksum() == CHUNK_CHECKSUM
+    assert not (tmp_path / f"{path.name}{cold_load.LAYER_MAJOR_SUFFIX}").exists()
+
+
+def test_payload_chunk_checksum_is_the_same_for_merged_and_segmented_bytes():
+    default_sizes = payload_chunk_checksum(PAYLOAD, **SHAPE)
+
+    assert payload_chunk_checksum((PAYLOAD[:13], b"", PAYLOAD[13:]), **SHAPE) == default_sizes
+    assert (default_sizes.token_chunk_tokens, default_sizes.layer_chunk_tokens) == (64, 256)
+    assert payload_chunk_checksum(
+        [PAYLOAD[:3], PAYLOAD[3:21], PAYLOAD[21:]], **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2
+    ) == CHUNK_CHECKSUM
+    assert default_sizes.sha256 != CHUNK_CHECKSUM.sha256
+    with pytest.raises(ValueError, match="expected 5"):
+        payload_chunk_checksum(PAYLOAD[:-BYTES_PER_TOKEN], **SHAPE)
+    with pytest.raises(ValueError, match="exactly 5 tokens"):
+        payload_chunk_checksum(PAYLOAD + bytes(BYTES_PER_TOKEN), **SHAPE)
 
 
 def test_sidecar_is_bound_to_the_handoff_checksum(tmp_path):
     path = write_payload(tmp_path)
     build_sidecar(path)
-    arguments = {"total_tokens": TOTAL_TOKENS, "num_layers": NUM_LAYERS, "bytes_per_token": BYTES_PER_TOKEN}
 
     with pytest.raises(ValueError, match="does not match the handoff payload_checksum"):
-        read_cold_load_sidecar(path, payload_sha256="0" * 64, **arguments)
+        read_cold_load_sidecar(path, payload_sha256="0" * 64, payload_chunk_checksum=CHUNK_CHECKSUM, **SHAPE)
     with pytest.raises(ValueError, match="require a handoff payload_checksum"):
-        read_cold_load_sidecar(path, payload_sha256="", **arguments)
+        read_cold_load_sidecar(path, payload_sha256="", payload_chunk_checksum=CHUNK_CHECKSUM, **SHAPE)
     with pytest.raises(ValueError, match="does not match the handoff payload_checksum"):
-        build_cold_load_sidecar(path, expected_sha256="0" * 64, **arguments)
+        build_cold_load_sidecar(path, expected_sha256="0" * 64, **SHAPE)
+
+
+def test_sidecar_is_verified_against_the_handoff_payload_chunk_checksum(tmp_path):
+    path = write_payload(tmp_path)
+    build_sidecar(path)
+    payload_sha256 = hashlib.sha256(PAYLOAD).hexdigest()
+
+    with pytest.raises(ValueError, match="require a handoff payload_chunk_checksum"):
+        read_cold_load_sidecar(path, payload_sha256=payload_sha256, payload_chunk_checksum=None, **SHAPE)
+    with pytest.raises(ValueError, match="digests do not match the handoff payload_chunk_checksum"):
+        read_cold_load_sidecar(
+            path,
+            payload_sha256=payload_sha256,
+            payload_chunk_checksum=replace(CHUNK_CHECKSUM, sha256="0" * 64),
+            **SHAPE,
+        )
+    with pytest.raises(ValueError, match="digests do not match the handoff payload_chunk_checksum"):
+        read_cold_load_sidecar(
+            path,
+            payload_sha256=payload_sha256,
+            payload_chunk_checksum=payload_chunk_checksum(PAYLOAD, **SHAPE),
+            **SHAPE,
+        )
+
+
+def test_reader_rejects_a_sidecar_rewritten_for_modified_payload_bytes(tmp_path):
+    path = write_payload(tmp_path)
+    build_sidecar(path)
+    modified = bytearray(PAYLOAD)
+    modified[20] ^= 0xFF
+    path.write_bytes(bytes(modified))
+    forged = build_cold_load_sidecar(path, **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2).to_record()
+    forged["payload_sha256"] = hashlib.sha256(PAYLOAD).hexdigest()
+    cold_load_sidecar_path(path).write_text(json.dumps(forged), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="digests do not match the handoff payload_chunk_checksum"):
+        read_cold_load_sidecar(
+            path,
+            payload_sha256=hashlib.sha256(PAYLOAD).hexdigest(),
+            payload_chunk_checksum=CHUNK_CHECKSUM,
+            **SHAPE,
+        )
+
+
+def test_sidecar_builder_takes_chunk_sizes_from_the_expected_chunk_checksum(tmp_path):
+    path = write_payload(tmp_path)
+
+    sidecar = build_cold_load_sidecar(path, **SHAPE, expected_chunk_checksum=CHUNK_CHECKSUM)
+
+    assert (sidecar.token_chunk_tokens, sidecar.layer_chunk_tokens) == (2, 2)
+    assert sidecar.chunk_checksum() == CHUNK_CHECKSUM
+
+
+def test_sidecar_builder_refuses_bytes_that_do_not_match_the_expected_chunk_checksum(tmp_path):
+    path = write_payload(tmp_path)
+    build_sidecar(path)
+    shadow = tmp_path / f"{path.name}{cold_load.LAYER_MAJOR_SUFFIX}"
+    sidecar_before = cold_load_sidecar_path(path).read_bytes()
+    modified = bytearray(PAYLOAD)
+    modified[20] ^= 0xFF
+    path.write_bytes(bytes(modified))
+
+    with pytest.raises(ValueError, match="does not match the handoff payload_chunk_checksum"):
+        build_cold_load_sidecar(path, **SHAPE, expected_chunk_checksum=CHUNK_CHECKSUM)
+
+    assert shadow.read_bytes() == layer_major_bytes(PAYLOAD)
+    assert not shadow.with_name(f"{shadow.name}.tmp").exists()
+    assert cold_load_sidecar_path(path).read_bytes() == sidecar_before
+
+
+def test_sidecar_records_need_the_v2_schema_and_layer_digests(tmp_path):
+    path = write_payload(tmp_path)
+    record = build_sidecar(path).to_record()
+
+    with pytest.raises(ValueError, match="schema must be cachet.cold_load_sidecar.v2"):
+        ColdLoadSidecar.from_record({**record, "schema": "cachet.cold_load_sidecar.v1"})
+    del record["layer_chunk_sha256"]
+    with pytest.raises(KeyError, match="layer_chunk_sha256"):
+        ColdLoadSidecar.from_record(record)
 
 
 def test_sidecar_rejects_shadow_paths_outside_the_payload_directory(tmp_path):
@@ -199,9 +306,8 @@ def test_sidecar_rejects_shadow_paths_outside_the_payload_directory(tmp_path):
         read_cold_load_sidecar(
             path,
             payload_sha256=record["payload_sha256"],
-            total_tokens=TOTAL_TOKENS,
-            num_layers=NUM_LAYERS,
-            bytes_per_token=BYTES_PER_TOKEN,
+            payload_chunk_checksum=CHUNK_CHECKSUM,
+            **SHAPE,
         )
 
 
@@ -382,6 +488,7 @@ def load_through_connector(
     fraction: str | None = None,
     forward_context=None,
     wait_layers: bool = True,
+    chunk_checksum: PayloadChunkChecksum | None = CHUNK_CHECKSUM,
 ):
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", strategy)
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_READERS", "2")
@@ -393,7 +500,10 @@ def load_through_connector(
     path = write_payload(tmp_path)
     build_sidecar(path)
     telemetry_path = tmp_path / f"telemetry-{strategy}-{fraction}.jsonl"
-    provider = DocumentKVNativeProvider(source=StaticSource(uri_load(path)), telemetry_jsonl=str(telemetry_path))
+    provider = DocumentKVNativeProvider(
+        source=StaticSource(uri_load(path, chunk_checksum=chunk_checksum)),
+        telemetry_jsonl=str(telemetry_path),
+    )
     connector = DocumentKVConnector(provider=provider)
     request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
 
@@ -508,31 +618,93 @@ def test_partial_loads_inject_only_the_leading_blocks(tmp_path, monkeypatch, str
     assert record["cache_state_attestation"]["bytes_read"] == expected_bytes_read
 
 
-def test_streamed_strategy_refuses_a_sidecar_for_other_bytes(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", "parallel")
+def bound_connector(load: DocumentKVHandoffLoad, monkeypatch, *, strategy: str):
+    monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", strategy)
     small_io(monkeypatch)
+    connector = DocumentKVConnector(provider=DocumentKVNativeProvider(source=StaticSource(load)))
+    request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
+    matched, _ = connector.get_num_new_matched_tokens(request, 0)
+    connector.update_state_after_alloc(request, AllocatedBlocks([5, 7]), matched)
+    meta = connector.build_connector_meta(scheduler_output([5, 7]))
+    caches = {
+        "layer.0": torch.zeros((8, 1, 2, 4), dtype=torch.int8),
+        "layer.1": torch.zeros((8, 1, 2, 4), dtype=torch.int8),
+    }
+    connector.register_kv_caches(caches)
+    connector.bind_connector_metadata(meta)
+    return connector, caches
+
+
+def test_streamed_strategy_refuses_a_sidecar_for_other_bytes(tmp_path, monkeypatch):
     path = write_payload(tmp_path)
     sidecar = build_sidecar(path)
     record = sidecar.to_record()
     record["payload_sha256"] = "0" * 64
     cold_load.cold_load_sidecar_path(path).write_text(json.dumps(record), encoding="utf-8")
-    provider = DocumentKVNativeProvider(source=StaticSource(uri_load(path)))
-    connector = DocumentKVConnector(provider=provider)
-    request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
-    matched, _ = connector.get_num_new_matched_tokens(request, 0)
-    connector.update_state_after_alloc(request, AllocatedBlocks([5, 7]), matched)
-    meta = connector.build_connector_meta(scheduler_output([5, 7]))
-    connector.register_kv_caches(
-        {
-            "layer.0": torch.zeros((8, 1, 2, 4), dtype=torch.int8),
-            "layer.1": torch.zeros((8, 1, 2, 4), dtype=torch.int8),
-        }
-    )
-    connector.bind_connector_metadata(meta)
+    connector, _ = bound_connector(uri_load(path), monkeypatch, strategy="parallel")
 
     with pytest.raises(ValueError, match="does not match the handoff payload_checksum"):
         connector.start_load_kv(SimpleNamespace())
     assert connector.get_block_ids_with_load_errors() == {5, 7}
+
+
+@pytest.mark.parametrize("strategy", ["parallel", "layerwise"])
+def test_chunked_strategies_refuse_a_sidecar_rewritten_for_modified_payload_bytes(tmp_path, monkeypatch, strategy):
+    path = write_payload(tmp_path)
+    build_sidecar(path)
+    modified = bytearray(PAYLOAD)
+    modified[20] ^= 0xFF
+    path.write_bytes(bytes(modified))
+    forged = build_cold_load_sidecar(path, **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2).to_record()
+    forged["payload_sha256"] = hashlib.sha256(PAYLOAD).hexdigest()
+    cold_load_sidecar_path(path).write_text(json.dumps(forged), encoding="utf-8")
+    connector, caches = bound_connector(uri_load(path), monkeypatch, strategy=strategy)
+
+    with pytest.raises(ValueError, match="digests do not match the handoff payload_chunk_checksum"):
+        connector.start_load_kv(SimpleNamespace())
+    assert connector.get_block_ids_with_load_errors() == {5, 7}
+    assert not any(cache.any() for cache in caches.values())
+
+
+@pytest.mark.parametrize("strategy", ["parallel", "layerwise"])
+def test_chunked_strategies_need_a_handoff_payload_chunk_checksum(tmp_path, monkeypatch, strategy):
+    path = write_payload(tmp_path)
+    build_sidecar(path)
+    connector, _ = bound_connector(uri_load(path, chunk_checksum=None), monkeypatch, strategy=strategy)
+
+    with pytest.raises(ValueError, match="require a handoff payload_chunk_checksum"):
+        connector.start_load_kv(SimpleNamespace())
+    assert connector.get_block_ids_with_load_errors() == {5, 7}
+
+
+@pytest.mark.parametrize("strategy", ["serial", "split", "pipelined"])
+def test_whole_payload_strategies_do_not_need_a_payload_chunk_checksum(tmp_path, monkeypatch, strategy):
+    _, expected, _ = load_through_connector(tmp_path / "with", monkeypatch, strategy=strategy)
+
+    _, observed, records = load_through_connector(
+        tmp_path / "without",
+        monkeypatch,
+        strategy=strategy,
+        chunk_checksum=None,
+    )
+
+    assert records[0]["success"] is True
+    for layer_name, cache in expected.items():
+        assert torch.equal(observed[layer_name], cache)
+
+
+def test_load_requests_keep_the_payload_chunk_checksum_when_pickled(tmp_path, monkeypatch):
+    import pickle
+
+    monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", "parallel")
+    connector = DocumentKVConnector(provider=DocumentKVNativeProvider(source=StaticSource(uri_load(tmp_path / "req-1.kv"))))
+    request = SimpleNamespace(request_id="req-1", num_tokens=7, kv_transfer_params={})
+    matched, _ = connector.get_num_new_matched_tokens(request, 0)
+    connector.update_state_after_alloc(request, AllocatedBlocks([5, 7]), matched)
+
+    (load,) = pickle.loads(pickle.dumps(connector.build_connector_meta(scheduler_output([5, 7])))).loads
+
+    assert load.payload_chunk_checksum == CHUNK_CHECKSUM
 
 
 def test_step_timing_records_gpu_phases_for_steps_with_loads(tmp_path, monkeypatch):
@@ -616,4 +788,27 @@ def test_cold_load_cli_writes_sidecars_for_manifest_payloads(tmp_path, monkeypat
     assert json.loads(capsys.readouterr().out)["payloads"] == 1
     sidecar = ColdLoadSidecar.from_record(json.loads(cold_load_sidecar_path(path).read_text(encoding="utf-8")))
     assert sidecar.payload_sha256 == hashlib.sha256(PAYLOAD).hexdigest()
+    assert sidecar.chunk_checksum() == CHUNK_CHECKSUM
     assert layer_major_path(path, sidecar).read_bytes() == layer_major_bytes(PAYLOAD)
+
+
+def test_cold_load_cli_needs_handoffs_with_a_payload_chunk_checksum(tmp_path, monkeypatch):
+    path = write_payload(tmp_path)
+    load = uri_load(path, chunk_checksum=None)
+
+    class Source:
+        def get_load(self, request):
+            del request
+            return load
+
+    monkeypatch.setattr(vllm_native_provider, "KVTransferParamsDocumentKVSource", Source)
+    monkeypatch.setattr(
+        "document_kv_cache.benchmark_handoffs.read_benchmark_handoff_manifest_json",
+        lambda manifest_path: SimpleNamespace(
+            entries=(SimpleNamespace(request_id="req-1", kv_transfer_params=lambda: {}),)
+        ),
+    )
+
+    with pytest.raises(ValueError, match="--payload-chunk-checksums"):
+        cold_load.main(["--manifest", str(tmp_path / "manifest.json")])
+    assert not cold_load_sidecar_path(path).exists()

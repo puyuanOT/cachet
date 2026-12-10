@@ -84,6 +84,9 @@ Cachet does not ship a fake benchmark generator.
 - `--artifact-identity-output-json` writes the generated artifact's
   `ArtifactIdentity`, the input publication gating takes as
   `--artifact-identity-json`.
+- `--payload-chunk-checksums` records the `payload_chunk_checksum` that the
+  `parallel` and `layerwise` [cold-load strategies](#cold-load-strategies-experimental)
+  require (vLLM only). Handoffs without it are unchanged.
 
 ```bash
 CACHET_TRANSFORMERS_MODEL_ID=Qwen/Qwen3-4B-Instruct-2507 \
@@ -419,7 +422,11 @@ whole block, which vLLM recomputes. Its cold-read attestation therefore covers
 the whole payload, as the release gate requires. A partial load under `parallel`
 or `layerwise` reads only the chunks that cover the blocks it injects.
 
-`parallel` and `layerwise` read a sidecar written next to each payload:
+`parallel` and `layerwise` verify each chunk against a digest in a sidecar
+written next to each payload. They need handoffs generated with
+`cachet-benchmark-handoff-bundles --payload-chunk-checksums`, which records each
+vLLM handoff's `payload_chunk_checksum`: the chunk sizes and a SHA-256 over the
+payload's chunk digests. Then build the sidecars:
 
 ```bash
 python -m vllm_kv_injection.cold_load \
@@ -428,14 +435,19 @@ python -m vllm_kv_injection.cold_load \
   --summary-json /data/handoffs/cold-load-sidecars.json
 ```
 
-The builder verifies each payload against its handoff checksum, then writes
-per-chunk SHA-256 digests and a layer-major copy (twice the payload's disk
-footprint; `--no-layer-major` skips it). With 8 workers it built sidecars for
-72 payloads (67 GB) in 68 s on L4. The loader accepts a sidecar only when it
-names the handoff's checksum, but it never re-hashes the whole payload, so the
-chunk digests are trusted as written: whoever can rewrite a sidecar can
-substitute payload bytes. A load whose sidecar is missing or does not match
-fails, as a checksum mismatch does.
+The builder verifies each payload against its handoff's `payload_checksum` and
+`payload_chunk_checksum`, then writes per-chunk SHA-256 digests (schema
+`cachet.cold_load_sidecar.v2`) and a layer-major copy (twice the payload's disk
+footprint; `--no-layer-major` skips it). With 8 workers the previous (v1)
+builder, which does the same reads and hashing, built sidecars for 72 payloads
+(67 GB) in 68 s on L4. The loader never re-hashes the whole payload; it accepts
+a sidecar only when the sidecar's digests hash to the handoff's
+`payload_chunk_checksum`, so a rewritten sidecar cannot substitute payload
+bytes. Checking that hash took under 1 ms for a 32K-token, 36-layer payload on a
+CPU VM. A `parallel` or `layerwise` load fails, as a checksum mismatch does, if
+its handoff has no `payload_chunk_checksum` or its sidecar is missing, predates
+v2, or does not match. `serial`, `split`, and `pipelined` hash the whole
+payload and need neither.
 
 With `telemetry_jsonl` set on a CUDA device, the provider also writes one
 `document_kv.vllm_native_provider_step.v1` record per step that carries loads,

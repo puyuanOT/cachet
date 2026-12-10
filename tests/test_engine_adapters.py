@@ -58,10 +58,11 @@ from document_kv_cache.kvpack import PackChunk, write_kvpack
 from document_kv_cache.manifest import InMemoryManifestStore
 from document_kv_cache.materializer import KVMaterializer
 from document_kv_cache.models import CacheGenerationMethod, DocumentChunkType, DocumentKVRequest, KVCacheKey
-from document_kv_cache.methods import method_spec
+from document_kv_cache.methods import MethodRegistry, MethodSpec, method_spec
 from document_kv_cache.planner import CachePlanner
 from document_kv_cache.reuse_contract import (
     PACKED_Q4_ARTIFACT_FORMAT,
+    ArtifactEncoding,
     PayloadDecodeStage,
     PositionHandling,
     ReusePlan,
@@ -74,6 +75,7 @@ from document_kv_cache.reuse_contract import (
 from document_kv_cache.service import DocumentKVService
 from document_kv_cache.storage import DiskRangeReader
 from document_kv_cache.workflow import CacheBuildConfig
+from vllm_kv_injection.cold_load import payload_chunk_checksum
 
 
 TEST_BYTES_PER_TOKEN = 36 * 8 * 128 * 2
@@ -555,6 +557,124 @@ def test_adapter_rejects_packed_decode_before_handoff(tmp_path):
 
     with pytest.raises(ValueError, match="artifact encoding 'packed_q4'"):
         build_engine_adapter_request(packed_ready, spec=vllm_adapter_spec())
+
+
+def chunk_checksummed(ready: EngineReadyRequest) -> EngineReadyRequest:
+    handle = ready.handle
+    checksum = payload_chunk_checksum(
+        ready.payload,
+        total_tokens=handle.total_tokens,
+        num_layers=handle.layout.num_layers,
+        bytes_per_token=handle.layout.bytes_per_token,
+    )
+    return replace(ready, handle=replace(handle, payload_chunk_checksum=checksum))
+
+
+def test_handoff_records_carry_a_payload_chunk_checksum_only_when_the_handle_has_one(tmp_path):
+    ready = service(tmp_path).prepare_for_engine(request(), layout=layout())
+    payload_uri = f"disk:{tmp_path / 'req-1.kv'}"
+    plain = engine_adapter_request_to_record(
+        build_engine_adapter_request(ready, spec=vllm_adapter_spec()),
+        payload_uri=payload_uri,
+    )
+    checksummed = chunk_checksummed(ready)
+    record = engine_adapter_request_to_record(
+        build_engine_adapter_request(checksummed, spec=vllm_adapter_spec()),
+        payload_uri=payload_uri,
+    )
+    checksum = checksummed.handle.payload_chunk_checksum
+    assert checksum is not None
+
+    assert "payload_chunk_checksum" not in plain["handle"]
+    assert build_engine_kv_injection_plan(plain, expected_backend="vllm").payload_chunk_checksum is None
+    validate_engine_adapter_request_record(record)
+    assert build_engine_kv_injection_plan(record, expected_backend="vllm").payload_chunk_checksum == checksum
+    assert record["handle"].pop("payload_chunk_checksum") == checksum.to_record()
+    assert record == plain
+
+
+def test_handoff_records_reject_malformed_payload_chunk_checksums(tmp_path):
+    ready = chunk_checksummed(service(tmp_path).prepare_for_engine(request(), layout=layout()))
+    record = engine_adapter_request_to_record(
+        build_engine_adapter_request(ready, spec=vllm_adapter_spec()),
+        payload_uri=f"disk:{tmp_path / 'req-1.kv'}",
+    )
+    checksum_record = record["handle"]["payload_chunk_checksum"]
+
+    for value, error, message in (
+        ("0" * 64, TypeError, "payload_chunk_checksum must be a mapping"),
+        ({**checksum_record, "token_chunk_sha256": []}, ValueError, "payload_chunk_checksum must have exactly"),
+        ({**checksum_record, "sha256": "F" * 64}, ValueError, "lowercase SHA-256"),
+    ):
+        broken = json.loads(json.dumps(record))
+        broken["handle"]["payload_chunk_checksum"] = value
+        with pytest.raises(error, match=message):
+            validate_engine_adapter_request_record(broken)
+    without_payload_checksum = json.loads(json.dumps(record))
+    without_payload_checksum["handle"]["payload_checksum"] = ""
+    without_payload_checksum["payload_source"]["checksum"] = ""
+    with pytest.raises(ValueError, match="payload_chunk_checksum requires a payload_checksum"):
+        validate_engine_adapter_request_record(without_payload_checksum)
+
+
+def test_handoff_records_carry_a_payload_chunk_checksum_only_for_raw_kv_payloads(tmp_path):
+    ready = service(tmp_path).prepare_for_engine(request(), layout=layout())
+    decoder = RuntimeOperationDescriptor(
+        strategy_id="toy.decoder",
+        version="1",
+        config_digest=runtime_operation_config_digest({}),
+    )
+    packed_method = MethodSpec(
+        method="packed_chunk_checksum_fixture",
+        display_name="Packed chunk checksum fixture",
+        arm_id="document_kv_cache",
+        connector_mode="cachet",
+        pre_rope=False,
+        selective_recompute=False,
+        implemented=True,
+        description="Packed payload fixture.",
+        generator_factory="fixture:generator",
+        artifact_format=PACKED_Q4_ARTIFACT_FORMAT,
+        payload_decode_stage=PayloadDecodeStage.PROVIDER,
+        payload_decoder=decoder,
+    )
+    packed_layout = replace(
+        ready.handle.layout,
+        layout_version="packed-test-v1",
+        storage_layout=KVStorageLayout.SEPARATE_KEY_VALUE,
+        shares_kv_storage=False,
+        pre_rope=False,
+        key_position_encoding=KVKeyPositionEncoding.STORED_POST_ROPE,
+    )
+    packed_ready = chunk_checksummed(
+        replace(
+            ready,
+            handle=replace(ready.handle, layout=packed_layout, cache_method=packed_method.method_id),
+            reuse_plan=packed_method.reuse_plan(),
+        )
+    )
+    spec = replace(
+        vllm_adapter_spec(),
+        supported_artifact_encodings=(ArtifactEncoding.RAW_KV, ArtifactEncoding.PACKED_Q4),
+        supported_payload_decode_stages=(PayloadDecodeStage.NONE, PayloadDecodeStage.PROVIDER),
+        supported_runtime_operations=(
+            RuntimeOperationSupport(RuntimeOperationPhase.PAYLOAD_DECODE, decoder.strategy_id, decoder.version),
+        ),
+    )
+
+    adapter_request = build_engine_adapter_request(
+        packed_ready,
+        spec=spec,
+        operation_handlers=RuntimeOperationHandlerRegistry().with_handler(
+            RuntimeOperationPhase.PAYLOAD_DECODE,
+            decoder,
+            lambda operation: None,
+        ),
+        method_registry=MethodRegistry().with_spec(packed_method),
+    )
+
+    with pytest.raises(ValueError, match="handle.payload_chunk_checksum requires a raw KV payload"):
+        engine_adapter_request_to_record(adapter_request, payload_uri=f"disk:{tmp_path / 'req-1.kv'}")
 
 
 @pytest.mark.parametrize("spec", [vllm_adapter_spec(), sglang_adapter_spec()])
