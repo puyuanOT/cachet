@@ -1020,6 +1020,8 @@ def test_benchmark_surface_is_exactly_the_sealed_published_records():
         "appendix/vllm-0300-auxiliary-latency-rerun/README.md",
         "appendix/vllm-0300-auxiliary-latency-rerun/auxiliary-latency-rerun.json",
         "appendix/kv-packet-upstream-reproduction/README.md",
+        "appendix/kv-packet-upstream-reproduction/kv-packet-upstream-reproduction.json",
+        "appendix/kv-packet-upstream-reproduction/verify_reproduction.py",
         "verify_sealed_records.py",
     }
     expected_directories = {

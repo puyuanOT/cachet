@@ -1,8 +1,8 @@
 # KV Packet Upstream Reproduction (Qwen3-4B)
 
-Status: **pre-registered; runs pending.** This file fixes the protocol and the
-pass criteria before any GPU run. Results are added below them without changing
-the criteria.
+Status: **complete; `reproduced`.** The protocol and pass criteria below were
+committed in `b45242e710348cd5591815b54dbc5646cb90974d` before any GPU run and
+are unchanged; the [results](#results) follow them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)). This is step 1
@@ -95,3 +95,108 @@ many R100 examples score identically in R500 and in any rerun.
 
 If a criterion fails, `upstream_reproduction` stays `not_reproduced`, and the
 results are still recorded here.
+
+## Results
+
+Decision: **`reproduced`**; all three criteria pass. The evidence record is
+[`kv-packet-upstream-reproduction.json`](kv-packet-upstream-reproduction.json)
+(`closed_record_sha256`
+`05e69701f9fa8071f5b580922831424a6bbf9cce3f6e6457c33fc01cdddae411`). It keeps
+each example's counts and a SHA-256 of its inputs, but no prompts, documents,
+answers, or model output.
+[`verify_reproduction.py`](verify_reproduction.py) recomputes every F1, every
+interval, and the decision from those counts:
+
+```bash
+python benchmarks/appendix/kv-packet-upstream-reproduction/verify_reproduction.py
+```
+
+### R100 Against Upstream's Result Files
+
+F1 on upstream's 100-example configs. Parentheses give upstream's value and the
+difference.
+
+| Dataset | Full recompute | KV Packet | No recompute |
+| --- | ---: | ---: | ---: |
+| HotpotQA | 0.222 (0.314, −0.092) | 0.276 (0.296, −0.020) | 0.144 (0.137, +0.008) |
+| MuSiQue | 0.315 (0.337, −0.022) | 0.206 (0.207, −0.001) | 0.081 (0.096, −0.015) |
+| Biography | 0.981 (0.981, +0.000) | 0.844 (0.849, −0.005) | 0.211 (0.185, +0.026) |
+| NIAH | 0.583 (0.556, +0.027) | 0.460 (0.559, −0.099) | 0.175 (0.198, −0.023) |
+
+All 12 cells are within the 0.10 tolerance. Recall is within 0.035 of upstream's
+in every cell, so the two largest gaps, NIAH KV Packet and HotpotQA full
+recompute, come from precision. A few answers ran long. One HotpotQA
+full-recompute answer parses to 158 tokens, and pooled F1 counts every extra
+token.
+
+### R500, The Decision Sample
+
+F1 on 500 examples per dataset, with 95% paired bootstrap intervals.
+
+| Dataset | Full recompute | KV Packet | No recompute | KV Packet − no recompute | KV Packet − full recompute |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 0.268 [0.225, 0.316] | 0.278 [0.239, 0.321] | 0.136 [0.112, 0.161] | +0.143 [+0.108, +0.180] | +0.010 [−0.036, +0.055] |
+| MuSiQue | 0.262 [0.219, 0.307] | 0.151 [0.117, 0.186] | 0.055 [0.036, 0.076] | +0.096 [+0.059, +0.134] | −0.111 [−0.155, −0.069] |
+| Biography | 0.951 [0.918, 0.978] | 0.851 [0.811, 0.886] | 0.208 [0.178, 0.239] | +0.643 [+0.597, +0.688] | −0.100 [−0.143, −0.058] |
+| NIAH | 0.560 [0.481, 0.655] | 0.379 [0.324, 0.451] | 0.198 [0.170, 0.233] | +0.181 [+0.117, +0.255] | −0.181 [−0.277, −0.087] |
+
+KV Packet beats no recompute on every dataset, and every interval lies above
+zero; the closest is MuSiQue at +0.096 [+0.059, +0.134].
+
+Against full recompute:
+- **HotpotQA:** KV Packet is level.
+- **MuSiQue and Biography:** KV Packet is about 0.10 lower, close to the gaps in
+  upstream's own 100-example results (0.130 and 0.133).
+- **NIAH:** KV Packet is 0.181 lower, although upstream's 100 examples showed
+  parity (0.559 against 0.556). At 500 examples its precision (0.283 against
+  0.450) and its recall (0.572 against 0.739) are both lower. This does not
+  enter the criteria, but it is the main way these results differ from
+  upstream's.
+
+### Criteria
+
+1. **Execution: passed.** All 12 R100 configs and all 12 R500 configs completed,
+   and every example was scored.
+2. **Agreement with upstream's result files: passed.** The largest R100
+   deviation is 0.099 (NIAH KV Packet).
+3. **KV Packet clearly beats no recompute: passed.** The R100 differences range
+   from +0.125 to +0.633, and the lowest R500 interval bound is +0.059.
+
+### Reported Checks
+
+- **R500 against upstream's 100-example values:** every cell is within 0.075
+  except NIAH KV Packet (−0.180).
+- **Determinism:** every R100 example scored identically in R500, in all 12
+  cells. That includes MuSiQue and NIAH, whose R500 ran on a `g6e.4xlarge`
+  instead of R100's `g6e.2xlarge`. The gaps from upstream's files therefore
+  come from the environment, not from run-to-run variation, and a rerun on
+  this hardware would repeat these numbers exactly.
+- **Upstream's own TTFT measurement:** this is Transformers on an L40S, given
+  for reference only and not a Cachet serving latency. In R500, KV Packet
+  reached a first token in 0.05 s on every dataset. Full recompute took
+  0.04–0.17 s on the three QA datasets and 1.00 s on NIAH's roughly
+  8K-token contexts.
+
+### Runs And Cost
+
+| Run | Datasets | Databricks run | Node | Cluster-hours |
+| --- | --- | --- | --- | ---: |
+| R100 | All four | `1024648698471532` | `g6e.2xlarge` | 2.42 |
+| R500 | Biography | `179160056198617` | `g6e.2xlarge` | 0.68 |
+| R500 | MuSiQue, NIAH | `89226408394020` | `g6e.4xlarge` | 5.44 |
+| R500 | HotpotQA | `831349241671496` | `g6e.2xlarge` | 5.47 |
+
+The ledger workload `kv-packet-upstream-repro` used 16.2 of its 50
+cluster-hours. That total includes 2.2 hours spent by six attempts that waited
+for L40S capacity and never started. Run IDs are supplementary provenance; the
+raw outputs stay on the team's Databricks Volume.
+
+All four jobs ran on driver 580.196.07 with torch 2.10.0+cu130, transformers
+5.3.0, and uv-managed CPython 3.12.16. Their `pip freeze` output is identical,
+with SHA-256
+`ed4fc12a31f1248f7cf57b74e1f591639c0c55f6165a1bc06811e1f592d5bf96`.
+
+Databricks marks the R100 and Biography R500 runs failed: Runtime 19.x runs
+Python tasks under IPython, which reports the job's final `SystemExit(0)` as an
+error. Their job status shows every config complete. The later jobs exit
+without raising and show success.
