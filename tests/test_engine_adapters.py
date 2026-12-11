@@ -392,7 +392,7 @@ def test_schema_v4_handoff_rejects_unknown_top_level_capabilities(tmp_path):
 
 @pytest.mark.parametrize(
     "method_id",
-    ("kv_packet", "cacheblend", "infoflow_kv", "unknown_method"),
+    ("cacheblend", "infoflow_kv", "unknown_method"),
 )
 def test_schema_v4_handoff_rejects_non_runnable_method_before_execution(
     tmp_path,
@@ -425,7 +425,7 @@ def test_schema_v4_handoff_rejects_non_runnable_method_before_execution(
 
 @pytest.mark.parametrize(
     "method_id",
-    ("kv_packet", "cacheblend", "infoflow_kv", "unknown_method"),
+    ("cacheblend", "infoflow_kv", "unknown_method"),
 )
 def test_connector_action_builder_rejects_non_runnable_method(
     method_id,

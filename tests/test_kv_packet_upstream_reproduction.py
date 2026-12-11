@@ -5,7 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from document_kv_cache.methods import UpstreamReproductionStatus, method_spec
+from document_kv_cache.methods import MethodValidationStatus, UpstreamReproductionStatus, method_spec
 from document_kv_cache.models import CacheGenerationMethod
 
 EVIDENCE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix" / "kv-packet-upstream-reproduction"
@@ -31,7 +31,7 @@ def test_kv_packet_lifecycle_follows_the_reproduction_decision():
     spec = method_spec(CacheGenerationMethod.KV_PACKET)
     decision = _record()["decision"]["upstream_reproduction"]
     assert spec.lifecycle.upstream_reproduction == UpstreamReproductionStatus(decision)
-    assert spec.implemented is False
+    assert spec.lifecycle.engine_validation is MethodValidationStatus.NOT_RUN
 
 
 def test_reproduction_readme_cites_the_record():

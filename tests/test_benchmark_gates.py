@@ -1095,7 +1095,7 @@ def test_publication_gate_rejects_measurements_from_another_parser() -> None:
 
 @pytest.mark.parametrize(
     "method_id",
-    ("kv_packet", "cacheblend", "infoflow_kv", "unknown_method"),
+    ("cacheblend", "infoflow_kv", "unknown_method"),
 )
 def test_publication_gate_rejects_planned_and_unknown_cachet_methods(
     method_id: str,
