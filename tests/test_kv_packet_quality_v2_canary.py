@@ -5,7 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from document_kv_cache.methods import UpstreamReproductionStatus, method_spec
+from document_kv_cache.methods import MethodValidationStatus, UpstreamReproductionStatus, method_spec
 from document_kv_cache.models import CacheGenerationMethod
 
 EVIDENCE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix" / "kv-packet-quality-v2-canary"
@@ -27,10 +27,11 @@ def test_canary_record_recomputes_exactly():
     assert _verifier().verify(_record(), bootstrap=True) == []
 
 
-def test_canary_does_not_change_the_method_contract():
+def test_transformers_canary_is_not_engine_validation():
     spec = method_spec(CacheGenerationMethod.KV_PACKET)
-    assert spec.implemented is False
     assert spec.lifecycle.upstream_reproduction is UpstreamReproductionStatus.REPRODUCED
+    assert spec.lifecycle.engine_validation is MethodValidationStatus.NOT_RUN
+    assert spec.lifecycle.live_canary is MethodValidationStatus.NOT_RUN
 
 
 def test_canary_readme_cites_the_record():

@@ -1206,16 +1206,16 @@ def test_workflow_records_non_vanilla_cache_generation_method(tmp_path):
     result = _generate_unregistered_cache(workflow,
         documents=(document,),
         generator=EchoGenerator(),
-        config=config(cache_method=CacheGenerationMethod.KV_PACKET),
-        shard_uri=tmp_path / "kv-packet-cache.kvpack",
+        config=config(cache_method=CacheGenerationMethod.CACHEBLEND),
+        shard_uri=tmp_path / "cacheblend-cache.kvpack",
         align_bytes=1,
     )
 
-    assert result.cache_method == CacheGenerationMethod.KV_PACKET
+    assert result.cache_method == CacheGenerationMethod.CACHEBLEND
     assert result.training_artifacts is None
 
 
-def test_strict_workflow_rejects_unimplemented_kv_packet_before_writing(tmp_path):
+def test_strict_workflow_rejects_unimplemented_cacheblend_before_writing(tmp_path):
     workflow = DocumentKVWorkflow(
         manifest=InMemoryManifestStore(),
         materializer=KVMaterializer(
@@ -1228,13 +1228,13 @@ def test_strict_workflow_rejects_unimplemented_kv_packet_before_writing(tmp_path
         static_text="static",
         chunks={"section-1": "body"},
     )
-    shard_path = tmp_path / "kv-packet-cache.kvpack"
+    shard_path = tmp_path / "cacheblend-cache.kvpack"
 
-    with pytest.raises(NotImplementedError, match="kv_packet"):
+    with pytest.raises(NotImplementedError, match="cacheblend"):
         workflow.generate_cache(
             documents=(document,),
             generator=EchoGenerator(),
-            config=config(cache_method=CacheGenerationMethod.KV_PACKET),
+            config=config(cache_method=CacheGenerationMethod.CACHEBLEND),
             shard_uri=shard_path,
             align_bytes=1,
         )
@@ -1446,7 +1446,7 @@ def test_workflow_prepares_engine_ready_request(tmp_path):
     _generate_unregistered_cache(workflow,
         documents=(document,),
         generator=ByteAlignedGenerator(),
-        config=config(cache_method=CacheGenerationMethod.KV_PACKET),
+        config=config(cache_method=CacheGenerationMethod.CACHEBLEND),
         shard_uri=tmp_path / "engine-cache.kvpack",
         align_bytes=1,
     )

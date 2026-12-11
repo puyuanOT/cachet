@@ -8,10 +8,12 @@ from document_kv_cache.admission import (
 )
 
 from document_kv_cache.artifact_identity import (
+    ADAPTER_IDENTITY_RECORD_TYPE as ADAPTER_IDENTITY_RECORD_TYPE,
     ARTIFACT_IDENTITY_RECORD_TYPE as ARTIFACT_IDENTITY_RECORD_TYPE,
     RUNTIME_IDENTITY_RECORD_TYPE as RUNTIME_IDENTITY_RECORD_TYPE,
     TOKEN_CONTRACT_RECORD_TYPE as TOKEN_CONTRACT_RECORD_TYPE,
     UNRESOLVED_IDENTITY as UNRESOLVED_IDENTITY,
+    AdapterIdentity as AdapterIdentity,
     ArtifactIdentity as ArtifactIdentity,
     CompatibilityIssue as CompatibilityIssue,
     RuntimeCompatibilityHandshake as RuntimeCompatibilityHandshake,
@@ -475,6 +477,7 @@ from document_kv_cache.reuse_contract import (
     ArtifactFormat as ArtifactFormat,
     PayloadDecodeStage as PayloadDecodeStage,
     PositionHandling as PositionHandling,
+    PrefixCoverage as PrefixCoverage,
     ReusePlan as ReusePlan,
     RuntimeOperationDescriptor as RuntimeOperationDescriptor,
     RuntimeOperationHandler as RuntimeOperationHandler,

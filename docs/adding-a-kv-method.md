@@ -92,14 +92,31 @@ Physical segmentation is method semantics, not a benchmark-wrapper toggle.
 Declare `MethodSpec.handoff_topology` with an immutable
 `HandoffTopologySpec`. Cachet's full-prefix control requires
 `segment_per_document=False`; vanilla KV requires
-`segment_per_document=True`. The public handoff generator rejects a conflicting
-flag before it creates an output directory, writes a manifest, or invokes the
-generator.
+`segment_per_document=True`; KV Packet adds `leading_segments=1` for its
+preamble segment ahead of the per-document ones. The public handoff generator
+rejects a conflicting flag before it creates an output directory, writes a
+manifest, or invokes the generator.
 
 Custom methods can set `segment_per_document=None` for a method-owned topology
 that is not expressible as either built-in mode. They must then validate and
 attest their custom topology in their own generation path. Do not reuse a
 built-in method ID to bypass its declared segmentation contract.
+
+## Declare Prefix Coverage And Adapters
+
+Cachet's vLLM provider normally injects only whole KV blocks of the cached
+prefix and lets vLLM recompute the rest from the prompt tokens. A method whose
+cached slots are not the KV of their prompt tokens, such as KV Packet's adapter
+slots, declares `MethodSpec.prefix_coverage=PrefixCoverage.COMPLETE`. The
+provider then injects every cached slot, including a final partial block, and
+raises instead of leaving any slot to the engine. Only the vLLM adapter spec
+supports complete coverage.
+
+A method that writes trained vectors into reserved prompt slots also sets
+`requires_adapter_identity=True`. Its artifacts must carry an
+`ArtifactIdentity.adapter` record naming the adapter digest, slot counts, and
+placeholder token, and artifacts of every other method must not. See
+[`kv-packet.md`](kv-packet.md) for the KV Packet contract.
 
 ## Track Lifecycle And Evidence Separately
 
@@ -183,7 +200,8 @@ evidence, and a script that recomputes the decision behind
 [`benchmarks/appendix/kv-packet-quality-v2-canary/`](../benchmarks/appendix/kv-packet-quality-v2-canary/)
 then checks Cachet's KV Packet generator against upstream's code and compares
 upstream's adapters with Vanilla KV and full prefill under Quality v2 prompts,
-before any serving change.
+before any serving change. [`kv-packet.md`](kv-packet.md) is the vLLM serving
+contract that followed; its engine validation has not run yet.
 
 Keep Databricks tokens and workspace identifiers in the approved secret store.
 Generated payloads, raw prompts, service responses, and local run records stay

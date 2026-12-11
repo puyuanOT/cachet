@@ -1,7 +1,10 @@
 """Tests for the method <-> pre-computation correspondence registry."""
 
+from dataclasses import replace
+
 import pytest
 
+from document_kv_cache.artifact_identity import AdapterIdentity, ArtifactIdentity
 from document_kv_cache.methods import (
     BASELINE_PREFILL_ARM,
     CACHET_CONNECTOR_MODE,
@@ -17,12 +20,20 @@ from document_kv_cache.methods import (
     MethodValidationStatus,
     NON_BENCHMARK_METHODS,
     PER_DOCUMENT_HANDOFF_TOPOLOGY,
+    PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY,
     UpstreamReproductionStatus,
     default_method_registry,
     method_spec,
+    validate_registered_reuse_plan,
 )
 from document_kv_cache.models import CacheGenerationMethod
-from document_kv_cache.reuse_contract import ENGINE_NATIVE_ARTIFACT_FORMAT, PayloadDecodeStage
+from document_kv_cache.reuse_contract import (
+    ENGINE_NATIVE_ARTIFACT_FORMAT,
+    PayloadDecodeStage,
+    PositionHandling,
+    PrefixCoverage,
+    TokenRecomputePolicy,
+)
 
 ENGINE_NATIVE_METHOD = MethodSpec(
     method="example.engine_native",
@@ -83,6 +94,7 @@ def test_builtin_executable_methods_are_registered_as_implemented():
     assert implemented == {
         CacheGenerationMethod.FULL_PREFIX_PREFILL,
         CacheGenerationMethod.VANILLA_PREFILL,
+        CacheGenerationMethod.KV_PACKET,
     }
 
 
@@ -144,18 +156,72 @@ def test_infoflow_builds_on_pre_rope():
     assert spec.implemented is False
 
 
-def test_kv_packet_is_a_fail_closed_placeholder_with_a_reproduced_upstream():
+def test_kv_packet_is_runnable_with_complete_prefix_coverage_and_an_adapter():
     spec = method_spec(CacheGenerationMethod.KV_PACKET)
-    assert spec.implemented is False
-    assert spec.generator_factory is None
+    assert spec.implemented is True
+    assert spec.pre_rope is True
+    assert spec.generator_factory == "document_kv_cache.kv_packet:build_kv_packet_chunk_generator"
+    assert spec.handoff_topology == PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY
+    assert spec.requires_adapter_identity is True
     assert spec.lifecycle == MethodLifecycle(
-        code_status=MethodCodeStatus.PLANNED,
+        code_status=MethodCodeStatus.RUNNABLE,
         upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
     )
-    with pytest.raises(NotImplementedError, match="kv_packet"):
-        spec.require_implemented()
-    with pytest.raises(NotImplementedError, match="kv_packet"):
-        spec.reuse_plan()
+    plan = spec.reuse_plan()
+    assert plan.prefix_coverage == PrefixCoverage.COMPLETE
+    assert plan.position_handling == PositionHandling.REROPE_AT_INJECTION
+    assert plan.token_recompute_policy == TokenRecomputePolicy.NONE
+    assert spec.load_generator_factory().__name__ == "build_kv_packet_chunk_generator"
+
+
+def test_preamble_topology_counts_one_segment_more_than_documents():
+    topology = PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY
+    topology.validate_attested_counts(method_id="kv_packet", document_count=3, segment_count=4)
+    with pytest.raises(ValueError, match="segment_count=4"):
+        topology.validate_attested_counts(method_id="kv_packet", document_count=3, segment_count=3)
+    with pytest.raises(ValueError, match="segment_per_document=True"):
+        topology.validate_generation_mode(method_id="kv_packet", segment_per_document=False)
+    with pytest.raises(ValueError, match="requires segment_per_document=True"):
+        HandoffTopologySpec(topology_id="bad", segment_per_document=False, leading_segments=1)
+
+
+def test_registered_plan_requires_the_method_adapter_identity():
+    vanilla = method_spec(CacheGenerationMethod.VANILLA_PREFILL)
+    kv_packet = method_spec(CacheGenerationMethod.KV_PACKET)
+    identity = ArtifactIdentity(
+        method_id="kv_packet",
+        method_version=kv_packet.artifact_version,
+        method_config_digest="0" * 64,
+        model_id="model",
+        model_revision="rev",
+        tokenizer_id="model",
+        tokenizer_revision="rev",
+        lora_id="none",
+        prompt_template_version="v1",
+        layout_version="v1",
+        kv_dtype="bfloat16",
+        block_size=16,
+        payload_axis_order="token_major",
+        key_position_encoding="pre_rope",
+        rope_theta=10_000.0,
+        rope_rotary_dim=4,
+    )
+    adapter = AdapterIdentity(
+        adapter_sha256="a" * 64,
+        header_slots=8,
+        trailer_slots=8,
+        placeholder_token_id=7,
+        source="test-adapter",
+    )
+
+    with pytest.raises(ValueError, match="adapter"):
+        validate_registered_reuse_plan(kv_packet.reuse_plan(), artifact_identity=identity)
+    validate_registered_reuse_plan(kv_packet.reuse_plan(), artifact_identity=replace(identity, adapter=adapter))
+    vanilla_identity = replace(identity, method_id="vanilla_prefill", method_version=vanilla.artifact_version)
+    with pytest.raises(ValueError, match="adapter"):
+        validate_registered_reuse_plan(vanilla.reuse_plan(), artifact_identity=replace(vanilla_identity, adapter=adapter))
+    with pytest.raises(ValueError, match="prefix_coverage"):
+        validate_registered_reuse_plan(replace(kv_packet.reuse_plan(), prefix_coverage=PrefixCoverage.BLOCK_ALIGNED))
 
 
 def test_application_engine_native_method_registers_without_generator():

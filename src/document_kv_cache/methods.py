@@ -29,6 +29,7 @@ from document_kv_cache.reuse_contract import (
     ArtifactFormat,
     PayloadDecodeStage,
     PositionHandling,
+    PrefixCoverage,
     ReusePlan,
     RuntimeOperationDescriptor,
     TokenRecomputePolicy,
@@ -43,6 +44,7 @@ __all__ = [
     "HandoffTopologySpec",
     "FULL_PREFIX_HANDOFF_TOPOLOGY",
     "PER_DOCUMENT_HANDOFF_TOPOLOGY",
+    "PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY",
     "MethodSpec",
     "MethodRegistry",
     "method_spec",
@@ -115,11 +117,13 @@ class HandoffTopologySpec:
     ``segment_per_document=None`` deliberately leaves the physical topology to
     a custom method.  Built-ins that rely on exact full-prefix or independent
     per-document semantics declare the corresponding boolean and are enforced
-    at both generation and attestation boundaries.
+    at both generation and attestation boundaries.  ``leading_segments`` counts
+    segments that precede the per-document ones, such as KV Packet's preamble.
     """
 
     topology_id: str
     segment_per_document: bool | None
+    leading_segments: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.topology_id, str) or not self.topology_id:
@@ -130,6 +134,10 @@ class HandoffTopologySpec:
             self.segment_per_document
         ) is not bool:
             raise TypeError("segment_per_document must be a boolean or None")
+        if type(self.leading_segments) is not int or self.leading_segments < 0:
+            raise ValueError("leading_segments must be a non-negative integer")
+        if self.leading_segments and self.segment_per_document is not True:
+            raise ValueError("leading_segments requires segment_per_document=True")
 
     def validate_generation_mode(
         self,
@@ -156,7 +164,7 @@ class HandoffTopologySpec:
         required = self.segment_per_document
         if required is None:
             return
-        expected = document_count if required else 1
+        expected = (document_count if required else 1) + self.leading_segments
         if segment_count != expected:
             raise ValueError(
                 f"Method {method_id!r} handoff topology {self.topology_id!r} "
@@ -171,6 +179,11 @@ FULL_PREFIX_HANDOFF_TOPOLOGY = HandoffTopologySpec(
 PER_DOCUMENT_HANDOFF_TOPOLOGY = HandoffTopologySpec(
     topology_id="per_document",
     segment_per_document=True,
+)
+PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY = HandoffTopologySpec(
+    topology_id="preamble_and_per_document",
+    segment_per_document=True,
+    leading_segments=1,
 )
 
 
@@ -337,6 +350,11 @@ class MethodSpec:
         payload_decode_stage: Where encoded artifact bytes become runtime KV.
         handoff_topology: Optional method-owned physical segmentation contract.
             ``None`` is an explicit extension point for custom topologies.
+        prefix_coverage: Whether the serving engine may recompute the cached
+            prefix's tail after its last whole KV block, or must take every
+            cached slot from the artifact.
+        requires_adapter_identity: Artifacts must carry an
+            :class:`~document_kv_cache.artifact_identity.AdapterIdentity`.
         description: What the method does and what (if anything) is still missing.
     """
 
@@ -360,8 +378,13 @@ class MethodSpec:
     token_recomputer: RuntimeOperationDescriptor | None = None
     handoff_topology: HandoffTopologySpec | None = None
     lifecycle: MethodLifecycle | None = None
+    prefix_coverage: PrefixCoverage = PrefixCoverage.BLOCK_ALIGNED
+    requires_adapter_identity: bool = False
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "prefix_coverage", PrefixCoverage(self.prefix_coverage))
+        if type(self.requires_adapter_identity) is not bool:
+            raise ValueError("requires_adapter_identity must be a boolean")
         method_id = self.method_id
         _validate_identifier("method", method_id)
         _validate_identifier("artifact_version", self.artifact_version)
@@ -598,6 +621,7 @@ class MethodSpec:
             payload_decoder=self.payload_decoder,
             token_selector=self.token_selector,
             token_recomputer=self.token_recomputer,
+            prefix_coverage=self.prefix_coverage,
         )
 
 
@@ -709,6 +733,7 @@ def validate_registered_reuse_plan(
                 "payload_decoder",
                 "token_selector",
                 "token_recomputer",
+                "prefix_coverage",
             )
             if getattr(reuse_plan, field_name) != getattr(expected_plan, field_name)
         )
@@ -742,6 +767,8 @@ def validate_registered_reuse_plan(
             != expected_plan.artifact_format.version
         ):
             identity_mismatches.append("artifact_format_version")
+        if (artifact_identity.adapter is not None) != method.requires_adapter_identity:
+            identity_mismatches.append("adapter")
         if identity_mismatches:
             raise ValueError(
                 "artifact identity does not match registered method contract: "
@@ -806,17 +833,23 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         display_name="KV Packet",
         arm_id=DOCUMENT_KV_CACHE_ARM,
         connector_mode=CACHET_CONNECTOR_MODE,
-        pre_rope=False,
+        pre_rope=True,
         selective_recompute=False,
-        implemented=False,
+        implemented=True,
         lifecycle=MethodLifecycle(
-            code_status=MethodCodeStatus.PLANNED,
+            code_status=MethodCodeStatus.RUNNABLE,
             upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
         ),
+        generator_factory="document_kv_cache.kv_packet:build_kv_packet_chunk_generator",
+        handoff_topology=PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY,
+        prefix_coverage=PrefixCoverage.COMPLETE,
+        requires_adapter_identity=True,
         description=(
-            "Planned: no executable Cachet implementation is present. Pin and "
-            "reproduce the upstream implementation before defining the artifact, "
-            "positioning, and serving contracts."
+            "Reuse pre-RoPE KV computed alone for the preamble and for each document "
+            "wrapped in trained header and trailer vectors. Each adapter slot is one "
+            "placeholder token in the served prompt, and the engine must load every "
+            "cached slot, so vLLM never embeds a placeholder. vLLM only; SGLang is "
+            "not supported yet."
         ),
     ),
     MethodSpec(

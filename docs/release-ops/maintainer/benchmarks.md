@@ -466,7 +466,8 @@ local path with the payload cache disabled; other loads keep the serial path.
 `DOCUMENT_KV_PARTIAL_LOAD_FRACTION` (default 1) loads only that fraction of each
 matched document prefix, in whole blocks, and leaves the rest for vLLM to
 recompute. Recomputed tokens attend across the full prompt, so a partial load is
-a different method for answer quality.
+a different method for answer quality. Complete-prefix methods such as KV Packet
+refuse a fraction below 1.
 
 A full load reads and verifies all of the payload's bytes under every strategy
 (from the layer-major copy for `layerwise`), including the tail past the last
