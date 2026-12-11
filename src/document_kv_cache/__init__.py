@@ -163,6 +163,7 @@ _DOCUMENT_ROOT_EXPORTS = {
     'TokenRecomputePolicy': ('document_kv_cache.reuse_contract', 'TokenRecomputePolicy'),
     'RuntimeOperationPhase': ('document_kv_cache.reuse_contract', 'RuntimeOperationPhase'),
     'RuntimeOperationDescriptor': ('document_kv_cache.reuse_contract', 'RuntimeOperationDescriptor'),
+    'PrefixCoverage': ('document_kv_cache.reuse_contract', 'PrefixCoverage'),
     'RuntimeOperationRequest': ('document_kv_cache.reuse_contract', 'RuntimeOperationRequest'),
     'RuntimeOperationResult': ('document_kv_cache.reuse_contract', 'RuntimeOperationResult'),
     'RuntimeOperationHandler': ('document_kv_cache.reuse_contract', 'RuntimeOperationHandler'),

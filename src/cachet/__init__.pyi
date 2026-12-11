@@ -477,6 +477,7 @@ from document_kv_cache.reuse_contract import (
     PositionHandling as PositionHandling,
     ReusePlan as ReusePlan,
     RuntimeOperationDescriptor as RuntimeOperationDescriptor,
+    PrefixCoverage as PrefixCoverage,
     RuntimeOperationHandler as RuntimeOperationHandler,
     RuntimeOperationHandlerBinding as RuntimeOperationHandlerBinding,
     RuntimeOperationHandlerRegistry as RuntimeOperationHandlerRegistry,

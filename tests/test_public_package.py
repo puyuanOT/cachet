@@ -99,6 +99,7 @@ EXPECTED_DOCUMENT_ROOT_EXPORTS = (
     'TokenRecomputePolicy',
     'RuntimeOperationPhase',
     'RuntimeOperationDescriptor',
+    'PrefixCoverage',
     'RuntimeOperationRequest',
     'RuntimeOperationResult',
     'RuntimeOperationHandler',
