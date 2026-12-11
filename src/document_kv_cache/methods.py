@@ -811,7 +811,7 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         implemented=False,
         lifecycle=MethodLifecycle(
             code_status=MethodCodeStatus.PLANNED,
-            upstream_reproduction=UpstreamReproductionStatus.NOT_REPRODUCED,
+            upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
         ),
         description=(
             "Planned: no executable Cachet implementation is present. Pin and "

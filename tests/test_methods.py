@@ -144,13 +144,13 @@ def test_infoflow_builds_on_pre_rope():
     assert spec.implemented is False
 
 
-def test_kv_packet_is_a_fail_closed_placeholder():
+def test_kv_packet_is_a_fail_closed_placeholder_with_a_reproduced_upstream():
     spec = method_spec(CacheGenerationMethod.KV_PACKET)
     assert spec.implemented is False
     assert spec.generator_factory is None
     assert spec.lifecycle == MethodLifecycle(
         code_status=MethodCodeStatus.PLANNED,
-        upstream_reproduction=UpstreamReproductionStatus.NOT_REPRODUCED,
+        upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
     )
     with pytest.raises(NotImplementedError, match="kv_packet"):
         spec.require_implemented()
