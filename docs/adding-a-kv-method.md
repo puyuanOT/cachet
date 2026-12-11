@@ -175,6 +175,12 @@ Use the same order for team experiments:
 9. optimize only after the integrated result is functionally and statistically
    comparable with the reproduced reference.
 
+KV Packet's step 1 is recorded in
+[`benchmarks/appendix/kv-packet-upstream-reproduction/`](../benchmarks/appendix/kv-packet-upstream-reproduction/).
+It has the pass criteria committed before the runs, the sanitized per-example
+evidence, and a script that recomputes the decision behind
+`upstream_reproduction`.
+
 Keep Databricks tokens and workspace identifiers in the approved secret store.
 Generated payloads, raw prompts, service responses, and local run records stay
 under ignored scratch paths. Only sanitized identity, telemetry, statistics,

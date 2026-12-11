@@ -9,8 +9,8 @@ and native GPU KV blocks.
 - `src/document_kv_cache/` is the implementation; `src/cachet/` is the branded
   re-export facade; `src/vllm_kv_injection/` and `src/sglang_kv_injection/` are
   the vendored engine adapters.
-- `benchmarks/` holds sealed published results; `databricks/` holds Asset
-  Bundle templates.
+- `benchmarks/` holds sealed published results and upstream-reproduction
+  evidence; `databricks/` holds Asset Bundle templates.
 - Python 3.11 or 3.12 and Poetry 2.4.1. Direct dependencies are exact pins in
   `pyproject.toml`; keep `poetry.lock` in sync.
 - vLLM and SGLang are not project dependencies; serving runtimes run in
