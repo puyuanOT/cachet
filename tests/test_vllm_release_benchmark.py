@@ -300,7 +300,7 @@ def _metadata() -> dict[str, object]:
     return {
         "vllm_version_installed": "0.30.0",
         "transformers_version_installed": "5.24.0",
-        "document_kv_cache_version_installed": "0.3.0",
+        "document_kv_cache_version_installed": "0.3.1",
         "torch_version_installed": "2.12.1",
     }
 
