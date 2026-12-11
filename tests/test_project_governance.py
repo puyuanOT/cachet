@@ -1027,6 +1027,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/kv-packet-quality-v2-canary/README.md",
         "appendix/kv-packet-quality-v2-canary/kvp_canary.py",
         "appendix/kv-packet-quality-v2-canary/kvp_canary_job.py",
+        "appendix/kv-packet-quality-v2-canary/verify_canary.py",
         "verify_sealed_records.py",
     }
     expected_directories = {
