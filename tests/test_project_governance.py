@@ -1025,6 +1025,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/kv-packet-upstream-reproduction/kvp_repro_job.py",
         "appendix/kv-packet-upstream-reproduction/verify_reproduction.py",
         "appendix/kv-packet-quality-v2-canary/README.md",
+        "appendix/kv-packet-quality-v2-canary/kv-packet-quality-v2-canary.json",
         "appendix/kv-packet-quality-v2-canary/kvp_canary.py",
         "appendix/kv-packet-quality-v2-canary/kvp_canary_job.py",
         "appendix/kv-packet-quality-v2-canary/verify_canary.py",
