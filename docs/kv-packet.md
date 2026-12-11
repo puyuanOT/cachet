@@ -61,6 +61,25 @@ topology of one preamble segment plus one segment per document. Its reuse plan
 requires complete prefix coverage. Engine validation, a live canary, and
 publication evidence have not run.
 
+## Generating Artifacts
+
+The registered factory, `build_kv_packet_chunk_generator`, loads the model from
+the same `CACHET_TRANSFORMERS_*` variables as the Vanilla generator, plus:
+
+| Variable | Meaning |
+| --- | --- |
+| `CACHET_KV_PACKET_ADAPTER_PATH` | Upstream adapter file holding `header`, `trailer`, and `train_config` |
+| `CACHET_KV_PACKET_ADAPTER_SHA256` | Expected `kv_packet_adapter_digest`; the factory refuses other vectors |
+| `CACHET_KV_PACKET_ADAPTER_SOURCE` | Provenance recorded in the adapter identity, such as `repository@commit:path` |
+| `CACHET_KV_PACKET_PLACEHOLDER` | Placeholder string; optional |
+
+The placeholder defaults to Qwen3's `<|fim_pad|>`. The factory checks that the
+tokenizer maps it to one id. `generate_benchmark_handoff_bundles` with
+`cache_method="kv_packet"` and `segment_per_document=True` writes the preamble
+and wrapped document segments, and
+`benchmark_served_prompt(example, wrap_document=generator.wrap_text)` returns
+the prompt to serve with them.
+
 ## vLLM Serving
 
 Cachet normally injects only whole 16-token KV blocks and lets vLLM recompute
