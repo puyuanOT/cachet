@@ -1019,6 +1019,7 @@ def test_benchmark_surface_is_exactly_the_sealed_published_records():
         "appendix/vllm-0300-quality-v2/quality-v2-report.json",
         "appendix/vllm-0300-auxiliary-latency-rerun/README.md",
         "appendix/vllm-0300-auxiliary-latency-rerun/auxiliary-latency-rerun.json",
+        "appendix/kv-packet-upstream-reproduction/README.md",
         "verify_sealed_records.py",
     }
     expected_directories = {
@@ -1027,6 +1028,7 @@ def test_benchmark_surface_is_exactly_the_sealed_published_records():
         "appendix/vllm-0271-publication-v1",
         "appendix/vllm-0300-quality-v2",
         "appendix/vllm-0300-auxiliary-latency-rerun",
+        "appendix/kv-packet-upstream-reproduction",
     }
     assert {
         relative_path
