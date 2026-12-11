@@ -114,7 +114,7 @@ python benchmarks/appendix/kv-packet-upstream-reproduction/verify_reproduction.p
 ### R100 Against Upstream's Result Files
 
 F1 on upstream's 100-example configs. Parentheses give upstream's value and the
-difference.
+difference, computed before rounding.
 
 | Dataset | Full recompute | KV Packet | No recompute |
 | --- | ---: | ---: | ---: |
@@ -131,7 +131,8 @@ token.
 
 ### R500, The Decision Sample
 
-F1 on 500 examples per dataset, with 95% paired bootstrap intervals.
+F1 on 500 examples per dataset, with 95% paired bootstrap intervals. Differences
+are computed before rounding.
 
 | Dataset | Full recompute | KV Packet | No recompute | KV Packet − no recompute | KV Packet − full recompute |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -145,13 +146,15 @@ zero; the closest is MuSiQue at +0.096 [+0.059, +0.134].
 
 Against full recompute:
 - **HotpotQA:** KV Packet is level.
-- **MuSiQue and Biography:** KV Packet is about 0.10 lower, close to the gaps in
-  upstream's own 100-example results (0.130 and 0.133).
+- **MuSiQue and Biography:** KV Packet is 0.111 and 0.100 lower (0.109 and
+  0.137 in R100), close to the gaps in upstream's own 100-example results
+  (0.130 and 0.133).
 - **NIAH:** KV Packet is 0.181 lower, although upstream's 100 examples showed
-  parity (0.559 against 0.556). At 500 examples its precision (0.283 against
-  0.450) and its recall (0.572 against 0.739) are both lower. This does not
-  enter the criteria, but it is the main way these results differ from
-  upstream's.
+  parity (0.559 against 0.556). In R100 the gap is −0.123 [−0.281, +0.075],
+  which cannot rule out parity, but at 500 examples both KV Packet's precision
+  (0.284 against 0.450) and its recall (0.572 against 0.739) are lower. This
+  does not enter the criteria, but it is the main way these results differ
+  from upstream's.
 
 ### Criteria
 
@@ -166,16 +169,22 @@ Against full recompute:
 
 - **R500 against upstream's 100-example values:** every cell is within 0.075
   except NIAH KV Packet (−0.180).
-- **Determinism:** every R100 example scored identically in R500, in all 12
-  cells. That includes MuSiQue and NIAH, whose R500 ran on a `g6e.4xlarge`
-  instead of R100's `g6e.2xlarge`. The gaps from upstream's files therefore
-  come from the environment, not from run-to-run variation, and a rerun on
-  this hardware would repeat these numbers exactly.
+- **Determinism:** every R100 example's counts were identical in R500, in all
+  12 cells, with this environment (`pip freeze` SHA-256 `ed4fc12a…`, driver
+  580.196.07, L40S). That includes MuSiQue and NIAH, whose R500 ran on a
+  `g6e.4xlarge` instead of R100's `g6e.2xlarge`, with the same GPU. The gaps
+  from upstream's files are therefore systematic rather than run-to-run noise.
+  They may come from the environment or from code: upstream's Qwen3-4B result
+  files lack the `num_orig_tokens` and `num_wrapped_tokens` fields that the
+  pinned `run_eval.py` writes, and its MuSiQue results were committed before
+  its MuSiQue loader, so they predate the published code.
 - **Upstream's own TTFT measurement:** this is Transformers on an L40S, given
-  for reference only and not a Cachet serving latency. In R500, KV Packet
-  reached a first token in 0.05 s on every dataset. Full recompute took
-  0.04–0.17 s on the three QA datasets and 1.00 s on NIAH's roughly
-  8K-token contexts.
+  for reference only and not a Cachet serving latency. KV Packet's timer starts
+  after the document caches are built, so it covers their re-rotation and the
+  question's forward pass. Full recompute's timer covers prefill of the whole
+  prompt. In R500, KV Packet's first token took 0.05 s on every dataset; full
+  recompute's took 0.04–0.17 s on the three QA datasets and 1.00 s on NIAH's
+  roughly 8K-token contexts.
 
 ### Runs And Cost
 
@@ -196,7 +205,33 @@ All four jobs ran on driver 580.196.07 with torch 2.10.0+cu130, transformers
 with SHA-256
 `ed4fc12a31f1248f7cf57b74e1f591639c0c55f6165a1bc06811e1f592d5bf96`.
 
-Databricks marks the R100 and Biography R500 runs failed: Runtime 19.x runs
-Python tasks under IPython, which reports the job's final `SystemExit(0)` as an
-error. Their job status shows every config complete. The later jobs exit
-without raising and show success.
+Databricks marks the R100 and Biography R500 runs failed with the error
+`SystemExit: 0`: Runtime 19.x runs Python tasks under IPython, which reports the
+job's final `SystemExit(0)` as an error. Their job status shows every config
+complete. The later jobs exit without raising and show success.
+
+### Harness
+
+The two scripts that ran upstream's code are committed beside the record, and
+`verify_reproduction.py` checks their SHA-256 against it:
+
+- [`kvp_recorder.py`](kvp_recorder.py) runs upstream's `run_eval.py` with
+  `runpy` after wrapping the cache-combination function it calls for each
+  example. The wrapper returns upstream's result unchanged and records its
+  counts. It also replaces the answer post-processing callback with a wrapper
+  that calls the original and returns its result, so it can log the parsed
+  answer to the private output.
+- [`kvp_repro_job.py`](kvp_repro_job.py) is the Databricks job. It verifies the
+  upstream archive and the recorder by SHA-256, builds the virtualenv from
+  upstream's `requirements.txt`, snapshots the pinned model, writes the
+  configs, and runs the recorder for each dataset.
+
+Four versions of the job script ran. None changes how `run_eval.py` is invoked
+beyond which methods and output paths each work item uses:
+
+| SHA-256 prefix | Change | Runs |
+| --- | --- | --- |
+| `6cf772f3` | First version | R100 |
+| `db123656` | Adds `--methods` to run a subset of methods | Biography R500 |
+| `1cdda762` | Exits without `SystemExit(0)` on success | None (a capacity-failed attempt) |
+| `1e9717ff` (committed) | Adds `--parallel-gpus` and `--split-methods`, with per-item configs, records, and logs | MuSiQue, NIAH, and HotpotQA R500 |

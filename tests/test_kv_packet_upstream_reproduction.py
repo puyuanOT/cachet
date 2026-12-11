@@ -72,3 +72,19 @@ def test_verifier_rejects_altered_counts_and_decisions():
     unsealed = copy.deepcopy(record)
     unsealed["setting"]["hardware"]["gpu"] = "other"
     assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap=False)
+
+    restated = copy.deepcopy(record)
+    restated["criteria"]["agreement_with_upstream"]["tolerance"] = 0.2
+    restated["closed_record_sha256"] = verifier.closed_sha256(restated)
+    assert "criteria differ from the values derived from the runs" in verifier.verify(restated, bootstrap=False)
+
+
+def test_verifier_checks_the_committed_harness(tmp_path):
+    verifier = _verifier()
+    for name in ("kvp_recorder.py", "kvp_repro_job.py"):
+        (tmp_path / name).write_bytes((EVIDENCE_DIR / name).read_bytes())
+    assert verifier.verify(_record(), bootstrap=False, harness_dir=tmp_path) == []
+    (tmp_path / "kvp_recorder.py").write_text("# edited\n", encoding="utf-8")
+    assert "kvp_recorder.py does not match the recorded SHA-256" in verifier.verify(
+        _record(), bootstrap=False, harness_dir=tmp_path
+    )

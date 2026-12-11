@@ -897,7 +897,7 @@ def test_sealed_record_checker_rejects_tampered_records_and_regions(tmp_path):
     ]
 
 
-def test_benchmark_surface_is_exactly_the_sealed_published_records():
+def test_benchmark_surface_is_exactly_the_published_records():
     from document_kv_cache.quality_v2 import (
         validate_quality_v2_readme_region,
         validate_quality_v2_report_record,
@@ -1021,6 +1021,8 @@ def test_benchmark_surface_is_exactly_the_sealed_published_records():
         "appendix/vllm-0300-auxiliary-latency-rerun/auxiliary-latency-rerun.json",
         "appendix/kv-packet-upstream-reproduction/README.md",
         "appendix/kv-packet-upstream-reproduction/kv-packet-upstream-reproduction.json",
+        "appendix/kv-packet-upstream-reproduction/kvp_recorder.py",
+        "appendix/kv-packet-upstream-reproduction/kvp_repro_job.py",
         "appendix/kv-packet-upstream-reproduction/verify_reproduction.py",
         "verify_sealed_records.py",
     }
