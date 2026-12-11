@@ -12,10 +12,21 @@ from document_kv_cache.benchmark_runner import load_benchmark_jsonl
 from document_kv_cache.benchmarks import benchmark_cache_prefix_segments, benchmark_served_prompt
 from document_kv_cache.engine_adapters import ServingBackend, read_engine_adapter_request_json
 from document_kv_cache.engine_protocol import KVKeyPositionEncoding, KVLayout, KVStorageLayout
-from document_kv_cache.kv_packet import KVPacketAdapter, KVPacketChunkGenerator, kv_packet_adapter_digest
+from document_kv_cache.kv_packet import (
+    KVPacketAdapter,
+    KVPacketChunkGenerator,
+    compute_document_kv,
+    kv_packet_adapter_digest,
+)
 from document_kv_cache.models import CacheGenerationMethod
 from document_kv_cache.rope import apply_rope_to_keys
 from document_kv_cache.transformers_generator import TransformersKVChunkGenerator
+from vllm_kv_injection.vllm_dynamic_connector import DocumentKVConnector
+from vllm_kv_injection.vllm_native_provider import (
+    DOCUMENT_KV_HANDOFF_JSON_PARAM,
+    DocumentKVNativeProvider,
+    build_document_kv_provider,
+)
 
 torch = pytest.importorskip("torch")
 
@@ -228,3 +239,144 @@ def load_benchmark_jsonl_from_record(tmp_path, record):
     path = tmp_path / "example.jsonl"
     path.write_text(json.dumps(record) + "\n", encoding="utf-8")
     return load_benchmark_jsonl(path)[0]
+
+
+class _Blocks:
+    def __init__(self, block_ids: list[int]) -> None:
+        self.block_ids = block_ids
+
+    def get_block_ids(self):
+        return (self.block_ids,)
+
+
+def _scheduler_output(request_id: str, block_ids: list[int]):
+    return SimpleNamespace(
+        scheduled_new_reqs=[SimpleNamespace(req_id=request_id, block_ids=(block_ids,))],
+        scheduled_cached_reqs=SimpleNamespace(req_ids=[], new_block_ids=[]),
+    )
+
+
+def _slot(layer, block_id: int, offset: int):
+    return layer[block_id, :, offset, :HEAD_DIM], layer[block_id, :, offset, HEAD_DIM:]
+
+
+class _Served:
+    """A generated KV Packet handoff plus the vLLM request that serves it."""
+
+    def __init__(self, tmp_path, model, *, suffix_ids: tuple[int, ...] = ()) -> None:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        self.generator = _generator(model)
+        result, self.example = _generate_handoff(tmp_path, self.generator)
+        self.entry = result.manifest.entries[0]
+        self.served_ids = PlaceholderTokenizer().ids(
+            benchmark_served_prompt(self.example, wrap_document=self.generator.wrap_text)
+        )
+        record = read_engine_adapter_request_json(self.entry.handoff_json, expected_backend=ServingBackend.VLLM)
+        self.segments = record["handle"]["segments"]
+        self.total = sum(segment["token_count"] for segment in self.segments)
+        prompt = [*self.served_ids, *suffix_ids]
+        self.request = SimpleNamespace(
+            request_id=self.entry.request_id,
+            num_tokens=len(prompt),
+            prompt_token_ids=prompt,
+            kv_transfer_params={DOCUMENT_KV_HANDOFF_JSON_PARAM: self.entry.handoff_json},
+        )
+        block_count = -(-self.total // BLOCK_SIZE)
+        self.block_ids = list(range(3, 3 + block_count))
+        self.layers = {
+            f"model.layers.{index}.self_attn.attn": torch.zeros((3 + block_count + 2, 1, BLOCK_SIZE, 2 * HEAD_DIM))
+            for index in range(LAYERS)
+        }
+
+    def load(self, connector: DocumentKVConnector, *, computed: int = 0) -> object:
+        assert connector.get_num_new_matched_tokens(self.request, computed) == (self.total - computed, False)
+        connector.update_state_after_alloc(self.request, _Blocks(self.block_ids), self.total - computed)
+        meta = connector.build_connector_meta(_scheduler_output(self.request.request_id, self.block_ids))
+        connector.register_kv_caches(self.layers)
+        connector.bind_connector_metadata(meta)
+        connector.start_load_kv(SimpleNamespace())
+        return meta
+
+    def expected_slots(self, model):
+        """Each segment's KV computed alone, keys rotated to their absolute positions."""
+
+        tokenizer = PlaceholderTokenizer()
+        keys: list[list[object]] = [[] for _ in range(LAYERS)]
+        values: list[list[object]] = [[] for _ in range(LAYERS)]
+        start = 0
+        for segment in benchmark_cache_prefix_segments(self.example, wrap_document=self.generator.wrap_text):
+            document_ids, wrapped = self.generator.document_token_ids(tokenizer.ids(segment[1]))
+            kv = compute_document_kv(
+                model,
+                torch.tensor(document_ids),
+                adapter=self.generator.adapter if wrapped else None,
+            )
+            for layer, (key, value) in enumerate(zip(kv.keys_at(start), kv.values, strict=True)):
+                keys[layer].append(key[0])
+                values[layer].append(value[0])
+            start += kv.slot_count
+        assert start == self.total
+        return [torch.cat(layer) for layer in keys], [torch.cat(layer) for layer in values]
+
+
+def test_vllm_injects_every_kv_packet_slot_through_the_partial_final_block(tmp_path, model):
+    served = _Served(tmp_path, model)
+    assert served.total % BLOCK_SIZE != 0
+    assert served.served_ids[served.total - TRAILER : served.total] == [PLACEHOLDER_ID] * TRAILER
+    connector = DocumentKVConnector(provider=DocumentKVNativeProvider())
+
+    served.load(connector)
+
+    expected_keys, expected_values = served.expected_slots(model)
+    for layer_index, layer in enumerate(served.layers.values()):
+        for position in range(served.total):
+            key, value = _slot(layer, served.block_ids[position // BLOCK_SIZE], position % BLOCK_SIZE)
+            assert torch.allclose(key[0], expected_keys[layer_index][position], atol=1e-5), position
+            assert torch.equal(value[0], expected_values[layer_index][position]), position
+        tail_block = served.block_ids[-1]
+        assert not layer[tail_block, :, served.total % BLOCK_SIZE :].any()
+
+
+def test_vllm_rejects_kv_packet_requests_that_vllm_would_have_to_compute(tmp_path, model, monkeypatch):
+    served = _Served(tmp_path / "suffix", model, suffix_ids=(PLACEHOLDER_ID,))
+    with pytest.raises(ValueError, match="placeholder after the cached prefix"):
+        DocumentKVConnector(provider=DocumentKVNativeProvider()).get_num_new_matched_tokens(served.request, 0)
+
+    served = _Served(tmp_path / "guards", model)
+    with pytest.raises(ValueError, match="kv_load_failure_policy='fail'"):
+        DocumentKVNativeProvider(kv_load_failure_policy="recompute").get_num_new_matched_tokens(served.request, 0)
+    with pytest.raises(ValueError, match="block-aligned local prefix"):
+        DocumentKVNativeProvider().get_num_new_matched_tokens(served.request, 3)
+    provider = DocumentKVNativeProvider()
+    assert provider.get_num_new_matched_tokens(served.request, BLOCK_SIZE) == (served.total - BLOCK_SIZE, False)
+    with pytest.raises(ValueError, match="through its last slot"):
+        provider.update_state_after_alloc(served.request, _Blocks(served.block_ids), served.total - BLOCK_SIZE - 1)
+    monkeypatch.setenv("DOCUMENT_KV_PARTIAL_LOAD_FRACTION", "0.5")
+    with pytest.raises(ValueError, match="DOCUMENT_KV_PARTIAL_LOAD_FRACTION=1"):
+        DocumentKVNativeProvider().get_num_new_matched_tokens(served.request, 0)
+
+
+def test_provider_factory_reads_the_vllm_kv_load_failure_policy():
+    def config(policy):
+        return SimpleNamespace(kv_transfer_config=SimpleNamespace(kv_load_failure_policy=policy))
+
+    assert build_document_kv_provider(vllm_config=config("recompute"), extra_config={}).kv_load_failure_policy == "recompute"
+    assert build_document_kv_provider(vllm_config=config("fail"), extra_config={}).kv_load_failure_policy == "fail"
+    assert build_document_kv_provider(vllm_config=None, extra_config={}).kv_load_failure_policy is None
+
+
+def test_vllm_injects_a_preempted_kv_packet_request_again(tmp_path, model):
+    served = _Served(tmp_path, model)
+    connector = DocumentKVConnector(provider=DocumentKVNativeProvider())
+    first = served.load(connector)
+    assert first.reset_request_ids == ()
+    for layer in served.layers.values():
+        layer.zero_()
+
+    resumed = served.load(connector)
+
+    assert resumed.reset_request_ids == (served.request.request_id,)
+    expected_keys, _ = served.expected_slots(model)
+    first_layer = next(iter(served.layers.values()))
+    key, _ = _slot(first_layer, served.block_ids[-1], (served.total - 1) % BLOCK_SIZE)
+    assert torch.allclose(key[0], expected_keys[0][served.total - 1], atol=1e-5)
