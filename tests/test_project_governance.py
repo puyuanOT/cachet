@@ -1024,6 +1024,11 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/kv-packet-upstream-reproduction/kvp_recorder.py",
         "appendix/kv-packet-upstream-reproduction/kvp_repro_job.py",
         "appendix/kv-packet-upstream-reproduction/verify_reproduction.py",
+        "appendix/kv-packet-quality-v2-canary/README.md",
+        "appendix/kv-packet-quality-v2-canary/kv-packet-quality-v2-canary.json",
+        "appendix/kv-packet-quality-v2-canary/kvp_canary.py",
+        "appendix/kv-packet-quality-v2-canary/kvp_canary_job.py",
+        "appendix/kv-packet-quality-v2-canary/verify_canary.py",
         "verify_sealed_records.py",
     }
     expected_directories = {
@@ -1033,6 +1038,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/vllm-0300-quality-v2",
         "appendix/vllm-0300-auxiliary-latency-rerun",
         "appendix/kv-packet-upstream-reproduction",
+        "appendix/kv-packet-quality-v2-canary",
     }
     assert {
         relative_path

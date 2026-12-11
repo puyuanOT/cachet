@@ -41,6 +41,7 @@ _PUBLIC_SUBMODULES = frozenset(
         "engine_probe",
         "engine_protocol",
         "github_governance",
+        "kv_packet",
         "kvpack",
         "live_server",
         "manifest",

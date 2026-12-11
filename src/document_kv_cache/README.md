@@ -102,6 +102,9 @@ records, and CLI targets.
 - `github_governance.py` emits GitHub repository visibility, branch
   protection, merge-settings, auto-merge, and merged-branch cleanup status
   records for release-readiness evidence.
+- `kv_packet.py` loads upstream KV Packet adapter files and computes one
+  document's pre-RoPE KV with or without the adapter's header and trailer
+  vectors; it defines no artifact or serving contract yet.
 - `kvpack.py` writes and reads packed KV shard byte ranges.
 - `live_server.py` owns the one-request live smoke check against an existing
   OpenAI-compatible serving endpoint, including validated Cachet handoff params
