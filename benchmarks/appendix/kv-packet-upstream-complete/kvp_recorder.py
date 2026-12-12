@@ -16,11 +16,16 @@ examples before the start are generated and dropped. Upstream's generators draw
 from seeded random state as they go, so generating the earlier examples keeps
 the shard identical to the same positions of an unsharded run. Record indices
 count from the start of the dataset.
+
+run_eval.py raises on an example without documents, which stops the whole
+config, so the recorder skips such examples in every method and writes a
+``skipped`` row for each.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import itertools
 import json
@@ -54,21 +59,38 @@ def main() -> int:
     import kv_packet.dataset as dataset
 
     original_get_ret_eval_generator = dataset.get_ret_eval_generator
+    records_path = Path(args.records)
+    records_path.parent.mkdir(parents=True, exist_ok=True)
+    records = records_path.open("a", encoding="utf-8")
+    # run_eval evaluates entries in the order the generator yields them.
+    yielded_indices: collections.deque[int] = collections.deque()
+    skipped_indices: set[int] = set()
 
     def get_ret_eval_generator(**kwargs):
         if kwargs["num_samples"] <= args.example_start:
             raise SystemExit("num_samples must exceed --example-start")
-        return itertools.islice(original_get_ret_eval_generator(**kwargs), args.example_start, None)
+        yielded_indices.clear()
+        entries = itertools.islice(original_get_ret_eval_generator(**kwargs), args.example_start, None)
+
+        def evaluable():
+            for index, entry in enumerate(entries, start=args.example_start):
+                # run_eval raises on an entry without documents, which would stop the whole config.
+                if len(entry["documents"]) == 0:
+                    if index not in skipped_indices:
+                        skipped_indices.add(index)
+                        records.write(json.dumps({"dataset": args.dataset, "index": index, "skipped": "no documents"}) + "\n")
+                        records.flush()
+                    continue
+                yielded_indices.append(index)
+                yield entry
+
+        return evaluable()
 
     dataset.get_ret_eval_generator = get_ret_eval_generator
     original_get_cache_comb_func = cache_comb.get_cache_comb_func
-    records_path = Path(args.records)
-    records_path.parent.mkdir(parents=True, exist_ok=True)
-    records = records_path.open("a", encoding="utf-8")
 
     def get_cache_comb_func(method: str):
         func = original_get_cache_comb_func(method)
-        counter = {"index": args.example_start}
 
         def recorded(**kwargs):
             captured: dict[str, str] = {}
@@ -91,7 +113,7 @@ def main() -> int:
                     {
                         "dataset": args.dataset,
                         "method": method,
-                        "index": counter["index"],
+                        "index": yielded_indices.popleft(),
                         "example_sha256": _sha256_json(
                             [kwargs["preamble"], documents, kwargs["task_prompt"], kwargs["answer"]]
                         ),
@@ -111,7 +133,6 @@ def main() -> int:
                 + "\n"
             )
             records.flush()
-            counter["index"] += 1
             return result
 
         return recorded

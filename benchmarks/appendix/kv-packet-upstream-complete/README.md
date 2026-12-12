@@ -95,3 +95,25 @@ Shards reserve cluster-hours under the reproduction's ledger workload,
 `0-500` shards run last; if they would push the workload past its cap, their
 counts come from R500 instead, which used the same code and environment, and
 this README will say so.
+
+## Amendment Before Results (2026-12-11)
+
+The first shard to finish, HotpotQA `2500-3000`, failed: upstream's
+`run_eval.py` raises `No documents retrieved for the query` on example 2572,
+which has no paragraphs, and that stops the whole config. Ten of the 7,405
+HotpotQA examples have no documents, at positions 2148, 2572, 3321, 4884, 5449,
+5526, 5601, 5685, 6301, and 6972; MuSiQue, NIAH, and Biography have none. No
+method can score them with upstream's code, so:
+
+- the recorder now skips an example without documents in every method and
+  writes a `skipped` row for it, and HotpotQA's complete scored set is 7,395
+  examples, with the ten listed in the record;
+- the shards whose ranges hold one of them (`2000-2500`, `2500-3000`,
+  `3000-3500`, `4500-5000`, and the four from `5000-5500` to `6500-7000`) run
+  with the new recorder, and shards that had already started on ranges
+  without one keep the first recorder, whose output for those ranges is the
+  same. The record names the recorder each shard used.
+
+On CPU, a shard `2146-2150` recorded positions 2146, 2147, and 2149 with the same
+input hashes as an unsharded run and one `skipped` row for 2148. No F1 had been
+computed when this amendment was made.
