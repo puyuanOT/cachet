@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from document_kv_cache.artifact_identity import (
+    AdapterIdentity,
     ArtifactIdentity,
     UNRESOLVED_IDENTITY,
     method_config_digest,
@@ -194,8 +195,11 @@ class CacheBuildConfig:
     artifact_format_id: str = "raw_kv"
     artifact_format_version: str = "1"
     runtime_kv_dtype: str | None = None
+    adapter_identity: AdapterIdentity | None = None
 
     def __post_init__(self) -> None:
+        if self.adapter_identity is not None and not isinstance(self.adapter_identity, AdapterIdentity):
+            raise TypeError("adapter_identity must be an AdapterIdentity or None")
         cache_method = _cache_generation_method(self.cache_method)
         object.__setattr__(self, "cache_method", cache_method)
         method_version = self.method_version
@@ -304,6 +308,7 @@ class CacheBuildConfig:
             artifact_format_id=self.artifact_format_id,
             artifact_format_version=self.artifact_format_version,
             runtime_kv_dtype=self.runtime_kv_dtype,
+            adapter=self.adapter_identity,
         )
 
 
@@ -897,6 +902,7 @@ class DocumentKVWorkflow:
                 "artifact_format_id": config.artifact_format_id,
                 "artifact_format_version": config.artifact_format_version,
                 "runtime_kv_dtype": config.runtime_kv_dtype,
+                "adapter": config.adapter_identity,
             }
             identity_mismatches = [
                 name

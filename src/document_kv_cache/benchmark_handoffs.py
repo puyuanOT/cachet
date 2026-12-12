@@ -8,7 +8,7 @@ import importlib
 import json
 import math
 import string
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,7 +36,7 @@ from document_kv_cache.benchmarks import (
     benchmark_cache_artifact_stem,
     benchmark_cache_request,
     benchmark_cache_source_document,
-    build_prompt_parts,
+    benchmark_served_prompt,
     validate_v1_dataset,
 )
 from document_kv_cache.engine_protocol import (
@@ -55,7 +55,7 @@ from document_kv_cache.engine_adapters import (
     validate_engine_adapter_request_record,
     vllm_adapter_spec,
 )
-from document_kv_cache.reuse_contract import ArtifactEncoding, RuntimeOperationHandlerRegistry
+from document_kv_cache.reuse_contract import ArtifactEncoding, PrefixCoverage, RuntimeOperationHandlerRegistry
 from document_kv_cache.engine_probe import _validate_local_payload_uri, write_engine_adapter_handoff_bundle
 from document_kv_cache.manifest import InMemoryManifestStore
 from document_kv_cache.model_profiles import layout_for_model
@@ -65,6 +65,7 @@ from document_kv_cache.models import (
 )
 from document_kv_cache.methods import (
     CACHET_ARTIFACT_EXECUTION,
+    PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY,
     MethodRegistry,
     default_method_registry,
 )
@@ -512,6 +513,16 @@ def generate_benchmark_handoff_bundles(
     )
 
     _validate_generator(generator)
+    wrap_document = None
+    if method.handoff_topology == PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY:
+        wrap_document = getattr(generator, "wrap_text", None)
+        if not callable(wrap_document):
+            raise TypeError(
+                f"Method {method.method_id!r} needs a generator with wrap_text for its document segments"
+            )
+    adapter_identity = getattr(generator, "adapter_identity", None) if method.requires_adapter_identity else None
+    if method.requires_adapter_identity and adapter_identity is None:
+        raise ValueError(f"Method {method.method_id!r} needs a generator with an adapter_identity")
     if not isinstance(layout, KVLayout):
         raise TypeError("layout must be a KVLayout")
     layout.validate()
@@ -625,6 +636,7 @@ def generate_benchmark_handoff_bundles(
         artifact_format_id=method.artifact_format.format_id,
         artifact_format_version=method.artifact_format.version,
         runtime_kv_dtype=layout.dtype,
+        adapter_identity=adapter_identity,
     )
     if config.storage_layout != layout.storage_layout:
         raise ValueError("storage_layout must match layout.storage_layout")
@@ -650,6 +662,7 @@ def generate_benchmark_handoff_bundles(
             prefix=prefix,
             segment_per_document=segment_per_document,
             scorer=scorer,
+            wrap_document=wrap_document,
         )
         for example, scorer in zip(examples, example_scorers, strict=True)
     )
@@ -662,7 +675,7 @@ def generate_benchmark_handoff_bundles(
         _validate_handoff_source_token_composition(
             generator,
             source_document=source_document,
-            logical_prompt=build_prompt_parts(example, scorer=scorer).prefill_prompt,
+            logical_prompt=benchmark_served_prompt(example, scorer=scorer, wrap_document=wrap_document),
             dataset=example.dataset,
             example_id=example.example_id,
         )
@@ -677,6 +690,7 @@ def generate_benchmark_handoff_bundles(
         prefix=prefix,
         segment_per_document=segment_per_document,
         scorers=example_scorers,
+        wrap_document=wrap_document,
     )
     _validate_bundle_output_artifact_paths(
         bundle_targets,
@@ -698,10 +712,15 @@ def generate_benchmark_handoff_bundles(
             source_document=source_document,
             page_size=sglang_hicache_page_size,
         )
-        runtime_prefix_text = _runtime_prefix_text_for_handoff(
-            generator,
-            layout=layout,
-            source_document=source_document,
+        # A complete-coverage method leaves no cached tail for the engine to recompute.
+        runtime_prefix_text = (
+            ""
+            if method.prefix_coverage == PrefixCoverage.COMPLETE
+            else _runtime_prefix_text_for_handoff(
+                generator,
+                layout=layout,
+                source_document=source_document,
+            )
         )
         runtime_metadata.append(
             (sglang_page_keys, runtime_prefix_text)
@@ -1780,6 +1799,7 @@ def _benchmark_handoff_bundle_targets(
     prefix: str,
     segment_per_document: bool = False,
     scorers: Sequence[DatasetScorer | None] | None = None,
+    wrap_document: Callable[[str], str] | None = None,
 ) -> tuple[_BenchmarkHandoffBundleTarget, ...]:
     targets: list[_BenchmarkHandoffBundleTarget] = []
     resolved_scorers = (
@@ -1799,6 +1819,7 @@ def _benchmark_handoff_bundle_targets(
             prefix=prefix,
             segment_per_document=segment_per_document,
             scorer=scorer,
+            wrap_document=wrap_document,
         )
         targets.append(
             _BenchmarkHandoffBundleTarget(

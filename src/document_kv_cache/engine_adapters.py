@@ -35,6 +35,7 @@ from document_kv_cache.reuse_contract import (
     ArtifactEncoding,
     PayloadDecodeStage,
     PositionHandling,
+    PrefixCoverage,
     ReusePlan,
     RuntimeOperationHandlerRegistry,
     RuntimeOperationPhase,
@@ -260,6 +261,9 @@ class EngineAdapterSpec:
     supported_token_recompute_policies: tuple[TokenRecomputePolicy, ...] = (
         TokenRecomputePolicy.NONE,
     )
+    supported_prefix_coverages: tuple[PrefixCoverage, ...] = (
+        PrefixCoverage.BLOCK_ALIGNED,
+    )
     supported_storage_layouts: tuple[KVStorageLayout, ...] = tuple(
         KVStorageLayout
     )
@@ -325,6 +329,15 @@ class EngineAdapterSpec:
             self,
             "supported_token_recompute_policies",
             recompute_policies,
+        )
+        object.__setattr__(
+            self,
+            "supported_prefix_coverages",
+            _nonempty_unique_enum_tuple(
+                self.supported_prefix_coverages,
+                PrefixCoverage,
+                field_name="supported_prefix_coverages",
+            ),
         )
         storage_layouts = _nonempty_unique_enum_tuple(
             self.supported_storage_layouts,
@@ -501,6 +514,10 @@ class EngineAdapterSpec:
             unsupported.append(
                 "token recompute policy "
                 f"{reuse_plan.token_recompute_policy.value!r}"
+            )
+        if reuse_plan.prefix_coverage not in self.supported_prefix_coverages:
+            unsupported.append(
+                f"prefix coverage {reuse_plan.prefix_coverage.value!r}"
             )
         if unsupported:
             raise ValueError(
@@ -1069,6 +1086,10 @@ def vllm_adapter_spec() -> EngineAdapterSpec:
             "External adapter reserves vLLM KV-cache blocks, imports or maps the "
             "materialized document KV payload into those blocks, then schedules "
             "decode through the vLLM scheduler."
+        ),
+        supported_prefix_coverages=(
+            PrefixCoverage.BLOCK_ALIGNED,
+            PrefixCoverage.COMPLETE,
         ),
         supported_storage_layouts=(
             KVStorageLayout.SEPARATE_KEY_VALUE,

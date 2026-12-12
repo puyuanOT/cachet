@@ -178,6 +178,7 @@ __all__ = [
     "build_prefill_prompt",
     "build_cache_prefix_text",
     "build_cache_suffix_text",
+    "benchmark_served_prompt",
     "benchmark_cache_artifact_stem",
     "benchmark_cache_document_id",
     "benchmark_cache_source_document",
@@ -1525,10 +1526,14 @@ def _cache_prefix_chunk_id(index: int) -> str:
     return f"{BENCHMARK_CACHE_PREFIX_CHUNK_ID}-{index}"
 
 
+_CACHE_PREAMBLE_CHUNK_ID = f"{BENCHMARK_CACHE_PREFIX_CHUNK_ID}-preamble"
+
+
 def benchmark_cache_prefix_segments(
     example: BenchmarkExample,
     *,
     scorer: DatasetScorer | None = None,
+    wrap_document: Callable[[str], str] | None = None,
 ) -> tuple[tuple[str, str], ...]:
     """Tile the exact cache-prefix text into one contiguous ``(chunk_id, text)`` per document.
 
@@ -1538,27 +1543,65 @@ def benchmark_cache_prefix_segments(
     logical prompt before an artifact can be written. The leading system prompt +
     "Documents:" header rides on the first document's segment. Falls back to a single
     segment when there is one document or the per-document offsets cannot be located.
+
+    With ``wrap_document`` (KV Packet) the leading text becomes its own preamble
+    segment and every document segment is passed through ``wrap_document``, so the
+    texts concatenate to the served prefix instead. Every document must be located.
     """
 
     benchmark_example = _benchmark_example(example)
     prefix = build_cache_prefix_text(benchmark_example, scorer=scorer)
     documents = benchmark_example.documents
-    if len(documents) <= 1:
+    if len(documents) <= 1 and wrap_document is None:
         return ((BENCHMARK_CACHE_PREFIX_CHUNK_ID, prefix),)
     starts: list[int] = []
     cursor = 0
-    for document in documents:
+    for document_index, document in enumerate(documents):
         formatted = _format_document(document)
         index = prefix.find(formatted, cursor)
         if index < 0:
+            if wrap_document is not None:
+                raise ValueError(
+                    f"document {document_index} of {benchmark_example.dataset}/"
+                    f"{benchmark_example.example_id} is not in its cache prefix"
+                )
             return ((BENCHMARK_CACHE_PREFIX_CHUNK_ID, prefix),)
         starts.append(index)
         cursor = index + len(formatted)
+    if wrap_document is not None:
+        if starts[0] == 0:
+            raise ValueError("a wrapped cache prefix needs a preamble before its first document")
+        bounds = [*starts, len(prefix)]
+        return (
+            (_CACHE_PREAMBLE_CHUNK_ID, prefix[: starts[0]]),
+            *(
+                (_cache_prefix_chunk_id(i), wrap_document(prefix[bounds[i] : bounds[i + 1]]))
+                for i in range(len(documents))
+            ),
+        )
     bounds = [0, *starts[1:], len(prefix)]
     return tuple(
         (_cache_prefix_chunk_id(i), prefix[bounds[i] : bounds[i + 1]])
         for i in range(len(documents))
     )
+
+
+def benchmark_served_prompt(
+    example: BenchmarkExample,
+    *,
+    scorer: DatasetScorer | None = None,
+    wrap_document: Callable[[str], str] | None = None,
+) -> str:
+    """Return the prompt a serving engine sees for this example.
+
+    Without ``wrap_document`` this is the logical prefill prompt. With it, the
+    cache prefix is replaced by its preamble and wrapped document segments.
+    """
+
+    if wrap_document is None:
+        return build_prefill_prompt(example, scorer=scorer)
+    segments = benchmark_cache_prefix_segments(example, scorer=scorer, wrap_document=wrap_document)
+    return "".join(text for _chunk_id, text in segments) + build_cache_suffix_text(example, scorer=scorer)
 
 
 def benchmark_cache_source_document(
@@ -1569,12 +1612,15 @@ def benchmark_cache_source_document(
     prefix: str = BENCHMARK_CACHE_ARTIFACT_PREFIX,
     segment_per_document: bool = False,
     scorer: DatasetScorer | None = None,
+    wrap_document: Callable[[str], str] | None = None,
 ) -> SourceDocument:
     """Represent the exact V1 benchmark cache prefix as a Cachet source document.
 
     With ``segment_per_document`` the prefix is split into one KV chunk per document
     (tiling the exact prefix text), so the handoff assembles N independently-prefilled
-    document segments instead of one monolithic prefix chunk.
+    document segments instead of one monolithic prefix chunk. ``wrap_document``
+    selects the preamble-plus-wrapped-documents segmentation of
+    :func:`benchmark_cache_prefix_segments`.
     """
 
     benchmark_example = _benchmark_example(example)
@@ -1584,18 +1630,28 @@ def benchmark_cache_source_document(
         "cachet.benchmark.example_id": benchmark_example.example_id,
         "cachet.benchmark.role": "cache_prefix",
     }
+    if wrap_document is not None and not segment_per_document:
+        raise ValueError("wrap_document requires segment_per_document")
     if segment_per_document:
         segments = benchmark_cache_prefix_segments(
             benchmark_example,
             scorer=scorer,
+            wrap_document=wrap_document,
         )
         if len(segments) > 1:
+            document_offset = 0 if wrap_document is None else 1
             return SourceDocument.from_texts(
                 document_id=resolved_document_id,
                 chunks={segment_chunk_id: text for segment_chunk_id, text in segments},
                 metadata=document_metadata,
                 chunk_metadata={
-                    segment_chunk_id: {"cachet.benchmark.prompt_part": f"document_segment_{index}"}
+                    segment_chunk_id: {
+                        "cachet.benchmark.prompt_part": (
+                            "preamble"
+                            if index < document_offset
+                            else f"document_segment_{index - document_offset}"
+                        )
+                    }
                     for index, (segment_chunk_id, _text) in enumerate(segments)
                 },
             )
@@ -1623,13 +1679,15 @@ def benchmark_cache_request(
     prefix: str = BENCHMARK_CACHE_ARTIFACT_PREFIX,
     segment_per_document: bool = False,
     scorer: DatasetScorer | None = None,
+    wrap_document: Callable[[str], str] | None = None,
 ) -> DocumentKVRequest:
     """Build the Cachet request that materializes this example's cached prefix.
 
     With ``segment_per_document`` the request selects the N per-document prefix chunks
     (in order) so ``CachePlanner`` emits an N-segment contiguous plan. Chunk ids must
-    match :func:`benchmark_cache_source_document`. ``prompt_template_version``
-    defaults to the scorer's prompt template version, or the Quality v2 one.
+    match :func:`benchmark_cache_source_document`, including its ``wrap_document``.
+    ``prompt_template_version`` defaults to the scorer's prompt template version,
+    or the Quality v2 one.
     """
 
     if prompt_template_version is None:
@@ -1642,10 +1700,13 @@ def benchmark_cache_request(
     benchmark_example = _benchmark_example(example)
     resolved_document_id = document_id or benchmark_cache_document_id(benchmark_example, prefix=prefix)
     resolved_request_id = request_id or benchmark_cache_artifact_stem(benchmark_example, prefix=prefix)
+    if wrap_document is not None and not segment_per_document:
+        raise ValueError("wrap_document requires segment_per_document")
     if segment_per_document:
         segments = benchmark_cache_prefix_segments(
             benchmark_example,
             scorer=scorer,
+            wrap_document=wrap_document,
         )
         if len(segments) > 1:
             return DocumentKVRequest.for_document_chunks(

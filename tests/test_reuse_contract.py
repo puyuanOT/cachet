@@ -24,6 +24,7 @@ from document_kv_cache.reuse_contract import (
     ArtifactFormat,
     PayloadDecodeStage,
     PositionHandling,
+    PrefixCoverage,
     ReusePlan,
     RuntimeOperationDescriptor,
     RuntimeOperationHandlerRegistry,
@@ -129,6 +130,58 @@ def test_reuse_plan_record_rejects_tampered_or_unknown_capabilities() -> None:
     unsupported["future_operation"] = "opaque"
     with pytest.raises(ValueError, match="unsupported keys"):
         ReusePlan.from_record(unsupported)
+
+
+def test_block_aligned_plans_keep_their_capability_ids() -> None:
+    vanilla = method_spec(CacheGenerationMethod.VANILLA_PREFILL).reuse_plan()
+    full_prefix = method_spec(CacheGenerationMethod.FULL_PREFIX_PREFILL).reuse_plan()
+
+    assert vanilla.prefix_coverage == PrefixCoverage.BLOCK_ALIGNED
+    assert "prefix_coverage" not in vanilla.to_record()
+    assert vanilla.capability_id == "acb62c94d96e3ab2d835859fa9eff8e291434713f9430960d9a1bc0b9582865c"
+    assert full_prefix.capability_id == "4a46e8b851fb73983916d2b872f848ac6521d707761f5372497920dd4c7bbbce"
+
+
+def test_complete_prefix_coverage_round_trips_and_changes_the_capability() -> None:
+    vanilla = method_spec(CacheGenerationMethod.VANILLA_PREFILL).reuse_plan()
+    complete = replace(vanilla, prefix_coverage=PrefixCoverage.COMPLETE)
+
+    record = complete.to_record()
+    assert record["prefix_coverage"] == "complete"
+    assert complete.requires_complete_prefix
+    assert complete.capability_id != vanilla.capability_id
+    assert ReusePlan.from_record(record) == complete
+
+    explicit_default = vanilla.to_record()
+    explicit_default["prefix_coverage"] = "block_aligned"
+    with pytest.raises(ValueError, match="must be omitted"):
+        ReusePlan.from_record(explicit_default)
+
+
+def test_complete_prefix_coverage_forbids_recompute_and_engine_native_plans() -> None:
+    selective = ReusePlan(
+        method_id="example.selective",
+        connector_mode="cachet",
+        artifact_format=method_spec(CacheGenerationMethod.VANILLA_PREFILL).artifact_format,
+        position_handling=PositionHandling.REROPE_AT_INJECTION,
+        payload_decode_stage=PayloadDecodeStage.NONE,
+        token_recompute_policy=TokenRecomputePolicy.SELECTIVE,
+        token_selector=RuntimeOperationDescriptor("select", "1", "0" * 64),
+        token_recomputer=RuntimeOperationDescriptor("recompute", "1", "0" * 64),
+    )
+    with pytest.raises(ValueError, match="forbids token recomputation"):
+        replace(selective, prefix_coverage=PrefixCoverage.COMPLETE)
+
+    engine_native = ReusePlan(
+        method_id="example.engine_native",
+        connector_mode="example_engine_native",
+        artifact_format=ENGINE_NATIVE_ARTIFACT_FORMAT,
+        position_handling=PositionHandling.ENGINE_NATIVE,
+        payload_decode_stage=PayloadDecodeStage.ENGINE_NATIVE,
+        token_recompute_policy=TokenRecomputePolicy.ENGINE_NATIVE,
+    )
+    with pytest.raises(ValueError, match="cannot require complete prefix coverage"):
+        replace(engine_native, prefix_coverage=PrefixCoverage.COMPLETE)
 
 
 class _NonFiniteArtifactFormat(ArtifactFormat):

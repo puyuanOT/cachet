@@ -6,11 +6,12 @@ import hashlib
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from typing import Any
 
 
 ARTIFACT_IDENTITY_RECORD_TYPE = "document_kv.artifact_identity.v2"
+ADAPTER_IDENTITY_RECORD_TYPE = "document_kv.adapter_identity.v1"
 TOKEN_CONTRACT_RECORD_TYPE = "document_kv.token_contract.v1"
 RUNTIME_IDENTITY_RECORD_TYPE = "document_kv.runtime_identity.v2"
 UNRESOLVED_IDENTITY = "unresolved"
@@ -18,9 +19,11 @@ SHA256_HEX_LENGTH = 64
 
 __all__ = [
     "ARTIFACT_IDENTITY_RECORD_TYPE",
+    "ADAPTER_IDENTITY_RECORD_TYPE",
     "TOKEN_CONTRACT_RECORD_TYPE",
     "RUNTIME_IDENTITY_RECORD_TYPE",
     "UNRESOLVED_IDENTITY",
+    "AdapterIdentity",
     "ArtifactIdentity",
     "TokenContract",
     "RuntimeIdentity",
@@ -110,6 +113,58 @@ class TokenContract:
 
 
 @dataclass(frozen=True, slots=True)
+class AdapterIdentity:
+    """Trained vectors a method writes into reserved prompt slots.
+
+    KV Packet wraps each document in ``header_slots`` and ``trailer_slots``
+    adapter vectors. Each slot occupies one prompt position holding
+    ``placeholder_token_id``, and the stored KV for those positions comes from
+    the adapter rather than from the placeholder's embedding.
+    """
+
+    adapter_sha256: str
+    header_slots: int
+    trailer_slots: int
+    placeholder_token_id: int
+    source: str
+    train_config_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_sha256("adapter_sha256", self.adapter_sha256)
+        for name in ("header_slots", "trailer_slots", "placeholder_token_id"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if self.header_slots + self.trailer_slots == 0:
+            raise ValueError("an adapter must have at least one header or trailer slot")
+        _validate_nonempty_string("source", self.source)
+        if self.train_config_sha256 is not None:
+            _validate_sha256("train_config_sha256", self.train_config_sha256)
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "record_type": ADAPTER_IDENTITY_RECORD_TYPE,
+            **asdict(self),
+        }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> "AdapterIdentity":
+        values = _closed_record(
+            record,
+            record_type=ADAPTER_IDENTITY_RECORD_TYPE,
+            fields={
+                "adapter_sha256",
+                "header_slots",
+                "trailer_slots",
+                "placeholder_token_id",
+                "source",
+                "train_config_sha256",
+            },
+        )
+        return cls(**values)
+
+
+@dataclass(frozen=True, slots=True)
 class ArtifactIdentity:
     """Immutable identity for method semantics and generated KV bytes."""
 
@@ -136,8 +191,11 @@ class ArtifactIdentity:
     artifact_format_id: str = "raw_kv"
     artifact_format_version: str = "1"
     runtime_kv_dtype: str | None = None
+    adapter: AdapterIdentity | None = None
 
     def __post_init__(self) -> None:
+        if self.adapter is not None and not isinstance(self.adapter, AdapterIdentity):
+            raise TypeError("adapter must be an AdapterIdentity or None")
         for name in (
             "method_id",
             "method_version",
@@ -195,16 +253,21 @@ class ArtifactIdentity:
         )
 
     def to_record(self) -> dict[str, Any]:
-        return {
-            "record_type": ARTIFACT_IDENTITY_RECORD_TYPE,
-            **asdict(self),
-        }
+        record: dict[str, Any] = {"record_type": ARTIFACT_IDENTITY_RECORD_TYPE}
+        for item in fields(self):
+            if item.name != "adapter":
+                record[item.name] = getattr(self, item.name)
+        # Omitted when unset so identities without an adapter keep their ids.
+        if self.adapter is not None:
+            record["adapter"] = self.adapter.to_record()
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> "ArtifactIdentity":
         values = _closed_record(
             record,
             record_type=ARTIFACT_IDENTITY_RECORD_TYPE,
+            optional_fields={"adapter"},
             fields={
                 "method_id",
                 "method_version",
@@ -231,6 +294,11 @@ class ArtifactIdentity:
                 "runtime_kv_dtype",
             },
         )
+        if "adapter" in values:
+            adapter_record = values["adapter"]
+            if not isinstance(adapter_record, Mapping):
+                raise TypeError("adapter must be an adapter identity record")
+            values["adapter"] = AdapterIdentity.from_record(adapter_record)
         return cls(**values)
 
 
@@ -442,10 +510,12 @@ def _closed_record(
     *,
     record_type: str,
     fields: set[str],
+    optional_fields: set[str] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(record, Mapping):
         raise TypeError("record must be a mapping")
-    allowed = fields | {"record_type"}
+    optional = optional_fields or set()
+    allowed = fields | optional | {"record_type"}
     unsupported = sorted(str(key) for key in record if key not in allowed)
     if unsupported:
         raise ValueError(f"record has unsupported keys: {unsupported}")
@@ -454,7 +524,7 @@ def _closed_record(
     missing = sorted(field for field in fields if field not in record)
     if missing:
         raise ValueError(f"record is missing required keys: {missing}")
-    return {field: record[field] for field in fields}
+    return {field: record[field] for field in fields | (optional & set(record))}
 
 
 def _validate_nonempty_string(name: str, value: object) -> None:
