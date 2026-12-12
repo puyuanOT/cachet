@@ -924,7 +924,7 @@ def test_release_cold_load_strategy_issues_name_each_load_that_did_not_use_it(tm
 def _process_running(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
