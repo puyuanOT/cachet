@@ -20,6 +20,18 @@
 - `ArtifactIdentity.adapter` (`document_kv.adapter_identity.v1`) records a
   method adapter's digest, slot counts, placeholder token, source, and
   training-config digest. Identities without it keep their artifact ids.
+- The benchmark runner serves KV Packet's placeholder prompt. Handoff
+  generation records each entry's `document_wrap` (placeholder and header and
+  trailer slot counts), enrichment passes it as `document_kv.document_wrap`, and
+  a KV Packet cache arm posts the wrapped prompt while its logical prompt, and so
+  the arm pairing, stays the baseline's. With server-reported usage, its
+  `logical_prompt_tokens` excludes the placeholder slots.
+- vLLM release benchmark: `--release-cache-method kv_packet` runs KV Packet with
+  one upstream adapter (`--release-kv-packet-adapter-path`, `-sha256`,
+  `-source`) and the `--release-method-config-digest` its artifacts must carry,
+  which the run checks right after each dataset's generation. Release runs may
+  name any subset of the four datasets, as KV Packet's per-dataset adapters
+  need; strict release bundles still require all four.
 
 ## 0.3.1
 

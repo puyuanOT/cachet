@@ -46,7 +46,9 @@ from document_kv_cache.vllm_smoke import (
     build_vllm_server_args,
     parse_args,
     release_cold_load_strategy_issues,
+    release_generator_env,
     release_server_env,
+    require_release_artifact_method_config,
     run_vllm_release_benchmark,
     run_vllm_smoke_benchmark,
 )
@@ -772,6 +774,120 @@ def test_release_plan_config_matches_generated_vanilla_artifact_contract(tmp_pat
         Path(path.handoff_manifest_json).parent == config.release_handoff_dir
         for path in plan_config.dataset_paths
     )
+
+
+KV_PACKET_METHOD_CONFIG_DIGEST = "c" * 64
+KV_PACKET_ADAPTER = {
+    "kv_packet_adapter_path": "/Volumes/catalog/schema/volume/adapters/hotpot_qa/8_8.pt",
+    "kv_packet_adapter_sha256": "a" * 64,
+    "kv_packet_adapter_source": "KVPacket@abc8d2c:packet_wrapper/qwen_3_4b/hotpot_qa/8_8.pt",
+}
+
+
+def _kv_packet_release(raw_dataset_specs: tuple[str, ...], **overrides) -> VLLMReleaseBenchmarkConfig:
+    options = {
+        "cache_method": "kv_packet",
+        "generator_factory": vllm_smoke.RELEASE_KV_PACKET_GENERATOR_FACTORY,
+        "method_config_digest": KV_PACKET_METHOD_CONFIG_DIGEST,
+        **KV_PACKET_ADAPTER,
+        **overrides,
+    }
+    return VLLMReleaseBenchmarkConfig(raw_dataset_specs=raw_dataset_specs, **options)
+
+
+def _kv_packet_release_config(tmp_path: Path) -> VLLMSmokeBenchmarkConfig:
+    (hotpotqa,) = (spec for spec in _write_raw_datasets(tmp_path / "raw") if spec.startswith("hotpotqa="))
+    return VLLMSmokeBenchmarkConfig(
+        benchmark_id="release-kv-packet",
+        output_dir=tmp_path / "output",
+        local_root=tmp_path / "local",
+        max_model_len=vllm_smoke.RELEASE_MAX_MODEL_LEN,
+        release_benchmark=_kv_packet_release((hotpotqa,), limit_per_dataset=200),
+    )
+
+
+def test_kv_packet_release_plans_one_dataset_with_its_adapter_and_declared_digest(tmp_path):
+    config = _kv_packet_release_config(tmp_path)
+
+    plan_config = build_release_benchmark_plan_config(
+        config,
+        engine_version="0.30.0",
+        generator_version="5.12.1",
+        package_revisions=("vllm=0.30.0",),
+        hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-kv-packet:run",
+        runtime_version="databricks-runtime-16.4",
+        serving_platform="databricks",
+    )
+
+    assert [path.dataset for path in plan_config.dataset_paths] == ["hotpotqa"]
+    assert plan_config.limit_per_dataset == 200
+    assert plan_config.benchmark_handoff_cache_method == "kv_packet"
+    assert plan_config.benchmark_handoff_generator_factory == vllm_smoke.RELEASE_KV_PACKET_GENERATOR_FACTORY
+    cache_arm = json.loads(plan_config.benchmark_arm_specs_json[1])
+    assert (cache_arm["arm_id"], cache_arm["cache_method"]) == (CACHE_REUSE_ARM, "kv_packet")
+    assert cache_arm["method_config_digest"] == KV_PACKET_METHOD_CONFIG_DIGEST
+    env = release_generator_env(config)
+    assert env["CACHET_KV_PACKET_ADAPTER_PATH"] == KV_PACKET_ADAPTER["kv_packet_adapter_path"]
+    assert env["CACHET_KV_PACKET_ADAPTER_SHA256"] == KV_PACKET_ADAPTER["kv_packet_adapter_sha256"]
+    assert env["CACHET_KV_PACKET_ADAPTER_SOURCE"] == KV_PACKET_ADAPTER["kv_packet_adapter_source"]
+    metadata = config.release_benchmark.to_metadata()
+    assert metadata["method_config_digest"] == KV_PACKET_METHOD_CONFIG_DIGEST
+    assert metadata["kv_packet_adapter"] == {
+        "path": KV_PACKET_ADAPTER["kv_packet_adapter_path"],
+        "sha256": KV_PACKET_ADAPTER["kv_packet_adapter_sha256"],
+        "source": KV_PACKET_ADAPTER["kv_packet_adapter_source"],
+    }
+    assert "CACHET_KV_PACKET_ADAPTER_PATH" not in release_generator_env(_release_config(tmp_path / "vanilla"))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    (
+        ({"method_config_digest": ""}, "kv_packet requires the method_config_digest"),
+        ({"method_config_digest": "C" * 64}, "method_config_digest must be a SHA-256 hex digest"),
+        ({"generator_factory": vllm_smoke.RELEASE_GENERATOR_FACTORY}, "kv_packet generates with"),
+        ({"kv_packet_adapter_path": ""}, "kv_packet requires kv_packet_adapter_path"),
+        ({"kv_packet_adapter_source": " "}, "kv_packet requires kv_packet_adapter_source"),
+        ({"kv_packet_adapter_sha256": "a" * 63}, "kv_packet_adapter_sha256 must be a SHA-256 hex digest"),
+    ),
+)
+def test_kv_packet_release_requires_its_adapter_and_method_config(tmp_path, overrides, message):
+    specs = _write_raw_datasets(tmp_path / "raw")
+    with pytest.raises(ValueError, match=message):
+        _kv_packet_release(specs, **overrides)
+
+
+def test_vanilla_release_takes_no_kv_packet_adapter_and_any_subset_of_datasets(tmp_path):
+    specs = _write_raw_datasets(tmp_path / "raw")
+    with pytest.raises(ValueError, match="vanilla_prefill takes no KV Packet adapter"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, **KV_PACKET_ADAPTER)
+    assert VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs[1:2]).raw_dataset_specs == specs[1:2]
+    with pytest.raises(ValueError, match="at least one V1 dataset"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=())
+
+
+def test_release_checks_each_datasets_artifact_method_config_after_generation(tmp_path):
+    config = _kv_packet_release_config(tmp_path)
+    identity = config.release_handoff_dir / "hotpotqa-artifact-identity.json"
+    identity.parent.mkdir(parents=True)
+
+    require_release_artifact_method_config(config, "hotpotqa")
+    identity.write_text(json.dumps({"method_config_digest": KV_PACKET_METHOD_CONFIG_DIGEST}), encoding="utf-8")
+    require_release_artifact_method_config(config, "hotpotqa")
+    identity.write_text(json.dumps({"method_config_digest": "d" * 64}), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"carry method_config_digest '{'d' * 64}', but the release kv_packet arm"):
+        require_release_artifact_method_config(config, "hotpotqa")
+
+
+def test_release_stops_after_generation_when_artifacts_miss_the_declared_method_config(tmp_path, monkeypatch):
+    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path, method_config_digest="d" * 64)
+
+    with pytest.raises(RuntimeError, match="'generate-biography-handoff-bundles' failed: .*method_config_digest"):
+        run_vllm_release_benchmark(config, _metadata())
+
+    assert servers == []
+    assert (config.release_handoff_dir / "biography-artifact-identity.json").is_file()
 
 
 def test_release_server_args_pin_revision_and_block_size(tmp_path):

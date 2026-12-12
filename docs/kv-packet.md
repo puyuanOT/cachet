@@ -80,6 +80,19 @@ and wrapped document segments, and
 `benchmark_served_prompt(example, wrap_document=generator.wrap_text)` returns
 the prompt to serve with them.
 
+Each manifest entry records the wrap as `document_wrap`: the placeholder and
+the header and trailer slot counts, which generation checks reproduce the
+generator's `wrap_text`. Enriched benchmark rows carry it as
+`document_kv.document_wrap`, and the benchmark runner's KV Packet cache arm
+posts the wrapped prompt. Its logical prompt, which arms are paired on, stays
+the baseline's, and a KV Packet arm whose handoffs lack the wrap fails before
+any request.
+
+The vLLM release benchmark runs KV Packet with `--release-cache-method
+kv_packet`, one upstream adapter, and the method config digest that adapter
+produces (see the
+[maintainer reference](release-ops/maintainer/benchmarks.md#vllm-release-benchmark)).
+
 ## vLLM Serving
 
 Cachet normally injects only whole 16-token KV blocks and lets vLLM recompute
@@ -119,8 +132,7 @@ placeholder tokens through.
 - **SGLang.** Its adapter rejects complete prefix coverage, so KV Packet
   handoffs for SGLang fail at generation. HiCache page matching needs its own
   boundary handling.
-- **Benchmark arm and GPU validation.** The benchmark runner does not yet serve
-  the placeholder prompt, and no vLLM run has compared KV Packet with the
+- **GPU validation.** No vLLM run has yet compared KV Packet with the
   Transformers canary.
 - **Adapters.** Cachet uses upstream's per-dataset adapters. Serving every
   dataset with one adapter would need training.

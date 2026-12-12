@@ -399,7 +399,7 @@ class OpenAICompatibleCompletionEngine:
     def _prompt_text(self, request: BenchmarkEngineRequest) -> str:
         if self.config.prompt_text_mode == "runtime":
             return request.prompt_text
-        return request.logical_prompt_text
+        return request.served_prompt_text
 
     def _chat_messages(self, request: BenchmarkEngineRequest) -> list[dict[str, Any]]:
         if self.chat_messages_factory is None:
@@ -585,12 +585,14 @@ class OpenAICompatibleCompletionEngine:
             "logical_prompt_tokens": str(logical_count),
             "runtime_prompt_tokens": str(runtime_count),
         }
+        if request.physical_prompt_added_tokens:
+            metadata["physical_prompt_added_tokens"] = str(request.physical_prompt_added_tokens)
         if self.config.prompt_token_accounting == "server_usage":
             value = usage.get("prompt_tokens")
             if type(value) is int and value >= 0:
                 runtime_count = value
                 if self.config.prompt_text_mode == "logical":
-                    logical_count = value
+                    logical_count = value - request.physical_prompt_added_tokens
                 metadata["logical_prompt_tokens"] = str(logical_count)
                 metadata["runtime_prompt_tokens"] = str(runtime_count)
                 metadata["server_usage_prompt_tokens"] = str(value)

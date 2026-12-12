@@ -68,6 +68,11 @@ from document_kv_cache.engine_adapters import (
 from document_kv_cache.engine_probe import _validate_local_payload_uri
 from document_kv_cache.engine_protocol import kv_payload_axis_order_from_value
 from document_kv_cache.artifact_identity import method_config_digest as compute_method_config_digest
+from document_kv_cache.kv_packet import (
+    CACHET_KV_PACKET_ADAPTER_PATH_ENV,
+    CACHET_KV_PACKET_ADAPTER_SHA256_ENV,
+    CACHET_KV_PACKET_ADAPTER_SOURCE_ENV,
+)
 from document_kv_cache.model_profiles import (
     QWEN3_4B_INSTRUCT_HF_MODEL_ID,
     QWEN3_4B_INSTRUCT_HF_REVISION,
@@ -142,6 +147,12 @@ RELEASE_GENERATOR_FACTORY = (
     "document_kv_cache.transformers_generator:build_pre_rope_transformers_kv_chunk_generator"
 )
 RELEASE_CACHE_METHOD = "vanilla_prefill"
+RELEASE_KV_PACKET_CACHE_METHOD = "kv_packet"
+RELEASE_KV_PACKET_GENERATOR_FACTORY = "document_kv_cache.kv_packet:build_kv_packet_chunk_generator"
+RELEASE_GENERATOR_FACTORIES = {
+    RELEASE_CACHE_METHOD: RELEASE_GENERATOR_FACTORY,
+    RELEASE_KV_PACKET_CACHE_METHOD: RELEASE_KV_PACKET_GENERATOR_FACTORY,
+}
 RELEASE_HANDOFF_DTYPE = "bfloat16"
 RELEASE_MEASUREMENT_SCOPES = ("latency",)
 
@@ -163,6 +174,8 @@ __all__ = [
     "RELEASE_GPU_MEMORY_UTILIZATION",
     "RELEASE_LIMIT_PER_DATASET",
     "RELEASE_GENERATOR_FACTORY",
+    "RELEASE_KV_PACKET_GENERATOR_FACTORY",
+    "RELEASE_GENERATOR_FACTORIES",
     "VLLMSmokeBenchmarkConfig",
     "VLLMPreparedHandoffGenerationConfig",
     "VLLMReleaseBenchmarkConfig",
@@ -265,6 +278,11 @@ class VLLMReleaseBenchmarkConfig:
     The plan prepares raw datasets, generates and attaches handoffs, runs each
     arm against its own vLLM server, then merges and gates the comparison on
     cold-read latency.
+
+    ``method_config_digest`` is the cache arm's declared method configuration;
+    empty means the method's default (``{}``). The gate requires every artifact to
+    carry it, so ``kv_packet``, whose configuration names its adapter, must declare
+    it together with the adapter file, the adapter's digest, and its source.
     """
 
     raw_dataset_specs: tuple[str, ...]
@@ -275,10 +293,14 @@ class VLLMReleaseBenchmarkConfig:
     warmups: int = 1
     cold_load_strategy: str = RELEASE_COLD_LOAD_STRATEGY
     cold_load_readers: int | None = None
+    method_config_digest: str = ""
+    kv_packet_adapter_path: str = ""
+    kv_packet_adapter_sha256: str = ""
+    kv_packet_adapter_source: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "raw_dataset_specs", tuple(self.raw_dataset_specs))
-        parse_dataset_specs(self.raw_dataset_specs)
+        parse_dataset_specs(self.raw_dataset_specs, require_all_datasets=False)
         for field_name in ("generator_factory", "cache_method", "model_revision"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
@@ -298,6 +320,24 @@ class VLLMReleaseBenchmarkConfig:
                 raise ValueError(
                     "release cold_load_readers applies only to the pipelined, parallel and layerwise strategies"
                 )
+        if self.cache_method not in RELEASE_GENERATOR_FACTORIES:
+            raise ValueError(f"release cache_method must be one of {', '.join(RELEASE_GENERATOR_FACTORIES)}")
+        if self.method_config_digest and not _is_sha256_hex(self.method_config_digest):
+            raise ValueError("release method_config_digest must be a SHA-256 hex digest")
+        adapter_fields = ("kv_packet_adapter_path", "kv_packet_adapter_sha256", "kv_packet_adapter_source")
+        if self.cache_method == RELEASE_KV_PACKET_CACHE_METHOD:
+            if self.generator_factory != RELEASE_KV_PACKET_GENERATOR_FACTORY:
+                raise ValueError(f"release kv_packet generates with {RELEASE_KV_PACKET_GENERATOR_FACTORY}")
+            for field_name in adapter_fields:
+                value = getattr(self, field_name)
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"release kv_packet requires {field_name}")
+            if not _is_sha256_hex(self.kv_packet_adapter_sha256):
+                raise ValueError("release kv_packet_adapter_sha256 must be a SHA-256 hex digest")
+            if not self.method_config_digest:
+                raise ValueError("release kv_packet requires the method_config_digest its adapter produces")
+        elif any(getattr(self, field_name) for field_name in adapter_fields):
+            raise ValueError(f"release {self.cache_method} takes no KV Packet adapter")
 
     @property
     def cold_load_sidecars(self) -> str | None:
@@ -314,7 +354,7 @@ class VLLMReleaseBenchmarkConfig:
         return self.cold_load_readers or RELEASE_COLD_LOAD_READERS
 
     def to_metadata(self) -> dict[str, object]:
-        return {
+        metadata: dict[str, object] = {
             "raw_dataset_specs": list(self.raw_dataset_specs),
             "generator_factory": self.generator_factory,
             "cache_method": self.cache_method,
@@ -328,6 +368,15 @@ class VLLMReleaseBenchmarkConfig:
             "cold_load_strategy": self.cold_load_strategy,
             "cold_load_readers": self.effective_cold_load_readers,
         }
+        if self.method_config_digest:
+            metadata["method_config_digest"] = self.method_config_digest
+        if self.cache_method == RELEASE_KV_PACKET_CACHE_METHOD:
+            metadata["kv_packet_adapter"] = {
+                "path": self.kv_packet_adapter_path,
+                "sha256": self.kv_packet_adapter_sha256,
+                "source": self.kv_packet_adapter_source,
+            }
+        return metadata
 
 
 @dataclass(frozen=True)
@@ -657,25 +706,26 @@ def build_release_benchmark_plan_config(
     runtime_version: str,
     serving_platform: str,
 ) -> BenchmarkPlanConfig:
-    """Return the V1 plan whose provenance matches the generated Vanilla artifacts."""
+    """Return the V1 plan whose provenance matches the generated artifacts."""
 
     release = _required_release(config)
     layout = layout_for_model(SERVED_MODEL_NAME, dtype=RELEASE_HANDOFF_DTYPE)
-    cache_arm = method_benchmark_arm(release.cache_method, arm_id=CACHE_REUSE_ARM)
-    raw_paths = parse_dataset_specs(release.raw_dataset_specs)
+    cache_arm = release_cache_arm(release)
+    raw_paths = parse_dataset_specs(release.raw_dataset_specs, require_all_datasets=False)
     dataset_paths = tuple(
         BenchmarkDatasetPath(
             dataset=dataset,
-            raw_jsonl=str(raw_paths[dataset]),
+            raw_jsonl=str(raw_path),
             prepared_jsonl=str(config.release_prepared_jsonl_path(dataset)),
             handoff_manifest_json=str(config.release_handoff_dir / f"{dataset}-manifest.json"),
             handoff_jsonl=str(config.release_prepared_dir / f"{dataset}.handoffs.jsonl"),
         )
-        for dataset in SMOKE_DATASETS
+        for dataset, raw_path in raw_paths.items()
     )
     return BenchmarkPlanConfig(
         suite_id=config.benchmark_id,
         dataset_paths=dataset_paths,
+        require_all_v1_datasets=set(raw_paths) == set(SMOKE_DATASETS),
         base_url=config.server_base_url,
         cache_base_url=config.server_base_url,
         benchmark_output_json=str(config.benchmark_output_path),
@@ -735,11 +785,21 @@ def build_release_benchmark_plan_config(
     )
 
 
+def release_cache_arm(release: VLLMReleaseBenchmarkConfig) -> BenchmarkArm:
+    """Return the release cache arm, which declares the configuration its artifacts carry."""
+
+    return method_benchmark_arm(
+        release.cache_method,
+        arm_id=CACHE_REUSE_ARM,
+        method_config_digest=release.method_config_digest,
+    )
+
+
 def release_generator_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
-    """Pin the Transformers generator to the revision vLLM serves."""
+    """Pin the Transformers generator to the revision vLLM serves, and KV Packet to its adapter."""
 
     release = _required_release(config)
-    return {
+    env = {
         "CACHET_TRANSFORMERS_MODEL_ID": HF_MODEL_ID,
         "CACHET_TRANSFORMERS_MODEL_REVISION": release.model_revision,
         "CACHET_TRANSFORMERS_TOKENIZER_ID": HF_MODEL_ID,
@@ -747,11 +807,41 @@ def release_generator_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
         "CACHET_TRANSFORMERS_DEVICE": "cuda",
         "CACHET_TRANSFORMERS_TORCH_DTYPE": RELEASE_HANDOFF_DTYPE,
     }
+    if release.cache_method == RELEASE_KV_PACKET_CACHE_METHOD:
+        env.update(
+            {
+                CACHET_KV_PACKET_ADAPTER_PATH_ENV: _cluster_file_path(release.kv_packet_adapter_path),
+                CACHET_KV_PACKET_ADAPTER_SHA256_ENV: release.kv_packet_adapter_sha256,
+                CACHET_KV_PACKET_ADAPTER_SOURCE_ENV: release.kv_packet_adapter_source,
+            }
+        )
+    return env
+
+
+def require_release_artifact_method_config(config: VLLMSmokeBenchmarkConfig, dataset: str) -> None:
+    """Fail right after generation if a dataset's artifacts do not carry the arm's configuration.
+
+    The publication gate checks the same field after both arms have run.
+    """
+
+    release = _required_release(config)
+    path = config.release_handoff_dir / f"{dataset}-artifact-identity.json"
+    if not path.is_file():
+        return
+    record = json.loads(path.read_text(encoding="utf-8"))
+    generated = record.get("method_config_digest") if isinstance(record, Mapping) else None
+    declared = release_cache_arm(release).method_config_digest
+    if generated != declared:
+        raise ValueError(
+            f"{dataset} artifacts carry method_config_digest {generated!r}, but the release "
+            f"{release.cache_method} arm declares {declared!r}"
+        )
 
 
 def release_command_context(config: VLLMSmokeBenchmarkConfig) -> BenchmarkCommandContext:
-    """Check each dataset's prompt budget before its handoffs are generated, and serve
-    each isolated arm from its own vLLM process for the length of its runner."""
+    """Check each dataset's prompt budget before its handoffs are generated and their
+    method configuration after, and serve each isolated arm from its own vLLM process
+    for the length of its runner."""
 
     @contextmanager
     def command_context(name: str) -> Iterator[None]:
@@ -764,6 +854,8 @@ def release_command_context(config: VLLMSmokeBenchmarkConfig) -> BenchmarkComman
             )
         if not name.startswith(ISOLATED_ARM_COMMAND_PREFIX):
             yield
+            if generated_dataset is not None:
+                require_release_artifact_method_config(config, generated_dataset)
             return
         arm_id = name.removeprefix(ISOLATED_ARM_COMMAND_PREFIX)
         log_path = config.release_server_log_path(arm_id)
@@ -1770,7 +1862,15 @@ def benchmark_dataset_paths(config: VLLMSmokeBenchmarkConfig) -> dict[str, Path]
     return write_smoke_datasets(config.local_dir)
 
 
-def parse_dataset_specs(dataset_specs: tuple[str, ...]) -> dict[str, Path]:
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(character in "0123456789abcdef" for character in value)
+
+
+def parse_dataset_specs(
+    dataset_specs: tuple[str, ...],
+    *,
+    require_all_datasets: bool = True,
+) -> dict[str, Path]:
     paths: dict[str, Path] = {}
     for spec in dataset_specs:
         dataset, separator, raw_path = spec.partition("=")
@@ -1782,9 +1882,11 @@ def parse_dataset_specs(dataset_specs: tuple[str, ...]) -> dict[str, Path]:
             raise ValueError(f"duplicate dataset spec for {dataset!r}")
         paths[dataset] = Path(_cluster_file_path(raw_path))
     missing = set(SMOKE_DATASETS).difference(paths)
-    if missing:
+    if missing and require_all_datasets:
         raise ValueError(f"dataset specs missing required V1 datasets: {sorted(missing)}")
-    return {dataset: paths[dataset] for dataset in SMOKE_DATASETS}
+    if not paths:
+        raise ValueError("dataset specs must name at least one V1 dataset")
+    return {dataset: paths[dataset] for dataset in SMOKE_DATASETS if dataset in paths}
 
 
 def smoke_dataset_records() -> dict[str, dict[str, object]]:
@@ -2351,7 +2453,35 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
     )
     parser.add_argument("--release-warmups", type=int, default=1)
     parser.add_argument("--release-model-revision", default=QWEN3_4B_INSTRUCT_HF_REVISION)
-    parser.add_argument("--release-generator-factory", default=RELEASE_GENERATOR_FACTORY)
+    parser.add_argument(
+        "--release-cache-method",
+        choices=tuple(RELEASE_GENERATOR_FACTORIES),
+        default=RELEASE_CACHE_METHOD,
+        help=(
+            f"Cache arm method (default {RELEASE_CACHE_METHOD}). kv_packet also needs "
+            "--release-method-config-digest and the --release-kv-packet-adapter-* options."
+        ),
+    )
+    parser.add_argument(
+        "--release-generator-factory",
+        help="Handoff generator factory (default: the cache method's own generator).",
+    )
+    parser.add_argument(
+        "--release-method-config-digest",
+        default="",
+        help="Method config digest the cache arm declares and its artifacts must carry.",
+    )
+    parser.add_argument("--release-kv-packet-adapter-path", default="", help="KV Packet adapter file.")
+    parser.add_argument(
+        "--release-kv-packet-adapter-sha256",
+        default="",
+        help="Expected kv_packet_adapter_digest of the adapter's vectors.",
+    )
+    parser.add_argument(
+        "--release-kv-packet-adapter-source",
+        default="",
+        help="Adapter provenance for its identity record, such as repository@commit:path.",
+    )
     parser.add_argument(
         "--release-cold-load-strategy",
         choices=COLD_LOAD_STRATEGIES,
@@ -2378,12 +2508,17 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         return None
     return VLLMReleaseBenchmarkConfig(
         raw_dataset_specs=tuple(args.release_raw_dataset),
-        generator_factory=args.release_generator_factory,
+        generator_factory=args.release_generator_factory or RELEASE_GENERATOR_FACTORIES[args.release_cache_method],
+        cache_method=args.release_cache_method,
         model_revision=args.release_model_revision,
         limit_per_dataset=args.release_limit_per_dataset,
         warmups=args.release_warmups,
         cold_load_strategy=args.release_cold_load_strategy,
         cold_load_readers=args.release_cold_load_readers,
+        method_config_digest=args.release_method_config_digest,
+        kv_packet_adapter_path=args.release_kv_packet_adapter_path,
+        kv_packet_adapter_sha256=args.release_kv_packet_adapter_sha256,
+        kv_packet_adapter_source=args.release_kv_packet_adapter_source,
     )
 
 
