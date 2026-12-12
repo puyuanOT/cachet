@@ -166,6 +166,8 @@ def test_kv_packet_is_runnable_with_complete_prefix_coverage_and_an_adapter():
     assert spec.lifecycle == MethodLifecycle(
         code_status=MethodCodeStatus.RUNNABLE,
         upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
+        engine_validation=MethodValidationStatus.PASSED,
+        live_canary=MethodValidationStatus.PASSED,
     )
     plan = spec.reuse_plan()
     assert plan.prefix_coverage == PrefixCoverage.COMPLETE

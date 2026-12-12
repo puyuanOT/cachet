@@ -58,8 +58,9 @@ mixes adapters.
 runtime operations, the generator factory
 `document_kv_cache.kv_packet:build_kv_packet_chunk_generator`, and a handoff
 topology of one preamble segment plus one segment per document. Its reuse plan
-requires complete prefix coverage. Engine validation, a live canary, and
-publication evidence have not run.
+requires complete prefix coverage. Engine validation and the live canary
+passed in the [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/);
+publication evidence has not run.
 
 ## Generating Artifacts
 
@@ -132,7 +133,8 @@ placeholder tokens through.
 - **SGLang.** Its adapter rejects complete prefix coverage, so KV Packet
   handoffs for SGLang fail at generation. HiCache page matching needs its own
   boundary handling.
-- **GPU validation.** No vLLM run has yet compared KV Packet with the
-  Transformers canary.
+- **Publication evidence.** The
+  [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/) is canary-level
+  evidence on 654 examples; no sealed record covers KV Packet.
 - **Adapters.** Cachet uses upstream's per-dataset adapters. Serving every
   dataset with one adapter would need training.

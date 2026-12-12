@@ -5,6 +5,9 @@ import importlib.util
 import json
 from pathlib import Path
 
+from document_kv_cache.methods import MethodValidationStatus, method_spec
+from document_kv_cache.models import CacheGenerationMethod
+
 EVIDENCE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix" / "kv-packet-vllm-canary"
 
 
@@ -22,6 +25,14 @@ def _record() -> dict:
 
 def test_vllm_canary_record_recomputes_its_point_values_and_engine_validation():
     assert _verifier().verify(_record(), bootstrap=False) == []
+
+
+def test_kv_packet_lifecycle_follows_the_vllm_canary_decisions():
+    spec = method_spec(CacheGenerationMethod.KV_PACKET)
+    decisions = _record()["decisions"]
+    assert spec.lifecycle.engine_validation is MethodValidationStatus(decisions["engine_validation"])
+    assert spec.lifecycle.live_canary is MethodValidationStatus(decisions["live_canary"])
+    assert spec.lifecycle.publication_evidence is MethodValidationStatus.NOT_RUN
 
 
 def test_vllm_canary_rows_are_the_preregistered_examples_in_every_arm():

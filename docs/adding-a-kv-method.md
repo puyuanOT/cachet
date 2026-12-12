@@ -204,7 +204,9 @@ canary in
 then checks Cachet's KV Packet generator against upstream's code and compares
 upstream's adapters with Vanilla KV and full prefill under Quality v2 prompts,
 before any serving change. [`kv-packet.md`](kv-packet.md) is the vLLM serving
-contract that followed; its engine validation has not run yet.
+contract that followed, and
+[`benchmarks/appendix/kv-packet-vllm-canary/`](../benchmarks/appendix/kv-packet-vllm-canary/)
+records the engine validation and live canary that passed on it.
 
 Keep Databricks tokens and workspace identifiers in the approved secret store.
 Generated payloads, raw prompts, service responses, and local run records stay

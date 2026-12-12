@@ -10,8 +10,7 @@
   counts, payload rows, and token contracts cover the slots. Benchmark handoff
   generation builds a preamble segment plus one wrapped segment per document,
   and `benchmark_served_prompt` returns the prompt to serve with them. SGLang
-  rejects KV Packet handoffs, and no GPU run has validated KV Packet serving
-  yet.
+  rejects KV Packet handoffs.
 - `ReusePlan.prefix_coverage="complete"` makes the vLLM provider inject every
   cached slot, including a final partial KV block. It refuses partial loads,
   `kv_load_failure_policy="recompute"`, and adapter placeholder tokens outside
@@ -32,6 +31,12 @@
   which the run checks right after each dataset's generation. Release runs may
   name any subset of the four datasets, as KV Packet's per-dataset adapters
   need; strict release bundles still require all four.
+- KV Packet's `engine_validation` and `live_canary` are `passed`, from the
+  pre-registered vLLM canary in `benchmarks/appendix/kv-packet-vllm-canary/`
+  (release benchmark on one L4, 654 examples). Every KV Packet load injected its
+  whole cached prefix as a cold-attested read. KV Packet beat Vanilla by 0.135
+  exact match on HotpotQA and 0.065 on MuSiQue, matched the Transformers
+  canary's KV Packet scores within 0.010, and stayed below baseline prefill.
 
 ## 0.3.1
 
