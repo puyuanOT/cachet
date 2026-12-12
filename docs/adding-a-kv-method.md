@@ -179,7 +179,10 @@ KV Packet's step 1 is recorded in
 [`benchmarks/appendix/kv-packet-upstream-reproduction/`](../benchmarks/appendix/kv-packet-upstream-reproduction/).
 It has the pass criteria committed before the runs, the sanitized per-example
 evidence, and a script that recomputes the decision behind
-`upstream_reproduction`. The Transformers canary in
+`upstream_reproduction`.
+[`benchmarks/appendix/kv-packet-upstream-complete/`](../benchmarks/appendix/kv-packet-upstream-complete/)
+repeats it on every example of each dataset's evaluation set. The Transformers
+canary in
 [`benchmarks/appendix/kv-packet-quality-v2-canary/`](../benchmarks/appendix/kv-packet-quality-v2-canary/)
 then checks Cachet's KV Packet generator against upstream's code and compares
 upstream's adapters with Vanilla KV and full prefill under Quality v2 prompts,
