@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Protocol
 
 from document_kv_cache.artifact_identity import (
+    AdapterIdentity,
     RuntimeCompatibilityHandshake,
     RuntimeIdentity,
 )
@@ -377,9 +378,15 @@ class _PayloadCache:
 
 @dataclass(frozen=True, slots=True)
 class DocumentKVConnectorMetadata(_KVConnectorMetadata):
-    """Scheduler-to-worker metadata consumed by :class:`DocumentKVNativeProvider`."""
+    """Scheduler-to-worker metadata consumed by :class:`DocumentKVNativeProvider`.
+
+    ``reset_request_ids`` names requests the scheduler matched again after vLLM
+    preempted them, so workers load their KV again instead of treating the new
+    load as already done.
+    """
 
     loads: tuple[DocumentKVLoadRequest, ...] = ()
+    reset_request_ids: tuple[str, ...] = ()
 
 
 class KVTransferParamsDocumentKVSource:
@@ -507,11 +514,15 @@ class DocumentKVNativeProvider:
         adapter_spec: EngineAdapterSpec | None = None,
         operation_handlers: RuntimeOperationHandlerRegistry | None = None,
         method_registry: MethodRegistry | None = None,
+        kv_load_failure_policy: str | None = None,
     ) -> None:
         payload_cache_max_bytes = _non_negative_int(
             payload_cache_max_bytes,
             field_name="payload_cache_max_bytes",
         )
+        if kv_load_failure_policy not in (None, "fail", "recompute"):
+            raise ValueError("kv_load_failure_policy must be 'fail', 'recompute', or None")
+        self.kv_load_failure_policy = kv_load_failure_policy
         telemetry_jsonl = _optional_config_path(
             telemetry_jsonl,
             field_name="telemetry_jsonl",
@@ -622,6 +633,8 @@ class DocumentKVNativeProvider:
         self._loads: dict[str, DocumentKVHandoffLoad] = {}
         self._allocated: dict[str, DocumentKVLoadRequest] = {}
         self._active_external_request_ids: set[str] = set()
+        self._complete_prefix_request_ids: set[str] = set()
+        self._reset_request_ids: set[str] = set()
         self._loaded_load_identities: dict[str, set[_LoadIdentity]] = {}
         self._metadata = DocumentKVConnectorMetadata()
         self._kv_caches: dict[str, object] = {}
@@ -648,8 +661,17 @@ class DocumentKVNativeProvider:
         if num_computed_tokens < 0:
             raise ValueError("num_computed_tokens must be non-negative")
         request_id = _request_id(request)
-        if request_id in self._allocated or request_id in self._active_external_request_ids:
+        if request_id in self._allocated:
             return 0, False
+        if request_id in self._active_external_request_ids:
+            if request_id not in self._complete_prefix_request_ids:
+                return 0, False
+            # vLLM asks again about a request it already loaded only after
+            # preempting it and freeing its blocks. A complete-prefix load cannot
+            # fall back to recomputation, so it is matched and loaded again.
+            self._active_external_request_ids.discard(request_id)
+            self._complete_prefix_request_ids.discard(request_id)
+            self._reset_request_ids.add(request_id)
         load = self._load_for_request(request)
         if load is None:
             self._loads.pop(request_id, None)
@@ -657,6 +679,11 @@ class DocumentKVNativeProvider:
         block_size = load.actions.reservation.layout.block_size
         available_tokens = _matchable_prefix_tokens(load, request)
         if num_computed_tokens % block_size != 0:
+            if _requires_complete_prefix(load):
+                raise ValueError(
+                    "complete-prefix document KV loads need a block-aligned local prefix; "
+                    f"vLLM reported {num_computed_tokens} computed tokens"
+                )
             return 0, False
         if available_tokens <= num_computed_tokens:
             self._loads.pop(request_id, None)
@@ -693,7 +720,14 @@ class DocumentKVNativeProvider:
         )
         if source_token_start + num_external_tokens > available_tokens:
             raise ValueError("document KV load span exceeds the available document KV token count")
-        if num_external_tokens % block_size != 0:
+        if _requires_complete_prefix(load):
+            # The final block may be partial: vLLM computes its remaining slots
+            # from the live tokens after the connector writes the cached ones.
+            if source_token_start + num_external_tokens != available_tokens:
+                raise ValueError(
+                    "complete-prefix document KV loads must cover the cached prefix through its last slot"
+                )
+        elif num_external_tokens % block_size != 0:
             raise ValueError(
                 "num_external_tokens must be block-aligned for document "
                 "KV loads"
@@ -767,11 +801,18 @@ class DocumentKVNativeProvider:
             self._allocated.pop(load.request_id, None)
             self._loads.pop(load.request_id, None)
             self._active_external_request_ids.add(load.request_id)
-        return DocumentKVConnectorMetadata(loads=tuple(loads))
+            reuse_plan = load.actions.reuse_plan
+            if reuse_plan is not None and reuse_plan.requires_complete_prefix:
+                self._complete_prefix_request_ids.add(load.request_id)
+        reset_request_ids = tuple(sorted(self._reset_request_ids))
+        self._reset_request_ids.clear()
+        return DocumentKVConnectorMetadata(loads=tuple(loads), reset_request_ids=reset_request_ids)
 
     def bind_connector_metadata(self, connector_metadata: object) -> None:
         if not isinstance(connector_metadata, DocumentKVConnectorMetadata):
             raise TypeError("DocumentKVNativeProvider requires DocumentKVConnectorMetadata")
+        for request_id in connector_metadata.reset_request_ids:
+            self._loaded_load_identities.pop(request_id, None)
         for load in connector_metadata.loads:
             load.validate_method_contract(self.method_registry)
         self._metadata = connector_metadata
@@ -1991,6 +2032,8 @@ class DocumentKVNativeProvider:
         self._allocated.pop(request_id, None)
         self._matched_token_starts.pop(request_id, None)
         self._active_external_request_ids.discard(request_id)
+        self._complete_prefix_request_ids.discard(request_id)
+        self._reset_request_ids.discard(request_id)
         self._loaded_load_identities.pop(request_id, None)
 
     def _load_for_request(self, request: object) -> DocumentKVHandoffLoad | None:
@@ -2013,8 +2056,30 @@ class DocumentKVNativeProvider:
         )
         self._verify_runtime_compatibility(load)
         _verify_request_token_contracts(load.actions, request)
+        if _requires_complete_prefix(load):
+            self._verify_complete_prefix_load(load, request)
         self._loads[request_id] = load
         return load
+
+    def _verify_complete_prefix_load(self, load: DocumentKVHandoffLoad, request: object) -> None:
+        """Reject any path on which vLLM would compute a cached slot itself."""
+
+        if self._partial_load_fraction < 1.0:
+            raise ValueError(
+                "complete-prefix document KV loads require DOCUMENT_KV_PARTIAL_LOAD_FRACTION=1"
+            )
+        if self.kv_load_failure_policy == "recompute":
+            raise ValueError(
+                "complete-prefix document KV loads require kv_load_failure_policy='fail'"
+            )
+        if any(copy.token_contract is None for copy in load.actions.copies):
+            raise ValueError("complete-prefix document KV loads require token contracts for every segment")
+        identity = load.actions.reservation.artifact_identity
+        adapter = None if identity is None else identity.adapter
+        if adapter is not None:
+            token_ids = _request_token_ids(request)
+            assert token_ids is not None  # _verify_request_token_contracts requires them.
+            _verify_placeholder_positions(load.actions, token_ids, adapter)
 
     def _verify_runtime_compatibility(self, load: DocumentKVHandoffLoad) -> None:
         assert load.actions.reuse_plan is not None
@@ -2194,7 +2259,7 @@ def build_document_kv_provider(
 ) -> DocumentKVNativeProvider:
     """Provider factory consumed by ``document_kv.provider_factory``."""
 
-    del vllm_config
+    kv_load_failure_policy = _kv_load_failure_policy(vllm_config)
     source_factory = extra_config.get(DOCUMENT_KV_HANDOFF_SOURCE_FACTORY_CONFIG_KEY)
     payload_cache_max_bytes = _payload_cache_max_bytes_from_config(extra_config)
     telemetry_jsonl = _telemetry_jsonl_from_config(extra_config)
@@ -2209,6 +2274,7 @@ def build_document_kv_provider(
             adapter_spec=adapter_spec,
             operation_handlers=operation_handlers,
             method_registry=method_registry,
+            kv_load_failure_policy=kv_load_failure_policy,
         )
     if not isinstance(source_factory, str) or not source_factory.strip():
         raise ValueError(f"{DOCUMENT_KV_HANDOFF_SOURCE_FACTORY_CONFIG_KEY} must be a non-empty module:attribute string")
@@ -2223,7 +2289,14 @@ def build_document_kv_provider(
         adapter_spec=adapter_spec,
         operation_handlers=operation_handlers,
         method_registry=method_registry,
+        kv_load_failure_policy=kv_load_failure_policy,
     )
+
+
+def _kv_load_failure_policy(vllm_config: object | None) -> str | None:
+    transfer_config = getattr(vllm_config, "kv_transfer_config", None)
+    policy = getattr(transfer_config, "kv_load_failure_policy", None)
+    return policy if policy in ("fail", "recompute") else None
 
 
 def _payload_cache_max_bytes_from_config(extra_config: Mapping[str, Any]) -> int:
@@ -3395,8 +3468,49 @@ def _matchable_prefix_tokens(load: DocumentKVHandoffLoad, request: object) -> in
             )
         candidate_tokens = min(load.total_tokens, max(request_tokens - 1, 0))
     else:
+        if _requires_complete_prefix(load):
+            raise ValueError("complete-prefix document KV loads need the vLLM request length")
         candidate_tokens = max(load.total_tokens - 1, 0)
+    if _requires_complete_prefix(load):
+        # Every cached slot is loaded, including a final partial block.
+        return load.total_tokens
     return (candidate_tokens // block_size) * block_size
+
+
+def _requires_complete_prefix(load: DocumentKVHandoffLoad) -> bool:
+    reuse_plan = load.actions.reuse_plan
+    return reuse_plan is not None and reuse_plan.requires_complete_prefix
+
+
+def _verify_placeholder_positions(
+    actions: EngineKVConnectorActions,
+    token_ids: Sequence[int],
+    adapter: AdapterIdentity,
+) -> None:
+    """Allow the adapter placeholder only as whole header and trailer runs of cached segments."""
+
+    placeholder = adapter.placeholder_token_id
+    header, trailer = adapter.header_slots, adapter.trailer_slots
+    for copy in actions.copies:
+        segment = tuple(token_ids[copy.token_start : copy.token_end])
+        if placeholder not in segment:
+            continue
+        inner = segment[header : len(segment) - trailer]
+        if (
+            not inner
+            or segment[:header] != (placeholder,) * header
+            or segment[len(segment) - trailer :] != (placeholder,) * trailer
+            or placeholder in inner
+        ):
+            raise ValueError(
+                f"runtime tokens for {copy.document_id}:{copy.chunk_id} hold the adapter "
+                "placeholder outside its header and trailer runs"
+            )
+    if placeholder in token_ids[actions.reservation.total_tokens :]:
+        raise ValueError(
+            "the vLLM request holds the adapter placeholder after the cached prefix, "
+            "where vLLM would compute it"
+        )
 
 
 def _verify_request_token_contracts(

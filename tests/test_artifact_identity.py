@@ -1,6 +1,7 @@
 import pytest
 
 from document_kv_cache.artifact_identity import (
+    AdapterIdentity,
     ArtifactIdentity,
     RuntimeCompatibilityHandshake,
     RuntimeIdentity,
@@ -92,6 +93,50 @@ def test_rope_theta_must_be_exactly_representable_as_a_float():
             rope_theta=2**53 + 1,
             rope_rotary_dim=128,
         )
+
+
+def _adapter(**overrides):
+    values = {
+        "adapter_sha256": "a" * 64,
+        "header_slots": 8,
+        "trailer_slots": 8,
+        "placeholder_token_id": 151662,
+        "source": "github.com/ChuangtaoChen-TUM/KVPacket@abc8d2c:packet_wrapper/qwen_3_4b/musique/8_8.pt",
+        "train_config_sha256": "b" * 64,
+    }
+    values.update(overrides)
+    return AdapterIdentity(**values)
+
+
+def test_adapter_identity_is_part_of_the_artifact_id_only_when_present():
+    plain = _artifact()
+    wrapped = _artifact(adapter=_adapter())
+
+    assert "adapter" not in plain.to_record()
+    assert wrapped.to_record()["adapter"]["record_type"] == "document_kv.adapter_identity.v1"
+    assert ArtifactIdentity.from_record(wrapped.to_record()) == wrapped
+    assert wrapped.artifact_id != plain.artifact_id
+    assert _artifact(adapter=_adapter(adapter_sha256="c" * 64)).artifact_id != wrapped.artifact_id
+    assert AdapterIdentity.from_record(_adapter(train_config_sha256=None).to_record()).train_config_sha256 is None
+
+
+def test_adapter_identity_rejects_malformed_values_and_records():
+    with pytest.raises(ValueError, match="at least one header or trailer slot"):
+        _adapter(header_slots=0, trailer_slots=0)
+    with pytest.raises(ValueError, match="placeholder_token_id"):
+        _adapter(placeholder_token_id=-1)
+    with pytest.raises(ValueError, match="adapter_sha256"):
+        _adapter(adapter_sha256="A" * 64)
+    with pytest.raises(TypeError, match="AdapterIdentity"):
+        _artifact(adapter={"adapter_sha256": "a" * 64})
+
+    record = _artifact(adapter=_adapter()).to_record()
+    record["adapter"] = {**record["adapter"], "rank": 4}
+    with pytest.raises(ValueError, match="unsupported keys"):
+        ArtifactIdentity.from_record(record)
+    record["adapter"] = None
+    with pytest.raises(TypeError, match="adapter identity record"):
+        ArtifactIdentity.from_record(record)
 
 
 def test_method_config_digest_is_key_order_independent():

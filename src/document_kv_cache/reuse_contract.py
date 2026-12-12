@@ -59,6 +59,7 @@ _REUSE_PLAN_RECORD_KEYS = frozenset(
         "token_recomputer",
     }
 )
+_REUSE_PLAN_OPTIONAL_RECORD_KEYS = frozenset({"prefix_coverage"})
 
 __all__ = [
     "ARTIFACT_FORMAT_RECORD_TYPE",
@@ -68,6 +69,7 @@ __all__ = [
     "PositionHandling",
     "PayloadDecodeStage",
     "TokenRecomputePolicy",
+    "PrefixCoverage",
     "RuntimeOperationPhase",
     "RuntimeOperationDescriptor",
     "RuntimeOperationRequest",
@@ -112,6 +114,19 @@ class TokenRecomputePolicy(StrEnum):
     NONE = "none"
     SELECTIVE = "selective"
     ENGINE_NATIVE = "engine_native"
+
+
+class PrefixCoverage(StrEnum):
+    """How much of the cached prefix the serving engine must take from the artifact.
+
+    ``BLOCK_ALIGNED`` lets the engine recompute the cached prefix's tail after
+    its last whole KV block from the prompt tokens.  ``COMPLETE`` requires every
+    cached slot to come from the artifact, for methods whose slots are not the
+    KV of their prompt tokens.
+    """
+
+    BLOCK_ALIGNED = "block_aligned"
+    COMPLETE = "complete"
 
 
 class RuntimeOperationPhase(StrEnum):
@@ -466,6 +481,7 @@ class ReusePlan:
     payload_decoder: RuntimeOperationDescriptor | None = None
     token_selector: RuntimeOperationDescriptor | None = None
     token_recomputer: RuntimeOperationDescriptor | None = None
+    prefix_coverage: PrefixCoverage = PrefixCoverage.BLOCK_ALIGNED
 
     def __post_init__(self) -> None:
         _nonempty_string(self.method_id, "method_id")
@@ -475,9 +491,11 @@ class ReusePlan:
         position = PositionHandling(self.position_handling)
         decode = PayloadDecodeStage(self.payload_decode_stage)
         recompute = TokenRecomputePolicy(self.token_recompute_policy)
+        coverage = PrefixCoverage(self.prefix_coverage)
         object.__setattr__(self, "position_handling", position)
         object.__setattr__(self, "payload_decode_stage", decode)
         object.__setattr__(self, "token_recompute_policy", recompute)
+        object.__setattr__(self, "prefix_coverage", coverage)
         for field_name in (
             "payload_decoder",
             "token_selector",
@@ -499,6 +517,10 @@ class ReusePlan:
         )
         if any(engine_native_values) and not all(engine_native_values):
             raise ValueError("engine-native reuse plans must be engine-native in every stage")
+        if all(engine_native_values) and coverage != PrefixCoverage.BLOCK_ALIGNED:
+            raise ValueError("engine-native reuse plans cannot require complete prefix coverage")
+        if coverage == PrefixCoverage.COMPLETE and recompute != TokenRecomputePolicy.NONE:
+            raise ValueError("complete prefix coverage forbids token recomputation")
         if (
             self.artifact_format.encoding == ArtifactEncoding.PACKED_Q4
             and decode == PayloadDecodeStage.NONE
@@ -536,6 +558,10 @@ class ReusePlan:
     @property
     def requires_selective_recompute(self) -> bool:
         return self.token_recompute_policy == TokenRecomputePolicy.SELECTIVE
+
+    @property
+    def requires_complete_prefix(self) -> bool:
+        return self.prefix_coverage == PrefixCoverage.COMPLETE
 
     @property
     def runtime_operations(
@@ -606,7 +632,7 @@ class ReusePlan:
         }
 
     def _capability_record(self) -> dict[str, Any]:
-        return {
+        record: dict[str, Any] = {
             "method_id": self.method_id,
             "connector_mode": self.connector_mode,
             "artifact_format": self.artifact_format.to_record(),
@@ -623,17 +649,32 @@ class ReusePlan:
                 self.token_recomputer
             ),
         }
+        # The default stays out of the record so plans that predate the field
+        # keep their capability ids.
+        if self.prefix_coverage != PrefixCoverage.BLOCK_ALIGNED:
+            record["prefix_coverage"] = self.prefix_coverage.value
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> "ReusePlan":
         """Parse and authenticate an immutable reuse-plan handoff record."""
 
-        _validate_record_keys(record, _REUSE_PLAN_RECORD_KEYS, "reuse plan")
+        _validate_record_keys(
+            record,
+            _REUSE_PLAN_RECORD_KEYS,
+            "reuse plan",
+            optional=_REUSE_PLAN_OPTIONAL_RECORD_KEYS,
+        )
         if record.get("record_type") != REUSE_PLAN_RECORD_TYPE:
             raise ValueError(f"record_type must be {REUSE_PLAN_RECORD_TYPE!r}")
         artifact_record = record.get("artifact_format")
         if not isinstance(artifact_record, Mapping):
             raise TypeError("artifact_format must be a mapping")
+        prefix_coverage = PrefixCoverage.BLOCK_ALIGNED
+        if "prefix_coverage" in record:
+            prefix_coverage = PrefixCoverage(_required_string(record, "prefix_coverage"))
+            if prefix_coverage == PrefixCoverage.BLOCK_ALIGNED:
+                raise ValueError("block_aligned prefix coverage is the default and must be omitted")
         plan = cls(
             method_id=_required_string(record, "method_id"),
             connector_mode=_required_string(record, "connector_mode"),
@@ -650,6 +691,7 @@ class ReusePlan:
             payload_decoder=_optional_descriptor(record, "payload_decoder"),
             token_selector=_optional_descriptor(record, "token_selector"),
             token_recomputer=_optional_descriptor(record, "token_recomputer"),
+            prefix_coverage=prefix_coverage,
         )
         capability_id = _required_string(record, "capability_id")
         if capability_id != plan.capability_id:
@@ -737,10 +779,12 @@ def _validate_record_keys(
     record: Mapping[str, Any],
     expected: frozenset[str],
     label: str,
+    *,
+    optional: frozenset[str] = frozenset(),
 ) -> None:
     if not isinstance(record, Mapping):
         raise TypeError(f"{label} must be a mapping")
-    unexpected = sorted(str(key) for key in record if key not in expected)
+    unexpected = sorted(str(key) for key in record if key not in expected | optional)
     missing = sorted(key for key in expected if key not in record)
     if unexpected:
         raise ValueError(f"{label} has unsupported keys: {unexpected}")

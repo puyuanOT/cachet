@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- KV Packet (arXiv 2604.13226) is a runnable method for vLLM; see
+  `docs/kv-packet.md`. `KVPacketChunkGenerator` (`cachet.kv_packet`, registered
+  factory `build_kv_packet_chunk_generator`) wraps each document segment in
+  upstream's trained header and trailer vectors. Each adapter slot is one
+  placeholder token in the served prompt (`<|fim_pad|>` for Qwen3), so token
+  counts, payload rows, and token contracts cover the slots. Benchmark handoff
+  generation builds a preamble segment plus one wrapped segment per document,
+  and `benchmark_served_prompt` returns the prompt to serve with them. SGLang
+  rejects KV Packet handoffs, and no GPU run has validated KV Packet serving
+  yet.
+- `ReusePlan.prefix_coverage="complete"` makes the vLLM provider inject every
+  cached slot, including a final partial KV block. It refuses partial loads,
+  `kv_load_failure_policy="recompute"`, and adapter placeholder tokens outside
+  their cached runs, and it injects a request again after vLLM preempts it.
+  Plans without the field keep their capability ids.
+- `ArtifactIdentity.adapter` (`document_kv.adapter_identity.v1`) records a
+  method adapter's digest, slot counts, placeholder token, source, and
+  training-config digest. Identities without it keep their artifact ids.
+
 ## 0.3.1
 
 - vLLM release benchmark: release runs load every payload with the
