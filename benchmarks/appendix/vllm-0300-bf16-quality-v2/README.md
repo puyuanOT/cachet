@@ -1,8 +1,10 @@
 # Quality v2 On vLLM 0.30.0 With BF16: Vanilla KV And KV Packet
 
-Status: **pre-registered; runs pending.** This file fixes the protocol, the
-chunks, and the decision rule before any GPU run. Results are added below them
-without changing either.
+Status: **complete; `publication_evidence` passed.** The protocol, the chunks,
+and the decision rule below were committed in
+`bd2af3501c57f08800ddd64327bb7b86e4321d1f`, amended before any run in
+`d31393de65b53966c9fd5c7c4b8d1402ec52fc4c`, and are otherwise unchanged; the
+[results](#results) follow them.
 
 Evidence level: **publication** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)). The
@@ -125,3 +127,80 @@ free disk. The plan now uses 19 HotpotQA chunks of 390 and 8 MuSiQue chunks of
 the one built at the commit that added this file (SHA-256
 `328a0a3d854ebc6a247030da7118cc2643b12e76227c93cce2d59829d6c1fcd9`), since the
 amendment changes no code.
+
+## Results
+
+Decision: `publication_evidence`: **passed**. All 92 jobs completed and passed
+their checks on the first attempt that got a node. Three pilot jobs (KV Packet
+on `hotpotqa-00` and `musique-00`, Vanilla on `musique-00`) lost their cluster
+to AWS capacity before running and ran again unchanged; no job failed for any
+other reason, so none was rerun. The run used 93.96 of its 125 cluster-hours
+(46.15 for KV Packet and 47.81 for Vanilla), including 0.91 hours spent waiting
+on the three lost clusters.
+
+| File | Contents |
+| --- | --- |
+| [`quality-v2-report-kv-packet.json`](quality-v2-report-kv-packet.json) | The sealed Quality v2 report of KV Packet against its jobs' full prefill; `closed_record_sha256` `6b77b2c4b6ef3e1e2690573d33e1be207ee1c19edd12a747c058c07266cc33aa` |
+| [`quality-v2-report-vanilla.json`](quality-v2-report-vanilla.json) | The sealed Quality v2 report of Vanilla KV against its jobs' full prefill; `closed_record_sha256` `97fba1b6db0502c93f1464688dfb2174ceaad141a60ab373b09f6fde4dce222a` |
+| [`kv-packet-vanilla-paired.json`](kv-packet-vanilla-paired.json) | The per-example record that pairs the two runs, with each job's checks, attempts, and cluster-hours and the decision; `closed_record_sha256` `f776809a4c1ce466c0c94b6b056b9fea6ef886f794cd965c222882e9e36211ec` |
+| [`verify_bf16_quality_v2.py`](verify_bf16_quality_v2.py) | Recomputes the paired record's statistics and the decision |
+
+Both reports were sealed by `quality_v2_report_record`, and their tables are
+rendered in the [benchmark root](../../README.md#quality-v2-with-bf16-vanilla-kv-and-kv-packet),
+which also holds the paired KV Packet − Vanilla and latency tables. Each
+report's `execution` lists every chunk's job, attempts, and the SHA-256 of its
+raw benchmark, gate, and plan-execution files, which are not published. The
+paired record keeps, for each example and arm, the primary score (and the
+secondary F1 on HotpotQA and MuSiQue), both latencies, whether the two runs'
+full prefill returned the same text, and the slots each cache load injected and
+its handoff holds. It has no prompts, documents, answers, or model output. The
+verifier checks that the record's rows reproduce both reports' means and
+recomputes everything else:
+
+```bash
+python benchmarks/verify_sealed_records.py
+python benchmarks/appendix/vllm-0300-bf16-quality-v2/verify_bf16_quality_v2.py
+```
+
+### Decision Criteria
+
+1. **Gate: passed.** All 46 KV Packet jobs passed the release benchmark's
+   publication gate, with each of the 12,822 cache requests attesting exactly
+   one successful cold load.
+2. **Every example scored: passed.** Both arms of the KV Packet run scored
+   7,405 HotpotQA, 2,417 MuSiQue, 1,000 NIAH, and 2,000 Biography examples with
+   no request errors. So did both arms of the Vanilla run.
+3. **Whole cached prefix: passed.** Every one of the 12,868 KV Packet loads,
+   warmups included, started at slot 0 and ended at its handoff's last slot; in
+   12,081 of them the prefix ended inside a 16-token block, which the provider
+   wrote itself. Every Vanilla load covered each whole block of its handoff and
+   left the rest to vLLM, as designed.
+4. **Sealed: passed.** The KV Packet report validates, and
+   `verify_sealed_records.py` pins its file digest and its rendered README
+   region.
+
+### Results Reported Outside The Decision
+
+Neither method meets the non-inferiority margin on HotpotQA or MuSiQue, and
+both meet it on NIAH. KV Packet beats Vanilla on every dataset, by +0.137
+[+0.127, +0.147] exact match on HotpotQA and +0.076 [+0.065, +0.088] on
+MuSiQue, closing 43% and 44% of Vanilla's gap to full prefill. All NIAH misses
+are correct needle values written inside a sentence (13 and 14 for the two runs'
+full prefill, 11 for Vanilla, none for KV Packet). The benchmark root has the
+full tables.
+
+Full prefill returned the same text in both runs for 7,231 of 7,405 HotpotQA,
+2,213 of 2,417 MuSiQue, 999 of 1,000 NIAH, and all 2,000 Biography examples.
+KV Packet's handoffs held exactly 16 slots per document more than Vanilla's for
+every example: 159 per HotpotQA example and 320 per MuSiQue example on average.
+
+Compared with the sealed 4-bit, `fp8_e5m2` report on the same examples. The
+settings differ in weights, KV precision, and harness, so this is descriptive
+only:
+
+| Dataset | Metric | 4-bit full prefill | 4-bit Vanilla KV | BF16 full prefill, Vanilla job | BF16 Vanilla KV | BF16 full prefill, KV Packet job | BF16 KV Packet |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | Exact match | 0.462 | 0.187 | 0.496 | 0.179 | 0.496 | 0.316 |
+| MuSiQue | Answer exact match, alias-max | 0.182 | 0.008 | 0.185 | 0.012 | 0.183 | 0.088 |
+| NIAH | Exact-value accuracy | 1.000 | 1.000 | 0.986 | 0.989 | 0.987 | 1.000 |
+| Biography | Exact match | 0.076 | 0.078 | 0.077 | 0.078 | 0.077 | 0.093 |

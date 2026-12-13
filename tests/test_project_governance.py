@@ -1002,7 +1002,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "Unsupported Method Status",
     )
     assert sha256(unsupported_method_section.encode("utf-8")).hexdigest() == (
-        "4b8d4e1a89fdb755504ba4b4ee78dfda00965bc26b1203a91b7ddf4b0ac7d300"
+        "17912cd0920451a88e661b48201e3752aa654ee3c8ada7ba29d99574be2eabbd"
     )
     assert "71.390128 reconciled GPU-hours" in root_readme
     assert "exact 236/98/236 post-migration append-only prefix" in root_readme
@@ -1021,6 +1021,10 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/vllm-0300-auxiliary-latency-rerun/auxiliary-latency-rerun.json",
         "appendix/vllm-0300-bf16-quality-v2/README.md",
         "appendix/vllm-0300-bf16-quality-v2/campaign-plan.json",
+        "appendix/vllm-0300-bf16-quality-v2/kv-packet-vanilla-paired.json",
+        "appendix/vllm-0300-bf16-quality-v2/quality-v2-report-kv-packet.json",
+        "appendix/vllm-0300-bf16-quality-v2/quality-v2-report-vanilla.json",
+        "appendix/vllm-0300-bf16-quality-v2/verify_bf16_quality_v2.py",
         "appendix/kv-packet-upstream-reproduction/README.md",
         "appendix/kv-packet-upstream-reproduction/kv-packet-upstream-reproduction.json",
         "appendix/kv-packet-upstream-reproduction/kvp_recorder.py",
