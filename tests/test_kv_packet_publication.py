@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+from document_kv_cache.methods import MethodValidationStatus, method_spec
+from document_kv_cache.models import CacheGenerationMethod
 from document_kv_cache.quality_v2 import (
     validate_quality_v2_readme_region,
     validate_quality_v2_report_record,
@@ -44,6 +46,12 @@ def test_bf16_reports_validate_and_match_their_readme_regions():
         validate_quality_v2_readme_region(
             readme, report, markers=(f"<!-- {region}:begin -->", f"<!-- {region}:end -->")
         )
+
+
+def test_kv_packet_publication_evidence_follows_the_preregistered_decision():
+    decision = _record()["decision"]
+    lifecycle = method_spec(CacheGenerationMethod.KV_PACKET).lifecycle
+    assert lifecycle.publication_evidence is MethodValidationStatus(decision["publication_evidence"])
 
 
 def test_bf16_rows_and_jobs_cover_the_campaign_plan():

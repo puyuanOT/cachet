@@ -32,7 +32,6 @@ def test_kv_packet_lifecycle_follows_the_vllm_canary_decisions():
     decisions = _record()["decisions"]
     assert spec.lifecycle.engine_validation is MethodValidationStatus(decisions["engine_validation"])
     assert spec.lifecycle.live_canary is MethodValidationStatus(decisions["live_canary"])
-    assert spec.lifecycle.publication_evidence is MethodValidationStatus.NOT_RUN
 
 
 def test_vllm_canary_rows_are_the_preregistered_examples_in_every_arm():
