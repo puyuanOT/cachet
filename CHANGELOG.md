@@ -42,6 +42,14 @@
   whole cached prefix as a cold-attested read. KV Packet beat Vanilla by 0.135
   exact match on HotpotQA and 0.065 on MuSiQue, matched the Transformers
   canary's KV Packet scores within 0.010, and stayed below baseline prefill.
+- KV Packet's `publication_evidence` is `passed`, from the pre-registered BF16
+  Quality v2 run in `benchmarks/appendix/vllm-0300-bf16-quality-v2/`: every
+  protocol example (7,405 HotpotQA, 2,417 MuSiQue, 1,000 NIAH, 2,000 Biography)
+  ran through the release benchmark once with Vanilla KV and once with KV
+  Packet, each against its own jobs' full prefill, and both Quality v2 reports
+  are sealed. KV Packet beat Vanilla by 0.137 exact match on HotpotQA and 0.076
+  on MuSiQue, and, like Vanilla, did not meet the non-inferiority margin against
+  full prefill on either; both met it on NIAH.
 
 ## 0.3.1
 

@@ -59,8 +59,12 @@ runtime operations, the generator factory
 `document_kv_cache.kv_packet:build_kv_packet_chunk_generator`, and a handoff
 topology of one preamble segment plus one segment per document. Its reuse plan
 requires complete prefix coverage. Engine validation and the live canary
-passed in the [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/);
-publication evidence has not run.
+passed in the [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/), and
+publication evidence passed in the
+[BF16 Quality v2 run](../benchmarks/appendix/vllm-0300-bf16-quality-v2/), which
+sealed Quality v2 reports of KV Packet and Vanilla KV on every protocol example.
+There KV Packet beat Vanilla KV on every dataset but, like Vanilla, did not meet
+the non-inferiority margin against full prefill on HotpotQA or MuSiQue.
 
 ## Generating Artifacts
 
@@ -133,8 +137,5 @@ placeholder tokens through.
 - **SGLang.** Its adapter rejects complete prefix coverage, so KV Packet
   handoffs for SGLang fail at generation. HiCache page matching needs its own
   boundary handling.
-- **Publication evidence.** The
-  [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/) is canary-level
-  evidence on 654 examples; no sealed record covers KV Packet.
 - **Adapters.** Cachet uses upstream's per-dataset adapters. Serving every
   dataset with one adapter would need training.

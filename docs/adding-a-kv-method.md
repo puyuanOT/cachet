@@ -207,6 +207,9 @@ before any serving change. [`kv-packet.md`](kv-packet.md) is the vLLM serving
 contract that followed, and
 [`benchmarks/appendix/kv-packet-vllm-canary/`](../benchmarks/appendix/kv-packet-vllm-canary/)
 records the engine validation and live canary that passed on it.
+[`benchmarks/appendix/vllm-0300-bf16-quality-v2/`](../benchmarks/appendix/vllm-0300-bf16-quality-v2/)
+holds its publication evidence: sealed Quality v2 reports of KV Packet and
+Vanilla KV on every protocol example, with a rule committed before the runs.
 
 Keep Databricks tokens and workspace identifiers in the approved secret store.
 Generated payloads, raw prompts, service responses, and local run records stay

@@ -168,6 +168,7 @@ def test_kv_packet_is_runnable_with_complete_prefix_coverage_and_an_adapter():
         upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
         engine_validation=MethodValidationStatus.PASSED,
         live_canary=MethodValidationStatus.PASSED,
+        publication_evidence=MethodValidationStatus.PASSED,
     )
     plan = spec.reuse_plan()
     assert plan.prefix_coverage == PrefixCoverage.COMPLETE
