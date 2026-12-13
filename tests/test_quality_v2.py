@@ -400,6 +400,37 @@ class TestReport:
         with pytest.raises(ValueError, match="every protocol dataset"):
             quality_v2_report_record(baseline, cached, execution=execution, bootstrap_draws=10)
 
+    def test_report_names_its_cached_arm_and_renders_its_setting_under_its_own_markers(self) -> None:
+        baseline, cached, execution = _report_rows()
+        execution.pop("vanilla_arm_id")
+        execution["cached_arm_id"] = "document_kv_cache:kv_packet"
+        execution["setting_summary"] = "BF16 weights and KV on one L4 per chunk."
+        record = quality_v2_report_record(baseline, cached, execution=execution, bootstrap_draws=50)
+
+        region = render_quality_v2_readme_region(record)
+        assert "Setting: BF16 weights and KV on one L4 per chunk." in region
+        assert "| Full prefill | KV Packet | KV Packet − full prefill |" in region
+        assert "(full / KV Packet)" in region and "Vanilla" not in region
+        markers = ("<!-- cachet:kv-packet:begin -->", "<!-- cachet:kv-packet:end -->")
+        validate_quality_v2_readme_region(f"{markers[0]}{region}{markers[1]}", record, markers=markers)
+        with pytest.raises(ValueError, match="one quality-v2 region"):
+            validate_quality_v2_readme_region(f"{markers[0]}{region}{markers[1]}", record)
+
+    @pytest.mark.parametrize(
+        ("arm_keys", "match"),
+        (
+            ({"vanilla_arm_id": "vanilla_prefill", "cached_arm_id": "document_kv_cache:kv_packet"}, "exactly once"),
+            ({}, "exactly once"),
+            ({"cached_arm_id": "document_kv_cache:cacheblend"}, "has no table label"),
+        ),
+    )
+    def test_report_rejects_a_missing_doubled_or_unlabelled_cached_arm(self, arm_keys: dict, match: str) -> None:
+        baseline, cached, execution = _report_rows()
+        execution.pop("vanilla_arm_id")
+        execution.update(arm_keys)
+        with pytest.raises(ValueError, match=match):
+            quality_v2_report_record(baseline, cached, execution=execution, bootstrap_draws=10)
+
 
 class _ParsedDefaults(BaseException):
     def __init__(self, defaults: dict[str, object]) -> None:
