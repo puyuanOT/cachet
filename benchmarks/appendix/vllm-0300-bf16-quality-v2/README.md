@@ -41,19 +41,23 @@ from its documented sampling rule and matches that digest byte for byte.
 
 ### Chunks And Jobs
 
-[`campaign-plan.json`](campaign-plan.json) splits the inputs into 37 chunks,
+[`campaign-plan.json`](campaign-plan.json) splits the inputs into 46 chunks,
 each a byte-for-byte subset of its input, so that one chunk's handoffs, stored
 three times for `layerwise` loads, fit one node's local disk:
 
 | Dataset | Chunks | Rule |
 | --- | ---: | --- |
-| HotpotQA | 13 | Consecutive slices of 570 examples (the last 565) |
-| MuSiQue | 5 | Consecutive slices of 484 examples (the last 481) |
+| HotpotQA | 19 | Consecutive slices of 390 examples (the last 385) |
+| MuSiQue | 8 | Consecutive slices of 303 examples (the last 296) |
 | NIAH | 18 | One chunk per 8K cell, each 16K cell in two halves, each 32K cell in three thirds, in file order |
 | Biography | 1 | All 2,000 examples |
 
+Counted on CPU from each example's cached-prefix tokens, three copies of a
+chunk's KV Packet handoffs need at most 535 GB (a 32K NIAH third), against
+about 770 GB free on the node.
+
 Every chunk runs twice: once with Vanilla KV and once with KV Packet as the
-cache arm, 74 jobs in all. Each job serves its own baseline prefill, so each
+cache arm, 92 jobs in all. Each job serves its own baseline prefill, so each
 method's report pairs it with the baseline from the same node.
 
 On CPU, with the pinned tokenizer, all 12,822 examples passed handoff
@@ -65,7 +69,7 @@ prompt's.
 
 `publication_evidence` for KV Packet becomes `passed` if all four hold:
 
-1. All 37 KV Packet jobs complete and pass the release benchmark's publication
+1. All 46 KV Packet jobs complete and pass the release benchmark's publication
    gate: arms isolated, and every cache request attests exactly one successful
    cold load.
 2. Both arms of the KV Packet run score every protocol example, with no request
@@ -109,3 +113,15 @@ Runs reserve cluster-hours under the ledger workload `kv-packet-publication`,
 capped at 125. A job that loses its cluster to AWS capacity is resubmitted. If a
 run would exceed the cap, the remaining jobs do not run, and this README names
 them.
+
+## Amendment Before Any Run (2026-12-12)
+
+The first plan split HotpotQA into 13 chunks of 570 examples and MuSiQue into 5
+of 484. Before any job was submitted, a CPU count of every chunk's cached-prefix
+tokens showed that three copies of a chunk's KV Packet handoffs would need up to
+777 GB for MuSiQue and 718 GB for HotpotQA, more than or close to the node's
+free disk. The plan now uses 19 HotpotQA chunks of 390 and 8 MuSiQue chunks of
+303, so the run has 46 chunks and 92 jobs. Nothing else changed. The wheel is
+the one built at the commit that added this file (SHA-256
+`328a0a3d854ebc6a247030da7118cc2643b12e76227c93cce2d59829d6c1fcd9`), since the
+amendment changes no code.
