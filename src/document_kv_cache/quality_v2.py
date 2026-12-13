@@ -631,9 +631,14 @@ _REPORT_KEYS = frozenset(
         "verdicts",
     }
 )
-_EXECUTION_REQUIRED_KEYS = frozenset(
-    {"chunks", "package_wheel_sha256", "plan_sha256", "vanilla_arm_id"}
-)
+_EXECUTION_REQUIRED_KEYS = frozenset({"chunks", "package_wheel_sha256", "plan_sha256"})
+# A report names its cached arm as ``cached_arm_id``; the sealed vLLM 0.30.0
+# report predates that key and names it ``vanilla_arm_id``.
+_EXECUTION_ARM_KEYS = ("cached_arm_id", "vanilla_arm_id")
+_CACHED_ARM_LABELS = {
+    "vanilla_prefill": ("Vanilla KV", "Vanilla"),
+    "kv_packet": ("KV Packet", "KV Packet"),
+}
 _DATASET_LABELS = {
     "biography": "Biography",
     "hotpotqa": "HotpotQA",
@@ -842,6 +847,9 @@ def validate_quality_v2_report_record(record: Mapping[str, Any]) -> None:
     execution = record["execution"]
     if not isinstance(execution, Mapping) or not _EXECUTION_REQUIRED_KEYS <= set(execution):
         raise ValueError("quality-v2 report execution provenance is incomplete")
+    if sum(key in execution for key in _EXECUTION_ARM_KEYS) != 1:
+        raise ValueError("quality-v2 report execution must name its cached arm exactly once")
+    _cached_arm_labels(execution)
     examples: dict[str, int] = defaultdict(int)
     for chunk in execution["chunks"]:
         examples[str(chunk["dataset"])] += int(chunk["examples"])
@@ -853,13 +861,30 @@ def _rate_pair(values: Mapping[str, float]) -> str:
     return f"{100 * values['baseline']:.1f}% / {100 * values['cached']:.1f}%"
 
 
+def _cached_arm_labels(execution: Mapping[str, Any]) -> tuple[str, str]:
+    """Return the cached arm's table label and its short form."""
+
+    if "vanilla_arm_id" in execution:
+        return _CACHED_ARM_LABELS["vanilla_prefill"]
+    arm_id = execution.get("cached_arm_id")
+    method = arm_id.rsplit(":", 1)[-1] if isinstance(arm_id, str) else None
+    if method not in _CACHED_ARM_LABELS:
+        raise ValueError(f"quality-v2 report cached arm {arm_id!r} has no table label")
+    return _CACHED_ARM_LABELS[method]
+
+
 def render_quality_v2_readme_region(record: Mapping[str, Any]) -> str:
-    """Render the governed README tables for one sealed quality-v2 report."""
+    """Render the governed README tables for one sealed quality-v2 report.
+
+    A report whose execution carries a ``setting_summary`` states it under the
+    report digest.
+    """
 
     validate_quality_v2_report_record(record)
     summaries = record["summaries"]
     diagnostics = record["diagnostics"]
     verdicts = record["verdicts"]
+    cached, short = _cached_arm_labels(record["execution"])
     margin = f"−{QUALITY_V2_MAX_REGRESSION:.2f}"
     lines = [
         "",
@@ -867,9 +892,14 @@ def render_quality_v2_readme_region(record: Mapping[str, Any]) -> str:
         f"Protocol `{record['protocol']['protocol_id']}`, parser "
         f"`{QUALITY_V2_PARSER_ID}` v{QUALITY_V2_PARSER_VERSION}, "
         f"{record['bootstrap']['draws']:,} paired bootstrap draws.",
+    ]
+    setting = record["execution"].get("setting_summary")
+    if setting is not None:
+        lines += ["", f"Setting: {setting}"]
+    lines += [
         "",
-        "| Dataset | Role | Metric | Pairs | Full prefill | Vanilla KV "
-        "| Vanilla − full prefill | Paired 95% CI "
+        f"| Dataset | Role | Metric | Pairs | Full prefill | {cached} "
+        f"| {short} − full prefill | Paired 95% CI "
         f"| Non-inferiority (CI low ≥ {margin}) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
@@ -898,10 +928,10 @@ def render_quality_v2_readme_region(record: Mapping[str, Any]) -> str:
             )
     lines += [
         "",
-        "| Dataset | Strict whole-output format (full / Vanilla) "
-        "| Answer extracted (full / Vanilla) | Reached 256-token cap (full / Vanilla) "
-        "| Mean completion tokens (full / Vanilla) | Document markup echoed (full / Vanilla) "
-        "| Request errors (full / Vanilla) |",
+        f"| Dataset | Strict whole-output format (full / {short}) "
+        f"| Answer extracted (full / {short}) | Reached 256-token cap (full / {short}) "
+        f"| Mean completion tokens (full / {short}) | Document markup echoed (full / {short}) "
+        f"| Request errors (full / {short}) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for dataset in ordered:
@@ -921,7 +951,7 @@ def render_quality_v2_readme_region(record: Mapping[str, Any]) -> str:
         )
     lines += [
         "",
-        "| NIAH cell | Pairs | Full prefill accuracy | Vanilla KV accuracy | Vanilla − full prefill |",
+        f"| NIAH cell | Pairs | Full prefill accuracy | {cached} accuracy | {short} − full prefill |",
         "| --- | ---: | ---: | ---: | ---: |",
     ]
     niah_cells = diagnostics["niah"]["cells"]
@@ -934,7 +964,7 @@ def render_quality_v2_readme_region(record: Mapping[str, Any]) -> str:
         )
     lines += [
         "",
-        "| Biography reference | Pairs | Full prefill exact match | Vanilla KV exact match |",
+        f"| Biography reference | Pairs | Full prefill exact match | {cached} exact match |",
         "| --- | ---: | ---: | ---: |",
     ]
     for label, title in (
@@ -949,10 +979,15 @@ def render_quality_v2_readme_region(record: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def validate_quality_v2_readme_region(readme: str, record: Mapping[str, Any]) -> None:
-    """Fail unless ``readme`` holds exactly the rendered quality-v2 region."""
+def validate_quality_v2_readme_region(
+    readme: str,
+    record: Mapping[str, Any],
+    *,
+    markers: tuple[str, str] = QUALITY_V2_README_MARKERS,
+) -> None:
+    """Fail unless ``readme`` holds exactly the rendered quality-v2 region between ``markers``."""
 
-    begin, end = QUALITY_V2_README_MARKERS
+    begin, end = markers
     if readme.count(begin) != 1 or readme.count(end) != 1:
         raise ValueError("README must contain one quality-v2 region")
     start = readme.index(begin) + len(begin)

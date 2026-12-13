@@ -31,6 +31,11 @@
   which the run checks right after each dataset's generation. Release runs may
   name any subset of the four datasets, as KV Packet's per-dataset adapters
   need; strict release bundles still require all four.
+- A Quality v2 report can name its cached arm as `execution.cached_arm_id`
+  (Vanilla KV or KV Packet) and state a `setting_summary`, which its README
+  region renders, and `validate_quality_v2_readme_region` takes the region's
+  markers. The sealed vLLM 0.30.0 report, which names `vanilla_arm_id`, renders
+  unchanged.
 - KV Packet's `engine_validation` and `live_canary` are `passed`, from the
   pre-registered vLLM canary in `benchmarks/appendix/kv-packet-vllm-canary/`
   (release benchmark on one L4, 654 examples). Every KV Packet load injected its
