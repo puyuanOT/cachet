@@ -57,7 +57,9 @@
   `--release-force-output-length` sends `ignore_eos` so every response emits
   `--max-tokens` tokens, and `--release-input-tokens-target` makes the gate
   require every logical prompt to have that many tokens. Single-level runs write
-  the same files as before.
+  the same files as before. Requests are interleaved across examples whenever a
+  run has more than one level or repeats each example, so no request reads the
+  payload the previous request just read.
 
 ## 0.3.1
 

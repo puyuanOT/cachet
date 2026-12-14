@@ -13,6 +13,7 @@ import socket
 import sys
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -561,6 +562,17 @@ def test_release_plan_config_declares_the_input_target_and_forced_length(tmp_pat
     }
     assert (plan_config.request_parallelism, plan_config.interleave_examples) == (1, False)
     assert plan_config.benchmark_output_json == str(config.benchmark_output_path)
+    repeated = replace(config, benchmark_repeats=2)
+    assert build_release_benchmark_plan_config(
+        repeated,
+        engine_version="0.30.0",
+        generator_version="5.24.0",
+        package_revisions=("vllm=0.30.0",),
+        hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run",
+        runtime_version="databricks-runtime-16.4",
+        serving_platform="databricks",
+    ).interleave_examples is True
     assert release.levels == ((1, ""),)
     assert release.to_metadata()["input_tokens_target"] == 8192
     assert "request_parallelism" not in release.to_metadata()
