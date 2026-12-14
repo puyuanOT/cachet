@@ -124,3 +124,28 @@ Runs reserve cluster-hours under the ledger workload `kv-packet-latency`, capped
 at 50. From the publication run's setup, generation, prefill, and decode times,
 a job takes about 1.35 hours, so the 24 jobs about 33. If a job would exceed the
 cap, the remaining jobs do not run, and this README names them.
+
+## Amendment During The Run (2026-12-14)
+
+The protocol above says every job interleaves its requests across examples, but
+the wheel it names (built at `b51ff93281ba7ac3d30b62b27b14b3a957070efc`, SHA-256
+`d41d1f05953be5f2754247e733b66fa73ea4902ae62d001f4e3587199e61304d`) interleaved
+only runs with more than one concurrency level. The eight 32K jobs run at one
+level, so each example's two repeats went out back to back. In four of them (KV
+Packet on NIAH; Vanilla on HotpotQA, Biography, and NIAH), one to three cache
+requests found 1 to 19 of about 1.18 million payload pages still in the page
+cache after eviction, each right after a read of the same payload, so the gate
+failed. The other four 32K jobs and all 16 interleaved 8K and 16K jobs passed.
+
+Decided with the user before any rerun: commit
+`595c0c6` interleaves single-level runs that repeat examples, and the four
+failed jobs run again, once each, from a wheel built at the commit that adds
+this amendment. The four 32K jobs that passed are kept with their back-to-back
+order, and the record names each job's wheel. Order does not change what a
+request measures: every request the record uses passed cold attestation.
+
+Every job's warmup still reads the first example's payload right before that
+example's first measured request; none of the 40 such pairs in the interleaved
+jobs failed. A rerun that fails again is reported as the rules above say. The
+first 24 attempts and one AWS capacity loss used 32.98 cluster-hours; the four
+reruns should take about 6.6 more.
