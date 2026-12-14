@@ -286,8 +286,11 @@ class VLLMReleaseBenchmarkConfig:
 
     ``request_parallelism`` lists closed-loop client concurrency levels. With more
     than one level, the handoffs are generated once and each arm runs once per
-    level on a fresh vLLM server, with requests interleaved across examples, and
-    each level's plan, records, telemetry, and gate carry a ``-c<level>`` suffix.
+    level on a fresh vLLM server, and each level's plan, records, telemetry, and
+    gate carry a ``-c<level>`` suffix. Requests are interleaved across examples
+    whenever a run has more than one level or repeats each example, so no request
+    reads the payload the previous request just read; a page the previous read
+    leaves resident fails the request's cold attestation.
     ``force_output_length`` sends ``ignore_eos`` so every response emits exactly
     ``max_tokens`` tokens, and ``input_tokens_target`` makes the gate require every
     logical prompt to have that many tokens.
@@ -844,7 +847,7 @@ def build_release_benchmark_plan_config(
         max_tokens=config.max_tokens,
         repeats=config.benchmark_repeats,
         request_parallelism=request_parallelism,
-        interleave_examples=release.request_parallelism != (1,),
+        interleave_examples=release.request_parallelism != (1,) or config.benchmark_repeats > 1,
         warmups=release.warmups,
         evict_page_cache_before_requests=True,
         timeout_seconds=config.timeout_seconds,
