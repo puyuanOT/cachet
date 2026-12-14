@@ -60,6 +60,12 @@
   the same files as before. Requests are interleaved across examples whenever a
   run has more than one level or repeats each example, so no request reads the
   payload the previous request just read.
+- BF16 latency of full prefill, Vanilla KV, and KV Packet, pre-registered in
+  `benchmarks/appendix/vllm-0300-bf16-latency/`: exact 8K, 16K, and 32K prompts
+  at closed-loop concurrency 1, 2, and 4 where they fit one L4, forced 256-token
+  outputs, and cold layerwise loads. At concurrency 1 KV Packet's median TTFT is
+  3.68, 5.76, and 6.89 times lower than full prefill's at 8K, 16K, and 32K, and
+  within 3% of Vanilla KV's at 16K and 32K.
 
 ## 0.3.1
 
