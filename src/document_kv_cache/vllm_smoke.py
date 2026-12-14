@@ -6,7 +6,7 @@ import argparse
 import gc
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -283,6 +283,14 @@ class VLLMReleaseBenchmarkConfig:
     empty means the method's default (``{}``). The gate requires every artifact to
     carry it, so ``kv_packet``, whose configuration names its adapter, must declare
     it together with the adapter file, the adapter's digest, and its source.
+
+    ``request_parallelism`` lists closed-loop client concurrency levels. With more
+    than one level, the handoffs are generated once and each arm runs once per
+    level on a fresh vLLM server, with requests interleaved across examples, and
+    each level's plan, records, telemetry, and gate carry a ``-c<level>`` suffix.
+    ``force_output_length`` sends ``ignore_eos`` so every response emits exactly
+    ``max_tokens`` tokens, and ``input_tokens_target`` makes the gate require every
+    logical prompt to have that many tokens.
     """
 
     raw_dataset_specs: tuple[str, ...]
@@ -297,10 +305,23 @@ class VLLMReleaseBenchmarkConfig:
     kv_packet_adapter_path: str = ""
     kv_packet_adapter_sha256: str = ""
     kv_packet_adapter_source: str = ""
+    request_parallelism: tuple[int, ...] = (1,)
+    force_output_length: bool = False
+    input_tokens_target: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "raw_dataset_specs", tuple(self.raw_dataset_specs))
         parse_dataset_specs(self.raw_dataset_specs, require_all_datasets=False)
+        object.__setattr__(self, "request_parallelism", tuple(self.request_parallelism))
+        levels = self.request_parallelism
+        if not levels or any(type(level) is not int or level <= 0 for level in levels) or list(levels) != sorted(set(levels)):
+            raise ValueError("release request_parallelism must be increasing positive integers")
+        if type(self.force_output_length) is not bool:
+            raise ValueError("release force_output_length must be a boolean")
+        if self.input_tokens_target is not None and (
+            type(self.input_tokens_target) is not int or self.input_tokens_target <= 0
+        ):
+            raise ValueError("release input_tokens_target must be a positive integer")
         for field_name in ("generator_factory", "cache_method", "model_revision"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
@@ -353,6 +374,22 @@ class VLLMReleaseBenchmarkConfig:
             return None
         return self.cold_load_readers or RELEASE_COLD_LOAD_READERS
 
+    @property
+    def levels(self) -> tuple[tuple[int, str], ...]:
+        """Each concurrency level with its output-file suffix; a lone level 1 has none."""
+
+        if self.request_parallelism == (1,):
+            return ((1, ""),)
+        return tuple((level, f"-c{level}") for level in self.request_parallelism)
+
+    def extra_body(self, cache_salt: str) -> dict[str, object]:
+        """Request fields every request of an arm sends."""
+
+        body: dict[str, object] = {"cache_salt": cache_salt}
+        if self.force_output_length:
+            body["ignore_eos"] = True
+        return body
+
     def to_metadata(self) -> dict[str, object]:
         metadata: dict[str, object] = {
             "raw_dataset_specs": list(self.raw_dataset_specs),
@@ -376,6 +413,12 @@ class VLLMReleaseBenchmarkConfig:
                 "sha256": self.kv_packet_adapter_sha256,
                 "source": self.kv_packet_adapter_source,
             }
+        if self.request_parallelism != (1,):
+            metadata["request_parallelism"] = list(self.request_parallelism)
+        if self.force_output_length:
+            metadata["force_output_length"] = True
+        if self.input_tokens_target is not None:
+            metadata["input_tokens_target"] = self.input_tokens_target
         return metadata
 
 
@@ -468,6 +511,14 @@ class VLLMSmokeBenchmarkConfig:
                     "release benchmarks attest cold payload reads and require the "
                     "provider payload cache to be disabled"
                 )
+            if self.max_num_seqs < max(self.release_benchmark.request_parallelism):
+                raise ValueError("max_num_seqs must cover the highest release request_parallelism level")
+
+    @staticmethod
+    def release_level_path(path: Path, suffix: str) -> Path:
+        """``path`` for the concurrency level whose files carry ``suffix``."""
+
+        return path.with_name(f"{path.stem}{suffix}{path.suffix}") if suffix else path
 
     @property
     def local_dir(self) -> Path:
@@ -553,11 +604,11 @@ class VLLMSmokeBenchmarkConfig:
         # Local disk keeps cache-arm payload reads honest once the page cache is evicted.
         return self.local_dir / "handoffs"
 
-    def release_telemetry_path(self, arm_id: str) -> Path:
-        return self.local_dir / f"vllm-telemetry-{arm_id}.jsonl"
+    def release_telemetry_path(self, arm_id: str, suffix: str = "") -> Path:
+        return self.local_dir / f"vllm-telemetry-{arm_id}{suffix}.jsonl"
 
-    def release_server_log_path(self, arm_id: str) -> Path:
-        return self.local_dir / f"vllm-server-{arm_id}.log"
+    def release_server_log_path(self, arm_id: str, suffix: str = "") -> Path:
+        return self.local_dir / f"vllm-server-{arm_id}{suffix}.log"
 
     def release_prompt_token_budget_path(self, dataset: str) -> Path:
         return self.output_dir / f"prompt-token-budget-{dataset}.json"
@@ -628,63 +679,114 @@ def run_vllm_release_benchmark(
     validate_gpu_fingerprint_for_hardware_target(hardware_fingerprint, config.hardware_target)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     config.local_dir.mkdir(parents=True, exist_ok=True)
-    plan_config = build_release_benchmark_plan_config(
-        config,
-        engine_version=str(metadata["vllm_version_installed"]),
-        generator_version=str(metadata["transformers_version_installed"]),
-        package_revisions=(
-            f"cachet-kv={metadata['document_kv_cache_version_installed']}",
-            f"vllm={metadata['vllm_version_installed']}",
-            f"transformers={metadata['transformers_version_installed']}",
-            f"torch={metadata['torch_version_installed']}",
-        ),
-        hardware_fingerprint=hardware_fingerprint,
-        runtime_id=f"{config.benchmark_id}:{uuid.uuid4().hex}",
-        runtime_version=_release_runtime_version(),
-        serving_platform="databricks" if os.environ.get("DATABRICKS_RUNTIME_VERSION") else "local",
-    )
-    write_benchmark_job_plan_json(build_v1_benchmark_plan(plan_config), config.release_plan_path)
-    payload = config.release_plan_path.read_bytes()
-    plan_source = benchmark_plan_source_payload_to_record(
-        str(config.release_plan_path),
-        config.release_plan_path,
-        payload,
-    )
+    levels = [_ReleaseLevel.of(config, level, suffix) for level, suffix in release.levels]
     metadata.update(
         {
             "release_benchmark": release.to_metadata(),
-            "release_plan_path": str(config.release_plan_path),
-            "release_plan_execution_path": str(config.release_plan_execution_path),
-            "release_benchmark_output_path": str(config.benchmark_output_path),
-            "release_evidence_gate_path": str(config.release_evidence_gate_path),
+            "release_plan_path": str(levels[0].plan_path),
+            "release_plan_execution_path": str(levels[0].plan_execution_path),
+            "release_benchmark_output_path": str(levels[0].benchmark_output_path),
+            "release_evidence_gate_path": str(levels[0].evidence_gate_path),
         }
     )
+    if len(levels) > 1:
+        metadata["release_levels"] = [level.to_metadata() for level in levels]
     write_json(config.metadata_path, metadata)
-    results = execute_benchmark_job_plan(
-        json.loads(payload.decode("utf-8")),
-        command_context=release_command_context(config),
-        env={**server_env(config), **release_generator_env(config)},
-    )
-    write_benchmark_command_results_json(
-        results,
-        config.release_plan_execution_path,
-        plan_source=plan_source,
-    )
+    results: list[BenchmarkCommandResult] = []
+    for index, level in enumerate(levels):
+        plan_config = build_release_benchmark_plan_config(
+            config,
+            engine_version=str(metadata["vllm_version_installed"]),
+            generator_version=str(metadata["transformers_version_installed"]),
+            package_revisions=(
+                f"cachet-kv={metadata['document_kv_cache_version_installed']}",
+                f"vllm={metadata['vllm_version_installed']}",
+                f"transformers={metadata['transformers_version_installed']}",
+                f"torch={metadata['torch_version_installed']}",
+            ),
+            hardware_fingerprint=hardware_fingerprint,
+            runtime_id=f"{config.benchmark_id}:{uuid.uuid4().hex}",
+            runtime_version=_release_runtime_version(),
+            serving_platform="databricks" if os.environ.get("DATABRICKS_RUNTIME_VERSION") else "local",
+            request_parallelism=level.request_parallelism,
+            suffix=level.suffix,
+        )
+        plan = build_v1_benchmark_plan(plan_config)
+        if index:
+            # Later levels serve the handoffs the first level prepared and generated.
+            plan = replace(plan, preparation_commands=())
+        write_benchmark_job_plan_json(plan, level.plan_path)
+        payload = level.plan_path.read_bytes()
+        level_results = execute_benchmark_job_plan(
+            json.loads(payload.decode("utf-8")),
+            command_context=release_command_context(config, suffix=level.suffix),
+            env={**server_env(config), **release_generator_env(config)},
+        )
+        write_benchmark_command_results_json(
+            level_results,
+            level.plan_execution_path,
+            plan_source=benchmark_plan_source_payload_to_record(str(level.plan_path), level.plan_path, payload),
+        )
+        results.extend(level_results)
+        _require_release_level_passed(release, config, level_results, level)
+    return tuple(results)
+
+
+@dataclass(frozen=True, slots=True)
+class _ReleaseLevel:
+    """One release concurrency level and the files its plan writes."""
+
+    request_parallelism: int
+    suffix: str
+    plan_path: Path
+    plan_execution_path: Path
+    benchmark_output_path: Path
+    evidence_gate_path: Path
+
+    @classmethod
+    def of(cls, config: VLLMSmokeBenchmarkConfig, request_parallelism: int, suffix: str) -> "_ReleaseLevel":
+        return cls(
+            request_parallelism=request_parallelism,
+            suffix=suffix,
+            plan_path=config.release_level_path(config.release_plan_path, suffix),
+            plan_execution_path=config.release_level_path(config.release_plan_execution_path, suffix),
+            benchmark_output_path=config.release_level_path(config.benchmark_output_path, suffix),
+            evidence_gate_path=config.release_level_path(config.release_evidence_gate_path, suffix),
+        )
+
+    def to_metadata(self) -> dict[str, object]:
+        return {
+            "request_parallelism": self.request_parallelism,
+            "plan_path": str(self.plan_path),
+            "plan_execution_path": str(self.plan_execution_path),
+            "benchmark_output_path": str(self.benchmark_output_path),
+            "evidence_gate_path": str(self.evidence_gate_path),
+        }
+
+
+def _require_release_level_passed(
+    release: VLLMReleaseBenchmarkConfig,
+    config: VLLMSmokeBenchmarkConfig,
+    results: tuple[BenchmarkCommandResult, ...],
+    level: _ReleaseLevel,
+) -> None:
+    """Fail unless one concurrency level's commands, evidence gate, and cold loads all passed."""
+
     failed = next((result for result in results if not result.ok), None)
     if failed is not None:
         detail = failed.error or f"return code {failed.returncode}"
         raise RuntimeError(
             f"release benchmark command {failed.name!r} failed: {detail}; "
-            f"see {config.release_plan_execution_path}"
+            f"see {level.plan_execution_path}"
         )
-    gate = json.loads(config.release_evidence_gate_path.read_text(encoding="utf-8"))
+    gate = json.loads(level.evidence_gate_path.read_text(encoding="utf-8"))
     if gate.get("ok") is not True:
         issues = gate.get("issues") or []
         raise RuntimeError(
             f"release benchmark evidence gate failed with {len(issues)} issue(s): "
-            f"{'; '.join(str(issue) for issue in issues[:5])}; see {config.release_evidence_gate_path}"
+            f"{'; '.join(str(issue) for issue in issues[:5])}; see {level.evidence_gate_path}"
         )
-    telemetry_path = config.release_telemetry_path(CACHE_REUSE_ARM)
+    telemetry_path = config.release_telemetry_path(CACHE_REUSE_ARM, level.suffix)
     strategy_issues = release_cold_load_strategy_issues(release, telemetry_path)
     if strategy_issues:
         raise RuntimeError(
@@ -692,7 +794,6 @@ def run_vllm_release_benchmark(
             f"{len(strategy_issues)} cache load(s) did not use it: {'; '.join(strategy_issues[:5])}; "
             f"see {telemetry_path}"
         )
-    return results
 
 
 def build_release_benchmark_plan_config(
@@ -705,8 +806,14 @@ def build_release_benchmark_plan_config(
     runtime_id: str,
     runtime_version: str,
     serving_platform: str,
+    request_parallelism: int = 1,
+    suffix: str = "",
 ) -> BenchmarkPlanConfig:
-    """Return the V1 plan whose provenance matches the generated artifacts."""
+    """Return the V1 plan whose provenance matches the generated artifacts.
+
+    ``request_parallelism`` and ``suffix`` select one of the release's concurrency
+    levels and the suffix its output files carry.
+    """
 
     release = _required_release(config)
     layout = layout_for_model(SERVED_MODEL_NAME, dtype=RELEASE_HANDOFF_DTYPE)
@@ -728,7 +835,7 @@ def build_release_benchmark_plan_config(
         require_all_v1_datasets=set(raw_paths) == set(SMOKE_DATASETS),
         base_url=config.server_base_url,
         cache_base_url=config.server_base_url,
-        benchmark_output_json=str(config.benchmark_output_path),
+        benchmark_output_json=str(config.release_level_path(config.benchmark_output_path, suffix)),
         model_id=SERVED_MODEL_NAME,
         canonical_model_id=SERVED_MODEL_NAME,
         hardware_target=config.hardware_target,
@@ -736,17 +843,20 @@ def build_release_benchmark_plan_config(
         limit_per_dataset=release.limit_per_dataset,
         max_tokens=config.max_tokens,
         repeats=config.benchmark_repeats,
+        request_parallelism=request_parallelism,
+        interleave_examples=release.request_parallelism != (1,),
         warmups=release.warmups,
         evict_page_cache_before_requests=True,
         timeout_seconds=config.timeout_seconds,
         server_usage=True,
         prefix_cache_salt_mode=PREPARED_PREFIX_CACHE_SALT_MODE,
-        baseline_extra_body_json=json.dumps({"cache_salt": BASELINE_PREFIX_CACHE_SALT}, sort_keys=True),
-        cache_extra_body_json=json.dumps({"cache_salt": CACHE_PREFIX_CACHE_SALT}, sort_keys=True),
+        baseline_extra_body_json=json.dumps(release.extra_body(BASELINE_PREFIX_CACHE_SALT), sort_keys=True),
+        cache_extra_body_json=json.dumps(release.extra_body(CACHE_PREFIX_CACHE_SALT), sort_keys=True),
         evidence_policy="publication",
-        evidence_gate_output_json=str(config.release_evidence_gate_path),
+        evidence_gate_output_json=str(config.release_level_path(config.release_evidence_gate_path, suffix)),
         measurement_scopes=RELEASE_MEASUREMENT_SCOPES,
-        cache_state_attestation_jsons=(str(config.release_telemetry_path(CACHE_REUSE_ARM)),),
+        input_tokens_target=release.input_tokens_target,
+        cache_state_attestation_jsons=(str(config.release_telemetry_path(CACHE_REUSE_ARM, suffix)),),
         benchmark_arm_specs_json=tuple(
             json.dumps(benchmark_arm_spec(arm), sort_keys=True)
             for arm in (baseline_prefill_arm(), cache_arm)
@@ -838,10 +948,10 @@ def require_release_artifact_method_config(config: VLLMSmokeBenchmarkConfig, dat
         )
 
 
-def release_command_context(config: VLLMSmokeBenchmarkConfig) -> BenchmarkCommandContext:
+def release_command_context(config: VLLMSmokeBenchmarkConfig, *, suffix: str = "") -> BenchmarkCommandContext:
     """Check each dataset's prompt budget before its handoffs are generated and their
     method configuration after, and serve each isolated arm from its own vLLM process
-    for the length of its runner."""
+    for the length of its runner, logging to files that carry the level's ``suffix``."""
 
     @contextmanager
     def command_context(name: str) -> Iterator[None]:
@@ -858,8 +968,8 @@ def release_command_context(config: VLLMSmokeBenchmarkConfig) -> BenchmarkComman
                 require_release_artifact_method_config(config, generated_dataset)
             return
         arm_id = name.removeprefix(ISOLATED_ARM_COMMAND_PREFIX)
-        log_path = config.release_server_log_path(arm_id)
-        telemetry_path = config.release_telemetry_path(arm_id)
+        log_path = config.release_server_log_path(arm_id, suffix)
+        telemetry_path = config.release_telemetry_path(arm_id, suffix)
         telemetry_path.unlink(missing_ok=True)
         wait_for_port_release(config)
         server = start_vllm_server(config, config.venv_python, log_path, telemetry_jsonl=telemetry_path)
@@ -2501,6 +2611,33 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
             "and sizes its read-ahead from this."
         ),
     )
+    parser.add_argument(
+        "--release-request-parallelism",
+        type=_parse_request_parallelism,
+        default=(1,),
+        metavar="LEVELS",
+        help=(
+            "Comma-separated closed-loop concurrency levels, such as 1,2,4 (default 1). "
+            "Each arm runs once per level on a fresh vLLM server after one handoff generation."
+        ),
+    )
+    parser.add_argument(
+        "--release-force-output-length",
+        action="store_true",
+        help="Send ignore_eos so every response emits exactly --max-tokens tokens.",
+    )
+    parser.add_argument(
+        "--release-input-tokens-target",
+        type=int,
+        help="Logical prompt tokens the gate requires of every request.",
+    )
+
+
+def _parse_request_parallelism(value: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(item) for item in value.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("request parallelism levels must be comma-separated integers") from exc
 
 
 def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMReleaseBenchmarkConfig | None:
@@ -2519,6 +2656,9 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         kv_packet_adapter_path=args.release_kv_packet_adapter_path,
         kv_packet_adapter_sha256=args.release_kv_packet_adapter_sha256,
         kv_packet_adapter_source=args.release_kv_packet_adapter_source,
+        request_parallelism=args.release_request_parallelism,
+        force_output_length=args.release_force_output_length,
+        input_tokens_target=args.release_input_tokens_target,
     )
 
 

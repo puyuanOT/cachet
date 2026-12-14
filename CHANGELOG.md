@@ -50,6 +50,14 @@
   are sealed. KV Packet beat Vanilla by 0.137 exact match on HotpotQA and 0.076
   on MuSiQue, and, like Vanilla, did not meet the non-inferiority margin against
   full prefill on either; both met it on NIAH.
+- vLLM release benchmark: `--release-request-parallelism 1,2,4` generates the
+  handoffs once and runs each arm at every listed closed-loop concurrency on a
+  fresh vLLM server, writing each level's plan, records, telemetry, and gate with
+  a `-c<level>` suffix; `--max-num-seqs` must cover the highest level.
+  `--release-force-output-length` sends `ignore_eos` so every response emits
+  `--max-tokens` tokens, and `--release-input-tokens-target` makes the gate
+  require every logical prompt to have that many tokens. Single-level runs write
+  the same files as before.
 
 ## 0.3.1
 
