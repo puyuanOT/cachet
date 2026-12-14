@@ -418,6 +418,33 @@ pre-registered rule, which checks the evidence (every job passed the release
 gate, every example was scored in both arms, every load covered its prefix, and
 the report is sealed) and not the verdicts above.
 
+## Latency With BF16: Vanilla KV And KV Packet
+
+A pre-registered run measured full prefill, Vanilla KV, and KV Packet with BF16
+weights and KV on one L4 per job, through the vLLM 0.30.0 release benchmark: 32
+examples per dataset tiled and padded to exactly 8K, 16K, and 32K logical
+tokens, two repeats each, forced 256-token outputs, cold `layerwise` loads, and
+closed-loop concurrency 1, 2, and 4 where the requests' KV and payload staging
+fit the GPU (8K at all three, 16K at 1 and 2, 32K at 1). Each arm of a cell has
+256 requests over four nodes. Median TTFT speedups, with 95% bootstrap
+intervals over nodes and examples:
+
+| Prompt | Concurrency | Vanilla KV vs full prefill | KV Packet vs full prefill | KV Packet vs Vanilla KV |
+| ---: | ---: | ---: | ---: | ---: |
+| 8K | 1 | 4.46 [4.39, 4.62] | 3.68 [3.57, 4.39] | 0.83 [0.78, 0.99] |
+| 8K | 2 | 2.97 [2.62, 3.34] | 2.64 [2.12, 3.18] | 0.87 [0.77, 0.98] |
+| 8K | 4 | 1.83 [1.79, 1.88] | 1.77 [1.68, 1.89] | 0.94 [0.91, 0.99] |
+| 16K | 1 | 5.79 [5.75, 5.86] | 5.76 [4.86, 5.82] | 0.99 [0.82, 1.00] |
+| 16K | 2 | 3.07 [2.87, 3.29] | 3.00 [2.80, 3.16] | 0.97 [0.93, 0.99] |
+| 32K | 1 | 6.98 [6.95, 7.08] | 6.89 [6.79, 7.02] | 0.99 [0.98, 0.99] |
+
+KV Packet's TTFT is within 3% of Vanilla's at 16K and 32K. Its 8K gap comes
+from two nodes whose cold reads were about a quarter slower than the others',
+which four nodes per arm cannot separate from a method effect. Time to
+completion, latency percentiles, decode rates, and the run's amendment are in
+[`appendix/vllm-0300-bf16-latency/`](appendix/vllm-0300-bf16-latency/). These
+numbers are not comparable with the campaign's 4-bit, `fp8_e5m2` latency tables.
+
 ## Ablation Tables
 
 Every implemented ablation belongs to the governed vLLM 0.30.0 campaign.

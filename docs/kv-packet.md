@@ -64,7 +64,10 @@ publication evidence passed in the
 [BF16 Quality v2 run](../benchmarks/appendix/vllm-0300-bf16-quality-v2/), which
 sealed Quality v2 reports of KV Packet and Vanilla KV on every protocol example.
 There KV Packet beat Vanilla KV on every dataset but, like Vanilla, did not meet
-the non-inferiority margin against full prefill on HotpotQA or MuSiQue.
+the non-inferiority margin against full prefill on HotpotQA or MuSiQue. The
+[BF16 latency run](../benchmarks/appendix/vllm-0300-bf16-latency/) measured its
+median TTFT 3.68 to 6.89 times lower than full prefill's at concurrency 1 and
+within 3% of Vanilla KV's at 16K and 32K prompts.
 
 ## Generating Artifacts
 
