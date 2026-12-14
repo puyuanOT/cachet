@@ -346,6 +346,46 @@ def test_main_kv_packet_release_parameters_round_trip_through_the_smoke_runner(t
     )
 
 
+def test_main_release_concurrency_levels_and_forced_length_round_trip_through_the_smoke_runner(tmp_path, capsys):
+    payload_path = tmp_path / "payload.json"
+    args = [
+        "--benchmark-id",
+        "v1-vllm-release-latency",
+        "--output-dir",
+        "/Volumes/catalog/schema/volume/v1-vllm-release-latency",
+        "--runner-python-file",
+        "dbfs:/benchmarks/run_vllm_smoke.py",
+        "--single-user-name",
+        SINGLE_USER_NAME,
+        "--wheel-uri",
+        WHEEL_URI,
+        *(item for spec in DATASET_SPECS for item in ("--release-raw-dataset", spec)),
+        "--release-request-parallelism",
+        "1,2,4",
+        "--release-force-output-length",
+        "--release-input-tokens-target",
+        "8192",
+        "--benchmark-repeats",
+        "2",
+        "--output-json",
+        str(payload_path),
+    ]
+
+    assert main(args) != 0
+    assert "max_num_seqs must cover the highest release request_parallelism level" in capsys.readouterr().out
+    assert main([*args, "--max-num-seqs", "4"]) == 0
+    parameters = json.loads(payload_path.read_text(encoding="utf-8"))["tasks"][0]["spark_python_task"]["parameters"]
+    smoke_config = parse_args(parameters[: parameters.index("--package-wheel-uri")])
+
+    assert (smoke_config.max_num_seqs, smoke_config.benchmark_repeats) == (4, 2)
+    assert smoke_config.release_benchmark == VLLMReleaseBenchmarkConfig(
+        raw_dataset_specs=DATASET_SPECS,
+        request_parallelism=(1, 2, 4),
+        force_output_length=True,
+        input_tokens_target=8192,
+    )
+
+
 def test_databricks_vllm_smoke_config_rejects_release_with_prepared_inputs_or_payload_cache():
     release = VLLMReleaseBenchmarkConfig(raw_dataset_specs=DATASET_SPECS)
     base = {

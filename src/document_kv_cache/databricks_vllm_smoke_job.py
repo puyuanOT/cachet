@@ -214,6 +214,8 @@ class DatabricksVLLMSmokeJobConfig:
                 )
             if self.payload_cache_max_bytes:
                 raise ValueError("release_benchmark requires the payload cache to be disabled for cold reads")
+            if self.max_num_seqs < max(self.release_benchmark.request_parallelism):
+                raise ValueError("max_num_seqs must cover the highest release request_parallelism level")
         object.__setattr__(self, "spark_env_vars", _validated_spark_env_vars(self.spark_env_vars))
         _DEFAULT_CLUSTER_CONFIG_FROM_VLLM_SMOKE_JOB(self)
 
@@ -364,6 +366,14 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
         ):
             if value:
                 parameters.extend([flag, value])
+        if release.request_parallelism != (1,):
+            parameters.extend(
+                ["--release-request-parallelism", ",".join(str(level) for level in release.request_parallelism)]
+            )
+        if release.force_output_length:
+            parameters.append("--release-force-output-length")
+        if release.input_tokens_target is not None:
+            parameters.extend(["--release-input-tokens-target", str(release.input_tokens_target)])
     return parameters
 
 
