@@ -1,0 +1,544 @@
+{
+  "inputs": [
+    {
+      "context_tokens": 8192,
+      "dataset": "hotpotqa",
+      "documents_per_example": 4,
+      "examples": 32,
+      "file": "hotpotqa-8192.jsonl",
+      "sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c"
+    },
+    {
+      "context_tokens": 16384,
+      "dataset": "hotpotqa",
+      "documents_per_example": 8,
+      "examples": 32,
+      "file": "hotpotqa-16384.jsonl",
+      "sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5"
+    },
+    {
+      "context_tokens": 32768,
+      "dataset": "hotpotqa",
+      "documents_per_example": 16,
+      "examples": 32,
+      "file": "hotpotqa-32768.jsonl",
+      "sha256": "540ad173a01f4c75812a19351b49d3c27e49fd5438264f640c9898fc5a1f933c"
+    },
+    {
+      "context_tokens": 8192,
+      "dataset": "musique",
+      "documents_per_example": 4,
+      "examples": 32,
+      "file": "musique-8192.jsonl",
+      "sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad"
+    },
+    {
+      "context_tokens": 16384,
+      "dataset": "musique",
+      "documents_per_example": 8,
+      "examples": 32,
+      "file": "musique-16384.jsonl",
+      "sha256": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd"
+    },
+    {
+      "context_tokens": 32768,
+      "dataset": "musique",
+      "documents_per_example": 16,
+      "examples": 32,
+      "file": "musique-32768.jsonl",
+      "sha256": "4269c5920453ed6ec5b3d8d48372759fd3127a929cafd7d82f342e70664f3137"
+    },
+    {
+      "context_tokens": 8192,
+      "dataset": "niah",
+      "documents_per_example": 4,
+      "examples": 32,
+      "file": "niah-8192.jsonl",
+      "sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49"
+    },
+    {
+      "context_tokens": 16384,
+      "dataset": "niah",
+      "documents_per_example": 8,
+      "examples": 32,
+      "file": "niah-16384.jsonl",
+      "sha256": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17"
+    },
+    {
+      "context_tokens": 32768,
+      "dataset": "niah",
+      "documents_per_example": 16,
+      "examples": 32,
+      "file": "niah-32768.jsonl",
+      "sha256": "f6eb2075731da550d6cf6c2a23cdd2e4314b5303b4aa4ebfb05ab4812e06f32b"
+    },
+    {
+      "context_tokens": 8192,
+      "dataset": "biography",
+      "documents_per_example": 4,
+      "examples": 32,
+      "file": "biography-8192.jsonl",
+      "sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29"
+    },
+    {
+      "context_tokens": 16384,
+      "dataset": "biography",
+      "documents_per_example": 8,
+      "examples": 32,
+      "file": "biography-16384.jsonl",
+      "sha256": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94"
+    },
+    {
+      "context_tokens": 32768,
+      "dataset": "biography",
+      "documents_per_example": 16,
+      "examples": 32,
+      "file": "biography-32768.jsonl",
+      "sha256": "d998ae37e8e57614b1b78772aa39d62fce58dc70980266cacb5c54bd4ea7e020"
+    }
+  ],
+  "jobs": [
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "hotpotqa",
+      "input_sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
+      "job_id": "kv_packet-hotpotqa-8k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "hotpotqa",
+      "input_sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
+      "job_id": "vanilla-hotpotqa-8k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "hotpotqa",
+      "input_sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+      "job_id": "kv_packet-hotpotqa-16k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "hotpotqa",
+      "input_sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+      "job_id": "vanilla-hotpotqa-16k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "hotpotqa",
+      "input_sha256": "540ad173a01f4c75812a19351b49d3c27e49fd5438264f640c9898fc5a1f933c",
+      "job_id": "kv_packet-hotpotqa-32k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "hotpotqa",
+      "input_sha256": "540ad173a01f4c75812a19351b49d3c27e49fd5438264f640c9898fc5a1f933c",
+      "job_id": "vanilla-hotpotqa-32k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "musique",
+      "input_sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad",
+      "job_id": "kv_packet-musique-8k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "musique",
+      "input_sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad",
+      "job_id": "vanilla-musique-8k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "musique",
+      "input_sha256": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd",
+      "job_id": "kv_packet-musique-16k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "musique",
+      "input_sha256": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd",
+      "job_id": "vanilla-musique-16k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "musique",
+      "input_sha256": "4269c5920453ed6ec5b3d8d48372759fd3127a929cafd7d82f342e70664f3137",
+      "job_id": "kv_packet-musique-32k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "musique",
+      "input_sha256": "4269c5920453ed6ec5b3d8d48372759fd3127a929cafd7d82f342e70664f3137",
+      "job_id": "vanilla-musique-32k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "niah",
+      "input_sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49",
+      "job_id": "kv_packet-niah-8k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "niah",
+      "input_sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49",
+      "job_id": "vanilla-niah-8k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "niah",
+      "input_sha256": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17",
+      "job_id": "kv_packet-niah-16k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "niah",
+      "input_sha256": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17",
+      "job_id": "vanilla-niah-16k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "niah",
+      "input_sha256": "f6eb2075731da550d6cf6c2a23cdd2e4314b5303b4aa4ebfb05ab4812e06f32b",
+      "job_id": "kv_packet-niah-32k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "niah",
+      "input_sha256": "f6eb2075731da550d6cf6c2a23cdd2e4314b5303b4aa4ebfb05ab4812e06f32b",
+      "job_id": "vanilla-niah-32k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "biography",
+      "input_sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29",
+      "job_id": "kv_packet-biography-8k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2,
+        4
+      ],
+      "context_tokens": 8192,
+      "dataset": "biography",
+      "input_sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29",
+      "job_id": "vanilla-biography-8k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "biography",
+      "input_sha256": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94",
+      "job_id": "kv_packet-biography-16k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1,
+        2
+      ],
+      "context_tokens": 16384,
+      "dataset": "biography",
+      "input_sha256": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94",
+      "job_id": "vanilla-biography-16k",
+      "method": "vanilla"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "biography",
+      "input_sha256": "d998ae37e8e57614b1b78772aa39d62fce58dc70980266cacb5c54bd4ea7e020",
+      "job_id": "kv_packet-biography-32k",
+      "method": "kv_packet"
+    },
+    {
+      "concurrency": [
+        1
+      ],
+      "context_tokens": 32768,
+      "dataset": "biography",
+      "input_sha256": "d998ae37e8e57614b1b78772aa39d62fce58dc70980266cacb5c54bd4ea7e020",
+      "job_id": "vanilla-biography-32k",
+      "method": "vanilla"
+    }
+  ],
+  "record_type": "cachet.bf16_latency.campaign_plan.v1",
+  "selection": {
+    "domain": "cachet.bf16_latency.selection.v1",
+    "example_ids": {
+      "biography": [
+        "biography-17755d5dc292fc41a36d8289",
+        "biography-025e08f5a5ee231ef33e4408",
+        "biography-b01d9f8b5c9eaa16a8e5c544",
+        "biography-aeb7abc7a9b3406ce5dd8e8c",
+        "biography-a7e450d433362f09aebc207f",
+        "biography-a18cc12ccd84122b6ecd0776",
+        "biography-9e7344871416b4808819dfc8",
+        "biography-36b50ce890112443a60f6b47",
+        "biography-9589578a33e8a7c438bf898f",
+        "biography-04e74458eeafc2b7ef408144",
+        "biography-0e2a4a97dd6065c2ba40243b",
+        "biography-324b80434929035c79f89388",
+        "biography-b00eea6b7284f27ac121b19e",
+        "biography-53c8d0328dbef085c142208b",
+        "biography-70da4e4fa67131c7c98e58d2",
+        "biography-95c39034fb9a0eb9931393b7",
+        "biography-36e000cd3cb57fb0c714fb4e",
+        "biography-2b75cc3b7f9636077cd4998d",
+        "biography-4fb0809ffc44fc2a2a6db2fa",
+        "biography-36c7a0dcb2248d4b4a7bb8f3",
+        "biography-ae035d7235e5c6e946a41daa",
+        "biography-4bae37e19d9951a51eddc91d",
+        "biography-1f67c752803d2ab29a02c9d2",
+        "biography-ba8c9c2e5a10b0beee239707",
+        "biography-edf1d0b0c58dc31367cb3f93",
+        "biography-b6c282ce5d517010dc12bee7",
+        "biography-55a9e965c241f1f24d80d869",
+        "biography-9d51647d355c022229d33762",
+        "biography-d9bf438f9b68de74e5fdc9a3",
+        "biography-498ab5c33634627d72603f60",
+        "biography-6b66de9170602b204a3f3d48",
+        "biography-935203a1a467865257fd227f"
+      ],
+      "hotpotqa": [
+        "5a8a647b55429930ff3c0dc1",
+        "5ae3f2895542995ad6573cc9",
+        "5a7982435542994bb945701f",
+        "5adc83c65542994d58a2f623",
+        "5a81e8a0554299676cceb157",
+        "5a87bada5542994846c1cddc",
+        "5a8f6fbf5542992414482acd",
+        "5ab66a3555429954757d3290",
+        "5ae62c385542995703ce8b3e",
+        "5ab4482b55429942dd415f09",
+        "5a7455eb55429979e2882908",
+        "5ae370295542992e3233c402",
+        "5a7d6a2d5542991319bc93c6",
+        "5ae73acb5542991e8301cc07",
+        "5ac3ac1855429939154138ab",
+        "5abc8507554299700f9d78de",
+        "5ae40a2955429970de88d8a3",
+        "5a81d81e554299676cceb0f6",
+        "5ae5691055429960a22e02f3",
+        "5ae0616255429924de1b70ca",
+        "5abdba405542993f32c2a023",
+        "5ab527205542996a3a96a03d",
+        "5a8f5bb45542992414482a77",
+        "5a89b1de5542992e4fca8378",
+        "5a84a97f5542992a431d1a87",
+        "5a8a1b7a5542992d82986ec0",
+        "5ae528e655429908b632652c",
+        "5ae33a6e5542992f92d8224d",
+        "5ae0cf8355429945ae959464",
+        "5ab5ac345542992aa134a37f",
+        "5ac213805542992f1f2b37e7",
+        "5a886c0c55429938390d3f51"
+      ],
+      "musique": [
+        "3hop1__136129_87694_124169",
+        "2hop__450608_373421",
+        "2hop__668407_683671",
+        "3hop1__140994_2053_5289",
+        "4hop1__115977_582428_157828_162309",
+        "4hop3__373866_5189_276146_86687",
+        "2hop__96194_78303",
+        "2hop__800166_156034",
+        "2hop__487706_40501",
+        "2hop__61714_52026",
+        "2hop__157376_643670",
+        "3hop1__68981_91191_16530",
+        "3hop1__487301_443779_52195",
+        "2hop__29606_600504",
+        "3hop1__389955_132457_47686",
+        "2hop__622308_61845",
+        "3hop1__208108_547811_80702",
+        "2hop__462179_643013",
+        "4hop3__129318_29339_508306_70744",
+        "2hop__66167_72467",
+        "3hop1__635099_131926_87157",
+        "2hop__27650_27628",
+        "3hop1__380590_831637_91775",
+        "3hop1__617062_127905_87812",
+        "2hop__108336_772156",
+        "2hop__575188_342798",
+        "3hop2__57238_1926_54362",
+        "3hop1__102461_24918_24991",
+        "3hop1__847420_720378_15538",
+        "2hop__21075_5028",
+        "3hop1__92991_78276_68042",
+        "3hop1__354480_834494_34053"
+      ],
+      "niah": [
+        "niah-v2-20261115-00477",
+        "niah-v2-20261115-00465",
+        "niah-v2-20261115-00015",
+        "niah-v2-20261115-00537",
+        "niah-v2-20261115-00831",
+        "niah-v2-20261115-00405",
+        "niah-v2-20261115-00897",
+        "niah-v2-20261115-00588",
+        "niah-v2-20261115-00333",
+        "niah-v2-20261115-00303",
+        "niah-v2-20261115-00066",
+        "niah-v2-20261115-00690",
+        "niah-v2-20261115-00369",
+        "niah-v2-20261115-00471",
+        "niah-v2-20261115-00981",
+        "niah-v2-20261115-00579",
+        "niah-v2-20261115-00771",
+        "niah-v2-20261115-00822",
+        "niah-v2-20261115-00804",
+        "niah-v2-20261115-00618",
+        "niah-v2-20261115-00027",
+        "niah-v2-20261115-00366",
+        "niah-v2-20261115-00849",
+        "niah-v2-20261115-00384",
+        "niah-v2-20261115-00261",
+        "niah-v2-20261115-00684",
+        "niah-v2-20261115-00987",
+        "niah-v2-20261115-00510",
+        "niah-v2-20261115-00162",
+        "niah-v2-20261115-00009",
+        "niah-v2-20261115-00627",
+        "niah-v2-20261115-00435"
+      ]
+    },
+    "examples_per_dataset": 32
+  },
+  "serving": {
+    "concurrency": {
+      "16384": [
+        1,
+        2
+      ],
+      "32768": [
+        1
+      ],
+      "8192": [
+        1,
+        2,
+        4
+      ]
+    },
+    "forced_output_tokens": 256,
+    "repeats": 2,
+    "warmups_per_arm": 1
+  },
+  "sources": {
+    "biography": "b18adf6bd29b9776465c34ddccbab02e2e0242544a9b26e76edf404cabcac1e0",
+    "hotpotqa": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc",
+    "musique": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a",
+    "niah": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+  },
+  "transformation": {
+    "documents_per_target": {
+      "16384": 8,
+      "32768": 16,
+      "8192": 4
+    },
+    "filler": " x",
+    "id": "cachet.bf16_latency.tiled_padded_context.v1",
+    "kv_packet_slots_per_document": 16
+  }
+}
