@@ -34,7 +34,6 @@ from document_kv_cache.vllm_smoke import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
     DEFAULT_LOCAL_ROOT,
     DEFAULT_MAX_MODEL_LEN,
-    RELEASE_CACHE_METHOD,
     RELEASE_GPU_MEMORY_UTILIZATION,
     RELEASE_MAX_MODEL_LEN,
     SERVER_HOST,
@@ -215,11 +214,6 @@ class DatabricksVLLMSmokeJobConfig:
                 )
             if self.payload_cache_max_bytes:
                 raise ValueError("release_benchmark requires the payload cache to be disabled for cold reads")
-            if self.release_benchmark.cache_method != RELEASE_CACHE_METHOD:
-                raise ValueError(
-                    f"the Databricks release job runs the {RELEASE_CACHE_METHOD!r} cache method only, "
-                    f"not {self.release_benchmark.cache_method!r}"
-                )
         object.__setattr__(self, "spark_env_vars", _validated_spark_env_vars(self.spark_env_vars))
         _DEFAULT_CLUSTER_CONFIG_FROM_VLLM_SMOKE_JOB(self)
 
@@ -346,6 +340,8 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
             parameters.extend(["--release-raw-dataset", raw_spec])
         parameters.extend(
             [
+                "--release-cache-method",
+                release.cache_method,
                 "--release-generator-factory",
                 release.generator_factory,
                 "--release-model-revision",
@@ -360,6 +356,14 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
         )
         if release.cold_load_readers is not None:
             parameters.extend(["--release-cold-load-readers", str(release.cold_load_readers)])
+        for flag, value in (
+            ("--release-method-config-digest", release.method_config_digest),
+            ("--release-kv-packet-adapter-path", release.kv_packet_adapter_path),
+            ("--release-kv-packet-adapter-sha256", release.kv_packet_adapter_sha256),
+            ("--release-kv-packet-adapter-source", release.kv_packet_adapter_source),
+        ):
+            if value:
+                parameters.extend([flag, value])
     return parameters
 
 

@@ -1,6 +1,6 @@
 # Benchmark Appendix
 
-This appendix holds three sealed result folders and three KV Packet canary
+This appendix holds three sealed result folders and four KV Packet canary
 folders:
 
 | Folder | Contents |
@@ -11,6 +11,7 @@ folders:
 | [`kv-packet-upstream-reproduction/`](kv-packet-upstream-reproduction/) | The canary-level reproduction of KV Packet's upstream Qwen3-4B result with upstream's own code, which a method must pass before Cachet defines its contract. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-upstream-complete/`](kv-packet-upstream-complete/) | The same reproduction on every example of each dataset's evaluation set, in shards. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-quality-v2-canary/`](kv-packet-quality-v2-canary/) | A Transformers-only canary of upstream's KV Packet adapters against Cachet's Vanilla KV and full prefill under Cachet's Quality v2 prompts, with a fidelity check of Cachet's KV Packet generator. It is not a serving benchmark and is not sealed. |
+| [`kv-packet-vllm-canary/`](kv-packet-vllm-canary/) | KV Packet's first vLLM runs through Cachet's release benchmark: engine validation, then paired baseline prefill, Vanilla KV, and KV Packet runs on the Transformers canary's examples. It decides KV Packet's `engine_validation` and `live_canary` lifecycle fields and is not sealed. |
 
 The campaign folder is valid only when it contains exactly the canonical
 `README.md`, `campaign-report.json`, and `benchmark-publication-gate.json`, the

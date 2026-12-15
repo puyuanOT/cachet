@@ -1034,6 +1034,9 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/kv-packet-quality-v2-canary/kvp_canary.py",
         "appendix/kv-packet-quality-v2-canary/kvp_canary_job.py",
         "appendix/kv-packet-quality-v2-canary/verify_canary.py",
+        "appendix/kv-packet-vllm-canary/README.md",
+        "appendix/kv-packet-vllm-canary/kv-packet-vllm-canary.json",
+        "appendix/kv-packet-vllm-canary/verify_vllm_canary.py",
         "verify_sealed_records.py",
     }
     expected_directories = {
@@ -1045,6 +1048,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/kv-packet-upstream-reproduction",
         "appendix/kv-packet-upstream-complete",
         "appendix/kv-packet-quality-v2-canary",
+        "appendix/kv-packet-vllm-canary",
     }
     assert {
         relative_path

@@ -471,7 +471,7 @@ def _live_check_chat_messages(
     content = (
         request.prompt_text
         if prompt_text_mode == "runtime"
-        else request.logical_prompt_text
+        else request.served_prompt_text
     )
     return ({"role": "user", "content": _qwen3_chat_user_content(content)},)
 

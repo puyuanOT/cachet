@@ -29,9 +29,12 @@ def test_canary_record_recomputes_exactly():
 
 def test_transformers_canary_is_not_engine_validation():
     spec = method_spec(CacheGenerationMethod.KV_PACKET)
+    vllm_canary = json.loads(
+        (EVIDENCE_DIR.parent / "kv-packet-vllm-canary" / "kv-packet-vllm-canary.json").read_text(encoding="utf-8")
+    )
     assert spec.lifecycle.upstream_reproduction is UpstreamReproductionStatus.REPRODUCED
-    assert spec.lifecycle.engine_validation is MethodValidationStatus.NOT_RUN
-    assert spec.lifecycle.live_canary is MethodValidationStatus.NOT_RUN
+    assert spec.lifecycle.engine_validation is MethodValidationStatus(vllm_canary["decisions"]["engine_validation"])
+    assert spec.lifecycle.live_canary is MethodValidationStatus(vllm_canary["decisions"]["live_canary"])
 
 
 def test_canary_readme_cites_the_record():

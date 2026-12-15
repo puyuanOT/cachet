@@ -26,11 +26,13 @@ from document_kv_cache.benchmarks import (
     DOCUMENT_KV_HANDOFF_RECORD_PARAM,
     DOCUMENT_KV_ARTIFACT_ID_PARAM,
     DOCUMENT_KV_CACHE_METHOD_PARAM,
+    DOCUMENT_KV_DOCUMENT_WRAP_PARAM,
     DOCUMENT_KV_PAYLOAD_URI_PARAM,
     DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM,
     DOCUMENT_KV_REQUEST_ID_PARAM,
     DOCUMENT_KV_RUNTIME_PREFIX_TEXT_PARAM,
     DOCUMENT_KV_SGLANG_HICACHE_PAGE_KEYS_PARAM,
+    BenchmarkDocumentWrap,
     DatasetScorer,
     DatasetScorerRegistry,
     benchmark_cache_artifact_stem,
@@ -112,6 +114,7 @@ _ENTRY_KEYS = frozenset(
         "sglang_hicache_page_keys",
         "cache_method",
         "artifact_id",
+        "document_wrap",
     }
 )
 
@@ -151,6 +154,7 @@ class BenchmarkHandoffEntry:
     sglang_hicache_page_keys: Sequence[str] = ()
     cache_method: str = ""
     artifact_id: str = ""
+    document_wrap: BenchmarkDocumentWrap | None = None
 
     def __post_init__(self) -> None:
         _required_string(self.dataset, field_name="dataset")
@@ -197,6 +201,8 @@ class BenchmarkHandoffEntry:
             value = getattr(self, field_name)
             if not isinstance(value, str):
                 raise TypeError(f"{field_name} must be a string")
+        if self.document_wrap is not None and not isinstance(self.document_wrap, BenchmarkDocumentWrap):
+            raise TypeError("document_wrap must be a BenchmarkDocumentWrap or None")
 
     @property
     def key(self) -> tuple[str, str]:
@@ -222,6 +228,8 @@ class BenchmarkHandoffEntry:
             params[DOCUMENT_KV_CACHE_METHOD_PARAM] = self.cache_method
         if self.artifact_id:
             params[DOCUMENT_KV_ARTIFACT_ID_PARAM] = self.artifact_id
+        if self.document_wrap is not None:
+            params[DOCUMENT_KV_DOCUMENT_WRAP_PARAM] = self.document_wrap.to_record()
         return params
 
 
@@ -523,6 +531,7 @@ def generate_benchmark_handoff_bundles(
     adapter_identity = getattr(generator, "adapter_identity", None) if method.requires_adapter_identity else None
     if method.requires_adapter_identity and adapter_identity is None:
         raise ValueError(f"Method {method.method_id!r} needs a generator with an adapter_identity")
+    document_wrap = None if wrap_document is None else _generator_document_wrap(generator, adapter_identity)
     if not isinstance(layout, KVLayout):
         raise TypeError("layout must be a KVLayout")
     layout.validate()
@@ -672,10 +681,18 @@ def generate_benchmark_handoff_bundles(
         source_documents,
         strict=True,
     ):
+        served_prompt = benchmark_served_prompt(example, scorer=scorer, wrap_document=wrap_document)
+        if document_wrap is not None and served_prompt != benchmark_served_prompt(
+            example, scorer=scorer, wrap_document=document_wrap.wrap_text
+        ):
+            raise ValueError(
+                f"{example.dataset}/{example.example_id}: the generator's wrap_text does not match "
+                "its placeholder and adapter slot counts"
+            )
         _validate_handoff_source_token_composition(
             generator,
             source_document=source_document,
-            logical_prompt=benchmark_served_prompt(example, scorer=scorer, wrap_document=wrap_document),
+            logical_prompt=served_prompt,
             dataset=example.dataset,
             example_id=example.example_id,
         )
@@ -811,6 +828,7 @@ def generate_benchmark_handoff_bundles(
                     if ready.handle.artifact_identity is None
                     else ready.handle.artifact_identity.artifact_id
                 ),
+                document_wrap=document_wrap,
             )
         )
         handoff_json_paths.append(target.handoff_json)
@@ -960,6 +978,17 @@ def enrich_benchmark_records_with_handoffs(
 
 
 _GENERATOR_IDENTITY_FIELDS = ("model_revision", "tokenizer_revision", "generator_family", "generator_version")
+
+
+def _generator_document_wrap(generator: KVChunkGenerator, adapter_identity: Any) -> BenchmarkDocumentWrap:
+    placeholder = getattr(generator, "placeholder", None)
+    if adapter_identity is None or not isinstance(placeholder, str):
+        raise TypeError("a generator that wraps documents must declare its placeholder and adapter_identity")
+    return BenchmarkDocumentWrap(
+        placeholder=placeholder,
+        header_slots=adapter_identity.header_slots,
+        trailer_slots=adapter_identity.trailer_slots,
+    )
 
 
 def _require_generator_identity_matches(generator: KVChunkGenerator, config: CacheBuildConfig) -> None:
@@ -1404,6 +1433,11 @@ def _entry_from_record(record: object, *, index: int) -> BenchmarkHandoffEntry:
             default="",
             field_name=f"entries[{index}].artifact_id",
         ),
+        document_wrap=(
+            None
+            if record.get("document_wrap") is None
+            else BenchmarkDocumentWrap.from_record(record["document_wrap"])
+        ),
     )
 
 
@@ -1429,6 +1463,8 @@ def _entry_to_record(entry: BenchmarkHandoffEntry) -> dict[str, Any]:
         record["cache_method"] = entry.cache_method
     if entry.artifact_id:
         record["artifact_id"] = entry.artifact_id
+    if entry.document_wrap is not None:
+        record["document_wrap"] = entry.document_wrap.to_record()
     return record
 
 

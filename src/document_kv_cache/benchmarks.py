@@ -48,6 +48,7 @@ DOCUMENT_KV_RUNTIME_PREFIX_TEXT_PARAM = "document_kv.runtime_prefix_text"
 DOCUMENT_KV_SGLANG_HICACHE_PAGE_KEYS_PARAM = "document_kv.sglang_hicache_page_keys"
 DOCUMENT_KV_CACHE_METHOD_PARAM = "document_kv.cache_method"
 DOCUMENT_KV_ARTIFACT_ID_PARAM = "document_kv.artifact_id"
+DOCUMENT_KV_DOCUMENT_WRAP_PARAM = "document_kv.document_wrap"
 FINAL_ANSWER_PARSER_STATUSES = (
     "ok",
     "missing_block",
@@ -125,10 +126,12 @@ __all__ = [
     "DOCUMENT_KV_SGLANG_HICACHE_PAGE_KEYS_PARAM",
     "DOCUMENT_KV_CACHE_METHOD_PARAM",
     "DOCUMENT_KV_ARTIFACT_ID_PARAM",
+    "DOCUMENT_KV_DOCUMENT_WRAP_PARAM",
     "SYSTEM_PROMPT_POSITIONS",
     "DEFAULT_SYSTEM_PROMPT_POSITION",
     "BENCHMARK_ARM_IMPLEMENTATION_KINDS",
     "BenchmarkDatasetSpec",
+    "BenchmarkDocumentWrap",
     "BenchmarkPromptParts",
     "FINAL_ANSWER_PARSER_STATUSES",
     "FINAL_ANSWER_EXTRACTED_METADATA_KEY",
@@ -1604,6 +1607,53 @@ def benchmark_served_prompt(
     return "".join(text for _chunk_id, text in segments) + build_cache_suffix_text(example, scorer=scorer)
 
 
+_DOCUMENT_WRAP_KEYS = frozenset({"placeholder", "header_slots", "trailer_slots"})
+
+
+@dataclass(frozen=True, slots=True)
+class BenchmarkDocumentWrap:
+    """Placeholder runs a method's served prompt puts around each cached document.
+
+    KV Packet serves every document between a header run and a trailer run of a
+    reserved placeholder token, one per adapter slot. The logical prompt that arms
+    are paired on does not change; only the prompt the cache arm posts does.
+    """
+
+    placeholder: str
+    header_slots: int
+    trailer_slots: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.placeholder, str) or not self.placeholder:
+            raise ValueError("document wrap placeholder must be a non-empty string")
+        for field_name in ("header_slots", "trailer_slots"):
+            value = getattr(self, field_name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"document wrap {field_name} must be a non-negative integer")
+        if self.header_slots + self.trailer_slots == 0:
+            raise ValueError("document wrap must reserve at least one slot")
+
+    def wrap_text(self, text: str) -> str:
+        return self.placeholder * self.header_slots + text + self.placeholder * self.trailer_slots
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "placeholder": self.placeholder,
+            "header_slots": self.header_slots,
+            "trailer_slots": self.trailer_slots,
+        }
+
+    @classmethod
+    def from_record(cls, record: object) -> BenchmarkDocumentWrap:
+        if not isinstance(record, Mapping) or set(record) != _DOCUMENT_WRAP_KEYS:
+            raise ValueError("document wrap must hold exactly placeholder, header_slots, and trailer_slots")
+        return cls(
+            placeholder=record["placeholder"],
+            header_slots=record["header_slots"],
+            trailer_slots=record["trailer_slots"],
+        )
+
+
 def benchmark_cache_source_document(
     example: BenchmarkExample,
     *,
@@ -2025,6 +2075,12 @@ def _validate_kv_transfer_params(kv_transfer_params: Mapping[str, Any]) -> None:
         value = kv_transfer_params.get(parameter)
         if value is not None and (not isinstance(value, str) or not value):
             raise ValueError(f"kv_transfer_params.{parameter} must be a non-empty string")
+    document_wrap = kv_transfer_params.get(DOCUMENT_KV_DOCUMENT_WRAP_PARAM)
+    if document_wrap is not None:
+        try:
+            BenchmarkDocumentWrap.from_record(document_wrap)
+        except ValueError as exc:
+            raise ValueError(f"kv_transfer_params.{DOCUMENT_KV_DOCUMENT_WRAP_PARAM}: {exc}") from exc
     if handoff_record is not None:
         if not isinstance(handoff_record, Mapping):
             raise ValueError(f"kv_transfer_params.{DOCUMENT_KV_HANDOFF_RECORD_PARAM} must be an object")

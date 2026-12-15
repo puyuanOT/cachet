@@ -50,19 +50,23 @@ from document_kv_cache.benchmarks import (
     DEFAULT_V1_MODEL_ID,
     DOCUMENT_KV_ARTIFACT_ID_PARAM,
     DOCUMENT_KV_CACHE_METHOD_PARAM,
+    DOCUMENT_KV_DOCUMENT_WRAP_PARAM,
     DOCUMENT_KV_HANDOFF_JSON_PARAM,
     DOCUMENT_KV_HANDOFF_RECORD_PARAM,
     DOCUMENT_KV_PAYLOAD_URI_PARAM,
     DOCUMENT_KV_REQUEST_ID_PARAM,
     DOCUMENT_KV_RUNTIME_PREFIX_TEXT_PARAM,
     BenchmarkArm,
+    BenchmarkDocumentWrap,
     BenchmarkExample,
     BenchmarkPromptParts,
     BenchmarkSuite,
     DatasetScoreContext,
+    DatasetScorer,
     InferenceMeasurement,
     DatasetScorerRegistry,
     baseline_prefill_arm,
+    benchmark_served_prompt,
     build_prompt_parts,
     compare_to_baseline,
     document_kv_cache_arm,
@@ -183,6 +187,8 @@ class BenchmarkEngineRequest:
     request_id: str | None = None
     kv_transfer_params: Mapping[str, Any] = field(default_factory=dict)
     repeat_index: int = 1
+    physical_prompt_text: str | None = None
+    physical_prompt_added_tokens: int = 0
 
     def __post_init__(self) -> None:
         if self.request_id is not None:
@@ -195,10 +201,32 @@ class BenchmarkEngineRequest:
                 _json_object_mapping(self.kv_transfer_params, "kv_transfer_params")
             ),
         )
+        if type(self.physical_prompt_added_tokens) is not int or self.physical_prompt_added_tokens < 0:
+            raise ValueError("physical_prompt_added_tokens must be a non-negative integer")
+        if self.physical_prompt_text is None:
+            if self.physical_prompt_added_tokens:
+                raise ValueError("physical_prompt_added_tokens requires physical_prompt_text")
+        else:
+            _validate_non_empty_string(self.physical_prompt_text, "physical_prompt_text")
+            if not self.arm.requires_cachet_handoff:
+                raise ValueError("physical_prompt_text requires an arm that serves a Cachet handoff")
+            if not self.physical_prompt_text.endswith(self.prompt_parts.cache_suffix_text):
+                raise ValueError("physical_prompt_text must end with the logical prompt's live suffix")
 
     @property
     def logical_prompt_text(self) -> str:
         return self.prompt_parts.prefill_prompt
+
+    @property
+    def served_prompt_text(self) -> str:
+        """The full prompt this arm posts: the logical prompt, or its physical form.
+
+        A method that adds tokens to the served prompt, such as KV Packet's adapter
+        placeholders, posts ``physical_prompt_text``; arms stay paired on the
+        logical prompt.
+        """
+
+        return self.logical_prompt_text if self.physical_prompt_text is None else self.physical_prompt_text
 
     @property
     def prompt_text(self) -> str:
@@ -746,10 +774,8 @@ def _build_default_benchmark_requests(
 ) -> list[BenchmarkEngineRequest]:
     requests: list[BenchmarkEngineRequest] = []
     for example in suite.examples:
-        prompt_parts = build_prompt_parts(
-            example,
-            scorer=scorer_registry.get(example.dataset),
-        )
+        scorer = scorer_registry.get(example.dataset)
+        prompt_parts = build_prompt_parts(example, scorer=scorer)
         arm_sequence = list(arms) * repeats
         if shuffle:
             random.Random(
@@ -764,6 +790,7 @@ def _build_default_benchmark_requests(
                     example=example,
                     arm=arm,
                     prompt_parts=prompt_parts,
+                    scorer=scorer,
                     repeat_index=repeat_indices_by_arm[arm.arm_id],
                     allow_unscoped_cache_params=allow_unscoped_cache_params,
                 )
@@ -777,6 +804,7 @@ def _build_benchmark_engine_request(
     example: BenchmarkExample,
     arm: BenchmarkArm,
     prompt_parts: BenchmarkPromptParts,
+    scorer: DatasetScorer,
     repeat_index: int,
     allow_unscoped_cache_params: bool,
 ) -> BenchmarkEngineRequest:
@@ -801,7 +829,52 @@ def _build_benchmark_engine_request(
         ),
         kv_transfer_params=kv_transfer_params,
         repeat_index=repeat_index,
+        **_physical_prompt_fields(example, arm, kv_transfer_params, scorer=scorer),
     )
+
+
+def _physical_prompt_fields(
+    example: BenchmarkExample,
+    arm: BenchmarkArm,
+    kv_transfer_params: Mapping[str, Any],
+    *,
+    scorer: DatasetScorer,
+) -> dict[str, Any]:
+    """Return the prompt a document-wrapping method's cache arm posts, if any.
+
+    Each placeholder is one reserved token, so the served prompt holds the
+    logical prompt's tokens plus the wrap's slots for every document.
+    """
+
+    if not arm.requires_cachet_handoff:
+        return {}
+    record = kv_transfer_params.get(DOCUMENT_KV_DOCUMENT_WRAP_PARAM)
+    if record is None:
+        if arm.cache_method and _method_wraps_documents(arm.cache_method):
+            raise ValueError(
+                f"arm {arm.arm_id!r} serves {arm.cache_method!r} handoffs, whose prompt wraps "
+                f"each document, but {example.dataset}:{example.example_id} has no "
+                f"{DOCUMENT_KV_DOCUMENT_WRAP_PARAM}"
+            )
+        return {}
+    wrap = BenchmarkDocumentWrap.from_record(record)
+    return {
+        "physical_prompt_text": benchmark_served_prompt(example, scorer=scorer, wrap_document=wrap.wrap_text),
+        "physical_prompt_added_tokens": (wrap.header_slots + wrap.trailer_slots) * len(example.documents),
+    }
+
+
+def _method_wraps_documents(method_id: str) -> bool:
+    from document_kv_cache.methods import (
+        PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY,
+        default_method_registry,
+    )
+
+    try:
+        method = default_method_registry().get(method_id)
+    except KeyError:
+        return False
+    return method.handoff_topology == PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY
 
 
 def run_benchmark_suite(
@@ -1372,10 +1445,8 @@ def _run_benchmark_warmups(
     before_request: Callable[[BenchmarkEngineRequest], None] | None = None,
 ) -> None:
     example = suite.examples[0]
-    prompt_parts = build_prompt_parts(
-        example,
-        scorer=scorer_registry.get(example.dataset),
-    )
+    scorer = scorer_registry.get(example.dataset)
+    prompt_parts = build_prompt_parts(example, scorer=scorer)
     for arm in arms:
         for warmup_index in range(1, warmups + 1):
             kv_transfer_params = _kv_transfer_params_for_arm(
@@ -1399,6 +1470,7 @@ def _run_benchmark_warmups(
                 ),
                 kv_transfer_params=kv_transfer_params,
                 repeat_index=warmup_index,
+                **_physical_prompt_fields(example, arm, kv_transfer_params, scorer=scorer),
             )
             measurement = _run_engine(
                 request,

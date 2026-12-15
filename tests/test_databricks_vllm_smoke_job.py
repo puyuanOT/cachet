@@ -16,7 +16,12 @@ from document_kv_cache.databricks_vllm_smoke_job import (
     write_databricks_vllm_smoke_run_submit_json,
     write_databricks_vllm_smoke_runner_script,
 )
-from document_kv_cache.vllm_smoke import RELEASE_MAX_MODEL_LEN, VLLMReleaseBenchmarkConfig, parse_args
+from document_kv_cache.vllm_smoke import (
+    RELEASE_KV_PACKET_GENERATOR_FACTORY,
+    RELEASE_MAX_MODEL_LEN,
+    VLLMReleaseBenchmarkConfig,
+    parse_args,
+)
 
 
 WHEEL_URI = "/Volumes/catalog/schema/volume/wheels/cachet_kv-0.3.1-py3-none-any.whl"
@@ -288,6 +293,59 @@ def test_main_release_benchmark_parameters_round_trip_through_the_smoke_runner(
     )
 
 
+def test_main_kv_packet_release_parameters_round_trip_through_the_smoke_runner(tmp_path):
+    payload_path = tmp_path / "payload.json"
+    (hotpotqa,) = (spec for spec in DATASET_SPECS if spec.startswith("hotpotqa="))
+    adapter = {
+        "kv_packet_adapter_path": "/Volumes/catalog/schema/volume/adapters/hotpot_qa/8_8.pt",
+        "kv_packet_adapter_sha256": "a" * 64,
+        "kv_packet_adapter_source": "KVPacket@abc8d2c:packet_wrapper/qwen_3_4b/hotpot_qa/8_8.pt",
+    }
+
+    exit_code = main(
+        [
+            "--benchmark-id",
+            "kv-packet-release-001",
+            "--output-dir",
+            "/Volumes/catalog/schema/volume/kv-packet-release",
+            "--runner-python-file",
+            "dbfs:/benchmarks/run_vllm_smoke.py",
+            "--single-user-name",
+            SINGLE_USER_NAME,
+            "--wheel-uri",
+            WHEEL_URI,
+            "--release-raw-dataset",
+            hotpotqa,
+            "--release-limit-per-dataset",
+            "200",
+            "--release-cache-method",
+            "kv_packet",
+            "--release-method-config-digest",
+            "c" * 64,
+            *(
+                item
+                for field_name, value in adapter.items()
+                for item in (f"--release-{field_name.replace('_', '-')}", value)
+            ),
+            "--output-json",
+            str(payload_path),
+        ]
+    )
+
+    assert exit_code == 0
+    parameters = json.loads(payload_path.read_text(encoding="utf-8"))["tasks"][0]["spark_python_task"]["parameters"]
+    assert parameters[parameters.index("--release-cache-method") + 1] == "kv_packet"
+    smoke_config = parse_args(parameters[: parameters.index("--package-wheel-uri")])
+    assert smoke_config.release_benchmark == VLLMReleaseBenchmarkConfig(
+        raw_dataset_specs=(hotpotqa,),
+        cache_method="kv_packet",
+        generator_factory=RELEASE_KV_PACKET_GENERATOR_FACTORY,
+        limit_per_dataset=200,
+        method_config_digest="c" * 64,
+        **adapter,
+    )
+
+
 def test_databricks_vllm_smoke_config_rejects_release_with_prepared_inputs_or_payload_cache():
     release = VLLMReleaseBenchmarkConfig(raw_dataset_specs=DATASET_SPECS)
     base = {
@@ -306,9 +364,8 @@ def test_databricks_vllm_smoke_config_rejects_release_with_prepared_inputs_or_pa
         DatabricksVLLMSmokeJobConfig(**base, dataset_specs=DATASET_SPECS)
     with pytest.raises(ValueError, match="payload cache to be disabled"):
         DatabricksVLLMSmokeJobConfig(**base, payload_cache_max_bytes=1024)
-    other_method = VLLMReleaseBenchmarkConfig(raw_dataset_specs=DATASET_SPECS, cache_method="cacheblend")
-    with pytest.raises(ValueError, match="runs the 'vanilla_prefill' cache method only, not 'cacheblend'"):
-        DatabricksVLLMSmokeJobConfig(**{**base, "release_benchmark": other_method})
+    with pytest.raises(ValueError, match="release cache_method must be one of vanilla_prefill, kv_packet"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=DATASET_SPECS, cache_method="cacheblend")
     assert DatabricksVLLMSmokeJobConfig(**base).run_timeout_seconds == 14_400
     with pytest.raises(ValueError, match="run_timeout_seconds must be an integer"):
         DatabricksVLLMSmokeJobConfig(**base, run_timeout_seconds=0)

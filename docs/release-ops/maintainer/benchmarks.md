@@ -384,7 +384,19 @@ each staged dataset (six per NIAH cell), about 1.35 million document tokens and
 had 772 GB free on an L4 node; full datasets do not fit.
 `--release-limit-per-dataset`, `--release-warmups`,
 `--release-model-revision`, and `--release-generator-factory` adjust the plan.
-The Databricks job runs only the `vanilla_prefill` method.
+
+`--release-cache-method kv_packet` runs [KV Packet](../../kv-packet.md) instead
+of Vanilla, through `cachet-vllm-smoke` or the Databricks job. It needs the
+upstream adapter file (`--release-kv-packet-adapter-path`), the
+`kv_packet_adapter_digest` of its vectors (`--release-kv-packet-adapter-sha256`),
+its provenance (`--release-kv-packet-adapter-source`), and
+`--release-method-config-digest`: the digest of
+`kv_packet_method_config(adapter_identity)` that the cache arm declares. The
+publication gate requires every artifact to carry the arm's method config
+digest, and the run fails right after a dataset's generation if they differ.
+Each upstream adapter belongs to one dataset, so a KV Packet run names only that
+dataset's `--release-raw-dataset`; release runs accept any subset of the four
+datasets, while strict release bundles still require all four.
 
 ## Dataset Prep And Runner
 

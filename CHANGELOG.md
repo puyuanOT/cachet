@@ -10,8 +10,7 @@
   counts, payload rows, and token contracts cover the slots. Benchmark handoff
   generation builds a preamble segment plus one wrapped segment per document,
   and `benchmark_served_prompt` returns the prompt to serve with them. SGLang
-  rejects KV Packet handoffs, and no GPU run has validated KV Packet serving
-  yet.
+  rejects KV Packet handoffs.
 - `ReusePlan.prefix_coverage="complete"` makes the vLLM provider inject every
   cached slot, including a final partial KV block. It refuses partial loads,
   `kv_load_failure_policy="recompute"`, and adapter placeholder tokens outside
@@ -20,6 +19,24 @@
 - `ArtifactIdentity.adapter` (`document_kv.adapter_identity.v1`) records a
   method adapter's digest, slot counts, placeholder token, source, and
   training-config digest. Identities without it keep their artifact ids.
+- The benchmark runner serves KV Packet's placeholder prompt. Handoff
+  generation records each entry's `document_wrap` (placeholder and header and
+  trailer slot counts), enrichment passes it as `document_kv.document_wrap`, and
+  a KV Packet cache arm posts the wrapped prompt while its logical prompt, and so
+  the arm pairing, stays the baseline's. With server-reported usage, its
+  `logical_prompt_tokens` excludes the placeholder slots.
+- vLLM release benchmark: `--release-cache-method kv_packet` runs KV Packet with
+  one upstream adapter (`--release-kv-packet-adapter-path`, `-sha256`,
+  `-source`) and the `--release-method-config-digest` its artifacts must carry,
+  which the run checks right after each dataset's generation. Release runs may
+  name any subset of the four datasets, as KV Packet's per-dataset adapters
+  need; strict release bundles still require all four.
+- KV Packet's `engine_validation` and `live_canary` are `passed`, from the
+  pre-registered vLLM canary in `benchmarks/appendix/kv-packet-vllm-canary/`
+  (release benchmark on one L4, 654 examples). Every KV Packet load injected its
+  whole cached prefix as a cold-attested read. KV Packet beat Vanilla by 0.135
+  exact match on HotpotQA and 0.065 on MuSiQue, matched the Transformers
+  canary's KV Packet scores within 0.010, and stayed below baseline prefill.
 
 ## 0.3.1
 

@@ -58,8 +58,9 @@ mixes adapters.
 runtime operations, the generator factory
 `document_kv_cache.kv_packet:build_kv_packet_chunk_generator`, and a handoff
 topology of one preamble segment plus one segment per document. Its reuse plan
-requires complete prefix coverage. Engine validation, a live canary, and
-publication evidence have not run.
+requires complete prefix coverage. Engine validation and the live canary
+passed in the [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/);
+publication evidence has not run.
 
 ## Generating Artifacts
 
@@ -79,6 +80,19 @@ tokenizer maps it to one id. `generate_benchmark_handoff_bundles` with
 and wrapped document segments, and
 `benchmark_served_prompt(example, wrap_document=generator.wrap_text)` returns
 the prompt to serve with them.
+
+Each manifest entry records the wrap as `document_wrap`: the placeholder and
+the header and trailer slot counts, which generation checks reproduce the
+generator's `wrap_text`. Enriched benchmark rows carry it as
+`document_kv.document_wrap`, and the benchmark runner's KV Packet cache arm
+posts the wrapped prompt. Its logical prompt, which arms are paired on, stays
+the baseline's, and a KV Packet arm whose handoffs lack the wrap fails before
+any request.
+
+The vLLM release benchmark runs KV Packet with `--release-cache-method
+kv_packet`, one upstream adapter, and the method config digest that adapter
+produces (see the
+[maintainer reference](release-ops/maintainer/benchmarks.md#vllm-release-benchmark)).
 
 ## vLLM Serving
 
@@ -119,8 +133,8 @@ placeholder tokens through.
 - **SGLang.** Its adapter rejects complete prefix coverage, so KV Packet
   handoffs for SGLang fail at generation. HiCache page matching needs its own
   boundary handling.
-- **Benchmark arm and GPU validation.** The benchmark runner does not yet serve
-  the placeholder prompt, and no vLLM run has compared KV Packet with the
-  Transformers canary.
+- **Publication evidence.** The
+  [vLLM canary](../benchmarks/appendix/kv-packet-vllm-canary/) is canary-level
+  evidence on 654 examples; no sealed record covers KV Packet.
 - **Adapters.** Cachet uses upstream's per-dataset adapters. Serving every
   dataset with one adapter would need training.

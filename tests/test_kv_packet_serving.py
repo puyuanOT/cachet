@@ -7,9 +7,30 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from document_kv_cache.artifact_identity import TokenContract
-from document_kv_cache.benchmark_handoffs import generate_benchmark_handoff_bundles
-from document_kv_cache.benchmark_runner import load_benchmark_jsonl
-from document_kv_cache.benchmarks import benchmark_cache_prefix_segments, benchmark_served_prompt
+from document_kv_cache.benchmark_handoffs import (
+    benchmark_handoff_manifest_from_record,
+    benchmark_handoff_manifest_to_record,
+    enrich_benchmark_records_with_handoffs,
+    generate_benchmark_handoff_bundles,
+)
+from document_kv_cache.benchmark_runner import (
+    BenchmarkEngineRequest,
+    BenchmarkGeneration,
+    load_benchmark_jsonl,
+    run_benchmark_suite,
+)
+from document_kv_cache.benchmarks import (
+    DOCUMENT_KV_CACHE_METHOD_PARAM,
+    DOCUMENT_KV_DOCUMENT_WRAP_PARAM,
+    BenchmarkDocumentWrap,
+    BenchmarkSuite,
+    baseline_prefill_arm,
+    benchmark_cache_prefix_segments,
+    benchmark_served_prompt,
+    method_benchmark_arm,
+)
+from document_kv_cache.openai_compatible import OpenAICompatibleCompletionEngine, OpenAICompatibleEngineConfig
+from document_kv_cache.quality_v2 import quality_v2_scorer_registry
 from document_kv_cache.engine_adapters import ServingBackend, read_engine_adapter_request_json
 from document_kv_cache.engine_protocol import KVKeyPositionEncoding, KVLayout, KVStorageLayout
 from document_kv_cache.kv_packet import (
@@ -233,6 +254,103 @@ def test_kv_packet_handoffs_reject_sglang_and_unwrapping_generators(tmp_path, mo
 
     with pytest.raises(TypeError, match="wrap_text"):
         _generate_handoff(tmp_path, generator._base)
+
+
+class _RecordingEngine:
+    def __init__(self) -> None:
+        self.requests: list[BenchmarkEngineRequest] = []
+
+    def generate(self, request: BenchmarkEngineRequest) -> BenchmarkGeneration:
+        self.requests.append(request)
+        return BenchmarkGeneration(
+            output_text="<final_answer>Ada Lovelace</final_answer>",
+            prompt_tokens=1,
+            completion_tokens=1,
+            ttft_seconds=0.1,
+            time_to_completion_seconds=0.2,
+        )
+
+
+def _served_requests(tmp_path, model):
+    generator = _generator(model)
+    result, _ = _generate_handoff(tmp_path, generator)
+    (row,) = enrich_benchmark_records_with_handoffs([_hotpot_record()], result.manifest)
+    example = load_benchmark_jsonl_from_record(tmp_path, row)
+    baseline, kv_packet = baseline_prefill_arm(), method_benchmark_arm("kv_packet", arm_id="kv_packet")
+    engine = _RecordingEngine()
+    run = run_benchmark_suite(
+        BenchmarkSuite(suite_id="kv-packet-prompt", examples=(example,)),
+        {baseline.arm_id: engine, kv_packet.arm_id: engine},
+        arms=(baseline, kv_packet),
+    )
+    requests = {request.arm.arm_id: request for request in engine.requests}
+    return generator, result, example, run, requests
+
+
+def test_kv_packet_handoffs_record_the_wrap_their_served_prompt_needs(tmp_path, model):
+    generator = _generator(model)
+
+    result, _ = _generate_handoff(tmp_path, generator)
+
+    entry = result.manifest.entries[0]
+    wrap = BenchmarkDocumentWrap(placeholder=PLACEHOLDER, header_slots=HEADER, trailer_slots=TRAILER)
+    assert entry.document_wrap == wrap
+    assert entry.kv_transfer_params()[DOCUMENT_KV_DOCUMENT_WRAP_PARAM] == wrap.to_record()
+    assert benchmark_handoff_manifest_from_record(benchmark_handoff_manifest_to_record(result.manifest)) == result.manifest
+    with pytest.raises(ValueError, match="exactly placeholder, header_slots, and trailer_slots"):
+        BenchmarkDocumentWrap.from_record({**wrap.to_record(), "extra": 1})
+    with pytest.raises(ValueError, match="at least one slot"):
+        BenchmarkDocumentWrap(placeholder=PLACEHOLDER, header_slots=0, trailer_slots=0)
+
+
+def test_kv_packet_arm_posts_the_wrapped_prompt_and_pairs_on_the_logical_one(tmp_path, model):
+    generator, _, example, run, requests = _served_requests(tmp_path, model)
+
+    scorer = quality_v2_scorer_registry().get("hotpotqa")
+    baseline, kv_packet = requests["baseline_prefill"], requests["kv_packet"]
+    assert baseline.physical_prompt_text is None
+    assert baseline.served_prompt_text == baseline.logical_prompt_text
+    assert kv_packet.logical_prompt_text == baseline.logical_prompt_text
+    assert kv_packet.served_prompt_text == benchmark_served_prompt(
+        example, scorer=scorer, wrap_document=generator.wrap_text
+    )
+    assert kv_packet.physical_prompt_added_tokens == 3 * (HEADER + TRAILER)
+    digests = {
+        measurement.arm_id: measurement.metadata["logical_prompt_sha256"] for measurement in run.measurements
+    }
+    assert digests["kv_packet"] == digests["baseline_prefill"]
+
+
+def test_kv_packet_arm_refuses_handoffs_without_their_wrap(tmp_path, model):
+    generator = _generator(model)
+    result, _ = _generate_handoff(tmp_path, generator)
+    (row,) = enrich_benchmark_records_with_handoffs([_hotpot_record()], result.manifest)
+    params = {key: value for key, value in row["kv_transfer_params"].items() if key != DOCUMENT_KV_DOCUMENT_WRAP_PARAM}
+    example = load_benchmark_jsonl_from_record(tmp_path, {**row, "kv_transfer_params": params})
+    assert params[DOCUMENT_KV_CACHE_METHOD_PARAM] == "kv_packet"
+    arm = method_benchmark_arm("kv_packet", arm_id="kv_packet")
+
+    with pytest.raises(ValueError, match="wraps each document, but hotpotqa:multi-1 has no document_kv.document_wrap"):
+        run_benchmark_suite(
+            BenchmarkSuite(suite_id="kv-packet-prompt", examples=(example,)),
+            {arm.arm_id: _RecordingEngine()},
+            arms=(arm,),
+        )
+
+
+def test_openai_engine_posts_the_wrapped_prompt_and_counts_logical_tokens_without_slots(tmp_path, model):
+    _, _, _, _, requests = _served_requests(tmp_path, model)
+    request = requests["kv_packet"]
+    engine = OpenAICompatibleCompletionEngine(
+        OpenAICompatibleEngineConfig(base_url="http://localhost:8000", prompt_token_accounting="server_usage")
+    )
+
+    assert engine._payload(request)["prompt"] == request.served_prompt_text
+    tokens, source, metadata = engine._prompt_token_count(request, {"prompt_tokens": 500})
+    assert (tokens, source) == (500, "server_usage")
+    assert metadata["logical_prompt_tokens"] == str(500 - 3 * (HEADER + TRAILER))
+    assert metadata["runtime_prompt_tokens"] == "500"
+    assert metadata["physical_prompt_added_tokens"] == str(3 * (HEADER + TRAILER))
 
 
 def load_benchmark_jsonl_from_record(tmp_path, record):
