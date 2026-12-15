@@ -438,10 +438,15 @@ intervals over nodes and examples:
 | 16K | 2 | 3.07 [2.87, 3.29] | 3.00 [2.80, 3.16] | 0.97 [0.93, 0.99] |
 | 32K | 1 | 6.98 [6.95, 7.08] | 6.89 [6.79, 7.02] | 0.99 [0.98, 0.99] |
 
-KV Packet's TTFT is within 3% of Vanilla's at 16K and 32K. Its 8K gap comes
-from two nodes whose cold reads were about a quarter slower than the others',
-which four nodes per arm cannot separate from a method effect. Time to
-completion, latency percentiles, decode rates, and the run's amendment are in
+KV Packet's TTFT is within 3% of Vanilla's at 16K and 32K. Its 8K gap came from
+two nodes whose cold reads were about a quarter slower than the others'. A
+pre-registered follow-up served both methods on the same node, on 8 nodes with
+the same 8K inputs: there KV Packet's median TTFT is 1.2% to 1.4% above
+Vanilla's at concurrency 1, 2, and 4 (ratio 0.988 [0.982, 0.994] at concurrency
+1), and 4.40 times lower than full prefill's at concurrency 1 (see
+[`appendix/vllm-0300-bf16-latency-8k-pairs/`](appendix/vllm-0300-bf16-latency-8k-pairs/)).
+Time to completion, latency percentiles, decode rates, and the first run's
+amendment are in
 [`appendix/vllm-0300-bf16-latency/`](appendix/vllm-0300-bf16-latency/). These
 numbers are not comparable with the campaign's 4-bit, `fp8_e5m2` latency tables.
 

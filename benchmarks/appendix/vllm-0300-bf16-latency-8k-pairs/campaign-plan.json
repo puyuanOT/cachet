@@ -1,0 +1,107 @@
+{
+  "inputs": {
+    "biography": {
+      "file": "biography-8192.jsonl",
+      "sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29"
+    },
+    "hotpotqa": {
+      "file": "hotpotqa-8192.jsonl",
+      "sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c"
+    },
+    "musique": {
+      "file": "musique-8192.jsonl",
+      "sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad"
+    },
+    "niah": {
+      "file": "niah-8192.jsonl",
+      "sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49"
+    }
+  },
+  "nodes": [
+    {
+      "dataset": "hotpotqa",
+      "input_sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
+      "node_id": "hotpotqa-1",
+      "passes": [
+        "vanilla",
+        "kv_packet"
+      ]
+    },
+    {
+      "dataset": "hotpotqa",
+      "input_sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
+      "node_id": "hotpotqa-2",
+      "passes": [
+        "kv_packet",
+        "vanilla"
+      ]
+    },
+    {
+      "dataset": "musique",
+      "input_sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad",
+      "node_id": "musique-1",
+      "passes": [
+        "vanilla",
+        "kv_packet"
+      ]
+    },
+    {
+      "dataset": "musique",
+      "input_sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad",
+      "node_id": "musique-2",
+      "passes": [
+        "kv_packet",
+        "vanilla"
+      ]
+    },
+    {
+      "dataset": "niah",
+      "input_sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49",
+      "node_id": "niah-1",
+      "passes": [
+        "vanilla",
+        "kv_packet"
+      ]
+    },
+    {
+      "dataset": "niah",
+      "input_sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49",
+      "node_id": "niah-2",
+      "passes": [
+        "kv_packet",
+        "vanilla"
+      ]
+    },
+    {
+      "dataset": "biography",
+      "input_sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29",
+      "node_id": "biography-1",
+      "passes": [
+        "vanilla",
+        "kv_packet"
+      ]
+    },
+    {
+      "dataset": "biography",
+      "input_sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29",
+      "node_id": "biography-2",
+      "passes": [
+        "kv_packet",
+        "vanilla"
+      ]
+    }
+  ],
+  "record_type": "cachet.bf16_latency_8k_pairs.campaign_plan.v1",
+  "serving": {
+    "concurrency": [
+      1,
+      2,
+      4
+    ],
+    "context_tokens": 8192,
+    "forced_output_tokens": 256,
+    "repeats": 2,
+    "warmups_per_arm": 1
+  },
+  "source_plan_sha256": "5157d2441388ae41b95e5fbf63c701e2987f18d728915dd86b7b10f185609fa3"
+}
