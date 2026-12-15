@@ -9,7 +9,9 @@ Usage, as a Databricks ``spark_python_task``:
 each ``--pass-json`` is the argument list that runner takes for one pass, as a
 JSON array of strings. The passes run in the order given, each in its own
 process, so every pass loads from the same node's disk; the first pass that
-fails stops the run.
+fails stops the run. Like the release runner, it raises ``SystemExit`` only on
+failure: Databricks runs the script under IPython, which reports even
+``SystemExit(0)`` as a failed task.
 """
 
 from __future__ import annotations
@@ -50,4 +52,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    exit_code = main()
+    if exit_code:
+        raise SystemExit(exit_code)

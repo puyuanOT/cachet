@@ -84,3 +84,15 @@ capped at 25. From the BF16 latency run's 8K jobs, a node takes about 2.2 hours
 (about 1.2 for the first pass and 1.0 for the second, which reuses the started
 cluster and the downloaded model), so the 8 nodes about 17.6. If a node would
 exceed the cap, the remaining nodes do not run, and this README names them.
+
+## Amendment During The Run (2026-12-14)
+
+The pilot node's two passes completed every level and passed every check, but
+Databricks marked its task failed: `same_node_runner.py` ended with
+`SystemExit(0)`, which Databricks, running the script under IPython, reports as
+a failure. The release runner raises `SystemExit` only on a non-zero exit code;
+the runner script now does the same, and the other seven nodes run with it. The
+pilot counts toward the run, since its passes ran unchanged and passed; its
+attempt is recorded as `wrapper_exit`. Before getting a node, the pilot lost four
+clusters to AWS capacity, which used 1.69 cluster-hours, and the scheduler now
+waits 45 minutes after a capacity loss before submitting again.
