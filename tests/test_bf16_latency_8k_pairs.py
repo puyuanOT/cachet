@@ -65,6 +65,25 @@ def test_same_node_runner_rejects_a_pass_that_is_not_an_argument_list(raw):
         _runner().pass_commands("/Volumes/c/s/v/runner.py", [raw])
 
 
+def test_same_node_runner_script_exits_without_systemexit_when_every_pass_succeeds(tmp_path):
+    import subprocess
+
+    script = tmp_path / "runner.py"
+    script.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    probe = (
+        "import runpy, sys\n"
+        f"sys.argv = ['same_node_runner.py', '--runner', {str(script)!r}, '--pass-json', '[\"a\"]']\n"
+        "try:\n"
+        f"    runpy.run_path({str(EVIDENCE_DIR / 'same_node_runner.py')!r}, run_name='__main__')\n"
+        "except SystemExit as exc:\n"
+        "    print('raised', exc.code)\n"
+        "else:\n"
+        "    print('returned')\n"
+    )
+    completed = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    assert completed.stdout.strip() == "returned"
+
+
 def test_same_node_runner_stops_at_the_first_failing_pass(tmp_path, monkeypatch):
     runner = _runner()
     script = tmp_path / "runner.py"
