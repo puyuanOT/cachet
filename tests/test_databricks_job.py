@@ -273,12 +273,13 @@ def test_databricks_config_keeps_single_user_name_for_dedicated_clusters():
     assert payload["tasks"][0]["new_cluster"]["single_user_name"] == SINGLE_USER_NAME
 
 
-def test_validate_aws_single_node_gpu_type_accepts_v1_g5_and_g6_families():
+def test_validate_aws_single_node_gpu_type_accepts_v1_g5_g6_and_g6e_families():
     validate_aws_single_node_gpu_type("g5.8xlarge")
     validate_aws_single_node_gpu_type("g6.8xlarge")
+    validate_aws_single_node_gpu_type("g6e.8xlarge")
 
     with pytest.raises(ValueError, match="supported V1 Databricks node type"):
-        validate_aws_single_node_gpu_type("g6e.8xlarge")
+        validate_aws_single_node_gpu_type("g4dn.8xlarge")
 
 
 def test_databricks_defaults_share_v1_hardware_target_profile():
@@ -296,14 +297,18 @@ def test_databricks_defaults_share_v1_hardware_target_profile():
 def test_hardware_target_node_type_helpers_map_v1_databricks_defaults():
     assert default_databricks_node_type_for_hardware_target("aws-g6-l4") == "g6.8xlarge"
     assert default_databricks_node_type_for_hardware_target("aws-g5-a10g") == "g5.8xlarge"
+    assert default_databricks_node_type_for_hardware_target("aws-g6e-l40s") == "g6e.8xlarge"
     assert databricks_node_type_for_hardware_target() == "g6.8xlarge"
     assert databricks_node_type_for_hardware_target(node_type_id="g5.8xlarge") == "g5.8xlarge"
     assert databricks_node_type_for_hardware_target("aws-g5-a10g") == "g5.8xlarge"
     assert databricks_node_type_for_hardware_target("aws-g5-a10g", "g5.12xlarge") == "g5.12xlarge"
 
     validate_aws_single_node_gpu_type_for_hardware_target("g6.8xlarge", "aws-g6-l4")
+    validate_aws_single_node_gpu_type_for_hardware_target("g6e.8xlarge", "aws-g6e-l40s")
     with pytest.raises(ValueError, match="hardware target 'aws-g5-a10g'"):
         validate_aws_single_node_gpu_type_for_hardware_target("g6.8xlarge", "aws-g5-a10g")
+    with pytest.raises(ValueError, match="hardware target 'aws-g6-l4'"):
+        validate_aws_single_node_gpu_type_for_hardware_target("g6e.8xlarge", "aws-g6-l4")
 
 
 def test_write_databricks_runner_script_imports_plan_executor(tmp_path):

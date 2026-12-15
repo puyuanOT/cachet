@@ -14,8 +14,9 @@ inside these jobs are described in [`benchmarks.md`](benchmarks.md) and
   so jobs can read and write real Unity Catalog Volume paths. The Python
   helpers require `--single-user-name`; the Asset Bundles default it to
   `${workspace.current_user.userName}`.
-- `--hardware-target aws-g6-l4` (default, `g6.8xlarge`) or
-  `--hardware-target aws-g5-a10g` (`g5.8xlarge`) derives the node type. Pass
+- `--hardware-target aws-g6-l4` (default, `g6.8xlarge`),
+  `--hardware-target aws-g5-a10g` (`g5.8xlarge`), or
+  `--hardware-target aws-g6e-l40s` (`g6e.8xlarge`) derives the node type. Pass
   `--node-type-id` only when a cluster policy requires a specific matching
   size.
 - Programmatic integrations use `DatabricksSingleNodeGPUClusterConfig`,

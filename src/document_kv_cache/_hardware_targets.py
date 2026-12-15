@@ -9,6 +9,7 @@ __all__ = [
     "V1_HARDWARE_TARGET_PROFILE",
     "V1_AWS_G6_L4_HARDWARE_TARGET_PROFILE",
     "V1_AWS_G5_A10G_HARDWARE_TARGET_PROFILE",
+    "V1_AWS_G6E_L40S_HARDWARE_TARGET_PROFILE",
     "V1_HARDWARE_TARGET_PROFILES",
     "SUPPORTED_V1_HARDWARE_TARGETS",
     "DEFAULT_HARDWARE_TARGET",
@@ -64,10 +65,18 @@ V1_AWS_G5_A10G_HARDWARE_TARGET_PROFILE = HardwareTargetProfile(
     databricks_node_type_prefixes=("g5.",),
     gpu_name="NVIDIA A10G",
 )
+V1_AWS_G6E_L40S_HARDWARE_TARGET_PROFILE = HardwareTargetProfile(
+    hardware_target="aws-g6e-l40s",
+    display_name="AWS g6e/L40S",
+    default_databricks_node_type_id="g6e.8xlarge",
+    databricks_node_type_prefixes=("g6e.",),
+    gpu_name="NVIDIA L40S",
+)
 V1_HARDWARE_TARGET_PROFILE = V1_AWS_G6_L4_HARDWARE_TARGET_PROFILE
 V1_HARDWARE_TARGET_PROFILES = (
     V1_AWS_G6_L4_HARDWARE_TARGET_PROFILE,
     V1_AWS_G5_A10G_HARDWARE_TARGET_PROFILE,
+    V1_AWS_G6E_L40S_HARDWARE_TARGET_PROFILE,
 )
 SUPPORTED_V1_HARDWARE_TARGETS = tuple(
     profile.hardware_target for profile in V1_HARDWARE_TARGET_PROFILES
