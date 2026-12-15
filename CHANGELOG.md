@@ -66,6 +66,11 @@
   outputs, and cold layerwise loads. At concurrency 1 KV Packet's median TTFT is
   3.68, 5.76, and 6.89 times lower than full prefill's at 8K, 16K, and 32K, and
   within 3% of Vanilla KV's at 16K and 32K.
+- Same-node 8K latency of KV Packet and Vanilla KV, pre-registered in
+  `benchmarks/appendix/vllm-0300-bf16-latency-8k-pairs/`: both methods on each
+  of 8 L4 nodes, in balanced order. KV Packet's median TTFT is 1.2% to 1.4% above
+  Vanilla KV's at concurrency 1, 2, and 4, so the latency run's 8K gap came from
+  node disk speed.
 
 ## 0.3.1
 

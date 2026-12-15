@@ -67,7 +67,9 @@ There KV Packet beat Vanilla KV on every dataset but, like Vanilla, did not meet
 the non-inferiority margin against full prefill on HotpotQA or MuSiQue. The
 [BF16 latency run](../benchmarks/appendix/vllm-0300-bf16-latency/) measured its
 median TTFT 3.68 to 6.89 times lower than full prefill's at concurrency 1 and
-within 3% of Vanilla KV's at 16K and 32K prompts.
+within 3% of Vanilla KV's at 16K and 32K prompts; with both methods on the same
+nodes at 8K, it is 1.2% to 1.4% above Vanilla KV's
+([same-node run](../benchmarks/appendix/vllm-0300-bf16-latency-8k-pairs/)).
 
 ## Generating Artifacts
 

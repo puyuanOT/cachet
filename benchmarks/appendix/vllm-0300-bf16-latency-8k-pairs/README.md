@@ -1,8 +1,9 @@
 # Same-Node 8K Latency: KV Packet Against Vanilla KV
 
-Status: **pre-registered; runs pending.** This file fixes the design, the
-estimands, and the rule that interprets them before any GPU run. Results are
-added below them without changing any of them.
+Status: **complete; KV Packet has no 8K TTFT cost beyond 3% on the same disk.**
+The design, estimands, and interpretation rule below were committed in
+`4c527e9754deb7783603c0ee2e9d59d07e3fa837` before any GPU run and amended once,
+in `b51930c`; the [results](#results) follow them.
 
 In the [BF16 latency run](../vllm-0300-bf16-latency/), KV Packet's median time
 to first token (TTFT) was within 3% of Vanilla KV's at 16K and 32K prompts but
@@ -96,3 +97,73 @@ pilot counts toward the run, since its passes ran unchanged and passed; its
 attempt is recorded as `wrapper_exit`. Before getting a node, the pilot lost four
 clusters to AWS capacity, which used 1.69 cluster-hours, and the scheduler now
 waits 45 minutes after a capacity loss before submitting again.
+
+## Results
+
+Interpretation: **KV Packet has no 8K TTFT cost beyond 3% on the same disk** at
+concurrency 1, 2, and 4, so the BF16 latency run's 8K gap is attributed to node
+disk speed. All 8 nodes passed every check at every level of both passes. The
+run used 20.73 of its 25 cluster-hours over 13 attempts, five of which lost their
+cluster to AWS capacity.
+
+| File | Contents |
+| --- | --- |
+| [`bf16-latency-8k-pairs.json`](bf16-latency-8k-pairs.json) | Both arms' TTFT and TTC for every node, pass, level, example position, and repeat; each pass's checks, injected tokens, cold-read time, and vLLM KV cache size; each node's attempts and cluster-hours; and every statistic below. `closed_record_sha256` `fe3b7bbbf6acbfe2452fd48c3e93e61043a933640a4edfd39e83f44f0ec3e711` |
+| [`verify_bf16_latency_8k_pairs.py`](verify_bf16_latency_8k_pairs.py) | Recomputes every percentile, decode rate, ratio, interval, node total, and the interpretation from the record |
+
+```bash
+python benchmarks/appendix/vllm-0300-bf16-latency-8k-pairs/verify_bf16_latency_8k_pairs.py
+```
+
+Ratios are reference median / treatment median, so values below 1 mean KV
+Packet is slower; each pooled ratio covers 512 requests per arm over the 8 nodes:
+
+| Comparison | Concurrency | TTFT ratio | TTFT 95% CI | TTC ratio | TTC 95% CI |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| KV Packet vs Vanilla KV, same node | 1 | 0.9883 | [0.9820, 0.9943] | 0.9994 | [0.9983, 1.0019] |
+| KV Packet vs Vanilla KV, same node | 2 | 0.9857 | [0.9812, 0.9917] | 0.9981 | [0.9974, 0.9998] |
+| KV Packet vs Vanilla KV, same node | 4 | 0.9859 | [0.9849, 0.9889] | 0.9950 | [0.9944, 0.9975] |
+| Vanilla KV vs full prefill | 1 | 4.4785 | [4.3844, 4.5807] | 1.1207 | [1.1170, 1.1241] |
+| Vanilla KV vs full prefill | 2 | 2.9796 | [2.7212, 3.2494] | 1.2188 | [1.2105, 1.2248] |
+| Vanilla KV vs full prefill | 4 | 1.8900 | [1.8420, 1.9193] | 1.3299 | [1.3115, 1.3405] |
+| KV Packet vs full prefill | 1 | 4.3979 | [4.3127, 4.5025] | 1.1184 | [1.1150, 1.1224] |
+| KV Packet vs full prefill | 2 | 2.9459 | [2.6901, 3.2114] | 1.2170 | [1.2099, 1.2225] |
+| KV Packet vs full prefill | 4 | 1.8790 | [1.8293, 1.9128] | 1.3287 | [1.3159, 1.3354] |
+
+| Arm | Concurrency | P50 TTFT (s) | P95 TTFT (s) | P50 TTC (s, 256 tokens) | P95 TTC (s, 256 tokens) | P50 decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full prefill (Vanilla passes) | 1 | 1.5917 | 1.6754 | 11.2089 | 11.3360 | 26.63 |
+| Vanilla&nbsp;KV | 1 | 0.3554 | 0.3697 | 10.0015 | 10.0266 | 26.54 |
+| Full prefill (KV Packet passes) | 1 | 1.5815 | 1.6740 | 11.1914 | 11.3327 | 26.65 |
+| KV&nbsp;Packet | 1 | 0.3596 | 0.3740 | 10.0070 | 10.0418 | 26.53 |
+| Full prefill (Vanilla passes) | 2 | 1.9674 | 2.2902 | 14.2358 | 14.3901 | 20.95 |
+| Vanilla&nbsp;KV | 2 | 0.6603 | 0.6915 | 11.6798 | 11.7140 | 23.25 |
+| Full prefill (KV Packet passes) | 2 | 1.9733 | 2.2953 | 14.2413 | 14.3936 | 20.95 |
+| KV&nbsp;Packet | 2 | 0.6698 | 0.6972 | 11.7022 | 11.7363 | 23.22 |
+| Full prefill (Vanilla passes) | 4 | 2.6540 | 3.1626 | 19.8784 | 20.3208 | 14.88 |
+| Vanilla&nbsp;KV | 4 | 1.4042 | 1.4477 | 14.9469 | 15.0001 | 18.91 |
+| Full prefill (KV Packet passes) | 4 | 2.6763 | 3.1358 | 19.9608 | 20.2564 | 14.83 |
+| KV&nbsp;Packet | 4 | 1.4244 | 1.4666 | 15.0227 | 15.0525 | 18.85 |
+
+| Node | Pass order | KV Packet vs Vanilla TTFT, c1 / c2 / c4 | Median cold read per load, c1, Vanilla / KV Packet (ms) |
+| --- | --- | ---: | ---: |
+| `hotpotqa-1` | Vanilla then KV Packet | 0.982 / 0.980 / 0.986 | 292.6 / 297.9 |
+| `hotpotqa-2` | KV Packet then Vanilla | 0.991 / 0.990 / 0.985 | 300.7 / 302.4 |
+| `musique-1` | Vanilla then KV Packet | 0.975 / 0.980 / 0.985 | 290.5 / 296.6 |
+| `musique-2` | KV Packet then Vanilla | 1.004 / 0.995 / 0.985 | 302.7 / 301.2 |
+| `niah-1` | Vanilla then KV Packet | 0.989 / 0.980 / 0.986 | 292.0 / 294.8 |
+| `niah-2` | KV Packet then Vanilla | 0.993 / 0.987 / 0.988 | 304.3 / 307.1 |
+| `biography-1` | Vanilla then KV Packet | 0.992 / 0.991 / 0.986 | 304.1 / 305.9 |
+| `biography-2` | KV Packet then Vanilla | 0.984 / 0.982 / 0.986 | 302.5 / 306.7 |
+
+- On the same node, KV Packet's median TTFT is 1.2% to 1.4% above Vanilla's at
+  every level, and every node's ratio at concurrency 1 lies between 0.975 and
+  1.004 whichever method ran first. KV Packet's handoffs hold 64 more slots per
+  example (16 per document) and are loaded whole, and on the same disk its cold
+  reads took from 0.5% less to 2.1% more time than Vanilla's.
+- Every node read an 8K payload in 290 to 307 ms, and none of the slow-reading
+  nodes the BF16 latency run met (about 380 ms) appeared. On the same nodes, KV
+  Packet's TTFT is 4.40 times lower than full prefill's at concurrency 1, against
+  3.68 times across that run's separate nodes.
+- TTC differs from Vanilla's by at most 0.5%, and full prefill's median TTFT in a
+  node's second pass was within 2% of its first on every node at concurrency 1.

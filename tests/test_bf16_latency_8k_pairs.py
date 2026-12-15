@@ -25,6 +25,64 @@ def _plan() -> dict:
     return json.loads((EVIDENCE_DIR / "campaign-plan.json").read_text(encoding="utf-8"))
 
 
+def _verifier():
+    spec = importlib.util.spec_from_file_location(
+        "verify_bf16_latency_8k_pairs", EVIDENCE_DIR / "verify_bf16_latency_8k_pairs.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _record() -> dict:
+    return json.loads((EVIDENCE_DIR / "bf16-latency-8k-pairs.json").read_text(encoding="utf-8"))
+
+
+def test_pairs_record_recomputes_its_point_values():
+    assert _verifier().verify(_record(), bootstrap=False) == []
+
+
+def test_pairs_record_interpretation_is_the_one_the_readme_reports():
+    record = _record()
+    readme = (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
+    interpretations = {level: item["derived"]["interpretation"] for level, item in record["levels"].items()}
+    assert interpretations == {"1": "no_cost_beyond_3_percent", "2": "no_cost_beyond_3_percent", "4": "no_cost_beyond_3_percent"}
+    assert "KV Packet has no 8K TTFT cost beyond 3% on the same disk" in readme
+    assert record["closed_record_sha256"] in readme
+    assert record["pre_registration_commit"] in readme
+    attempts = {node["node_id"]: [attempt["outcome"] for attempt in node["attempts"]] for node in record["nodes"]}
+    assert attempts["hotpotqa-1"][-1] == "wrapper_exit"
+    assert all(outcomes[-1] == "success" for node_id, outcomes in attempts.items() if node_id != "hotpotqa-1")
+
+
+def test_pairs_record_keeps_no_text():
+    serialized = json.dumps(_record())
+    for forbidden in ("output_text", "expected_answer", "prompt_text", "query", "single_user_name", "run_page_url", "@opentable"):
+        assert forbidden not in serialized
+
+
+def test_pairs_verifier_rejects_altered_rows_checks_and_seals():
+    import copy
+
+    verifier = _verifier()
+    record = _record()
+
+    altered = copy.deepcopy(record)
+    altered["levels"]["1"]["requests"]["musique-2"]["kv_packet"][0][verifier.CACHE_TTFT] += 5.0
+    altered["closed_record_sha256"] = verifier.closed_sha256(altered)
+    assert "levels differs from the values derived from the record" in verifier.verify(altered, bootstrap=False)
+
+    failed = copy.deepcopy(record)
+    next(node for node in failed["nodes"] if node["node_id"] == "niah-2")["levels"]["4"]["kv_packet"]["gate_ok"] = False
+    failed["closed_record_sha256"] = verifier.closed_sha256(failed)
+    assert "niah-2 kv_packet c4 did not pass its checks" in verifier.verify(failed, bootstrap=False)
+
+    unsealed = copy.deepcopy(record)
+    unsealed["setting"]["hardware"]["node_type"] = "other"
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap=False)
+
+
 def test_pairs_plan_runs_each_dataset_on_two_nodes_in_both_orders_with_the_8k_inputs():
     plan = _plan()
     source = json.loads(SOURCE_PLAN.read_text(encoding="utf-8"))
