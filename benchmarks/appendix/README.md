@@ -1,6 +1,6 @@
 # Benchmark Appendix
 
-This appendix holds three sealed result folders and four KV Packet canary
+This appendix holds four sealed result folders and four KV Packet canary
 folders:
 
 | Folder | Contents |
@@ -8,6 +8,7 @@ folders:
 | [`vllm-0271-publication-v1/`](vllm-0271-publication-v1/) | The campaign's `campaign-report.json` and `benchmark-publication-gate.json`, and their rendered `README.md`. The campaign ran on vLLM 0.30.0; `vllm-0271-publication-v1` is its sealed identifier. |
 | [`vllm-0300-quality-v2/`](vllm-0300-quality-v2/) | `quality-v2-report.json`, the paired answer-quality report that replaces the campaign's score table as the measure of answer quality. |
 | [`vllm-0300-auxiliary-latency-rerun/`](vllm-0300-auxiliary-latency-rerun/) | `auxiliary-latency-rerun.json`, the plan-coherent re-run of the storage, BF16, and A10G latency contrasts. |
+| [`vllm-0300-bf16-quality-v2/`](vllm-0300-bf16-quality-v2/) | `quality-v2-report-kv-packet.json` and `quality-v2-report-vanilla.json`, the sealed Quality v2 reports of KV Packet and Vanilla KV against baseline prefill on the complete protocol with BF16 weights and KV, and `kv-packet-vanilla-paired.json`, the per-example record that pairs the two runs, with its verifier, pre-registration, and 46-chunk campaign plan. It decides KV Packet's `publication_evidence` lifecycle field. |
 | [`kv-packet-upstream-reproduction/`](kv-packet-upstream-reproduction/) | The canary-level reproduction of KV Packet's upstream Qwen3-4B result with upstream's own code, which a method must pass before Cachet defines its contract. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-upstream-complete/`](kv-packet-upstream-complete/) | The same reproduction on every example of each dataset's evaluation set, in shards. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-quality-v2-canary/`](kv-packet-quality-v2-canary/) | A Transformers-only canary of upstream's KV Packet adapters against Cachet's Vanilla KV and full prefill under Cachet's Quality v2 prompts, with a fidelity check of Cachet's KV Packet generator. It is not a serving benchmark and is not sealed. |
@@ -16,9 +17,10 @@ folders:
 The campaign folder is valid only when it contains exactly the canonical
 `README.md`, `campaign-report.json`, and `benchmark-publication-gate.json`, the
 gate binds the report, and the governed tables in the
-[benchmark root](../) byte-match their sealed rendering. The two later
-records are checked the same way against their own regions in the benchmark
-root, and neither changes the campaign report or gate.
+[benchmark root](../) byte-match their sealed rendering. The later Quality v2,
+auxiliary re-run, and BF16 Quality v2 records are checked the same way against
+their own regions in the benchmark root, and none changes the campaign report or
+gate.
 [`../verify_sealed_records.py`](../verify_sealed_records.py) runs these checks.
 
 Superseded result folders are not retained. Do not commit raw Databricks responses, credentials, wheels, logs,

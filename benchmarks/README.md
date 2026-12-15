@@ -81,7 +81,8 @@ quality loss, especially for multi-document QA.
 
 KV Packet, CacheBlend, and InfoFlow KV have no executable Cachet benchmark path
 in this campaign. Their cells remain explicitly unsupported rather than being
-estimated from another method.
+estimated from another method. KV Packet was implemented later and measured
+separately; see [Quality v2 With BF16](#quality-v2-with-bf16-vanilla-kv-and-kv-packet).
 
 ## Main Latency And Resource Table
 
@@ -149,7 +150,7 @@ exact 95% coverage, and the storage ablation has only two identities per dataset
 
 | Method | Latency/resource result | Full-dataset score | Reason |
 | --- | --- | --- | --- |
-| [KV&nbsp;Packet](https://arxiv.org/abs/2604.13226) | N/A (method not implemented) | N/A (method not implemented) | No pinned executable integration or Cachet artifact/serving contract |
+| [KV&nbsp;Packet](https://arxiv.org/abs/2604.13226) | Not in this campaign | Not in this campaign; see [Quality v2 With BF16](#quality-v2-with-bf16-vanilla-kv-and-kv-packet) | Implemented after the campaign and measured with BF16 weights and KV, not in the campaign's 4-bit, `fp8_e5m2` setting |
 | CacheBlend | N/A (method not implemented) | N/A (method not implemented) | Selective cross-document recomputation is not implemented |
 | InfoFlow&nbsp;KV | N/A (method not implemented) | N/A (method not implemented) | Cross-document information-flow method is not implemented |
 | LMCache | N/A (method not implemented) | N/A (method not implemented) | No built-in LMCache method, runtime, or launcher |
@@ -270,6 +271,152 @@ names: 127 of 128 with full prefill and 126 of 127 with Vanilla KV. Plain
 titles match 24 and 29 times, 23 and 28 of them where the title does not
 appear; the name can still appear in another form, such as with a middle
 name. Both arms behave alike on this split.
+
+## Quality v2 With BF16: Vanilla KV And KV Packet
+
+The Quality v2 protocol ran again on every example with BF16 weights and KV,
+the setting KV Packet's upstream adapters were trained in, through the vLLM
+0.30.0 release benchmark. Each example ran in two jobs on one L4 each: one with
+Vanilla KV and one with KV Packet as the cache arm, each serving its own full
+prefill. The protocol, the 46 chunks, and the rule that decides KV Packet's
+`publication_evidence` were committed before any run; the record, verifier, and
+results are in
+[`appendix/vllm-0300-bf16-quality-v2/`](appendix/vllm-0300-bf16-quality-v2/).
+Both reports are sealed, and the tables are rendered from them.
+
+### KV Packet
+
+<!-- cachet:vllm-0300-bf16-quality-v2:kv-packet:begin -->
+Report `closed_record_sha256`: `6b77b2c4b6ef3e1e2690573d33e1be207ee1c19edd12a747c058c07266cc33aa`. Protocol `cachet-vllm-0.30.0-quality-v2`, parser `cachet.first_final_answer` v2, 10,000 paired bootstrap draws.
+
+Setting: BF16 weights and KV on vLLM 0.30.0, one L4 per job. KV Packet with upstream's 8 + 8-slot adapters, cold layerwise loads; full prefill is the same jobs' baseline.
+
+| Dataset | Role | Metric | Pairs | Full prefill | KV Packet | KV Packet − full prefill | Paired 95% CI | Non-inferiority (CI low ≥ −0.02) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| HotpotQA | Headline, primary | Exact match | 7,405 | 0.496 | 0.316 | -0.179 | [-0.191, -0.168] | Does not meet |
+| HotpotQA | Headline, secondary | Answer F1 | 7,405 | 0.642 | 0.435 | -0.207 | [-0.218, -0.196] | Not assessed |
+| MuSiQue | Headline, primary | Answer exact match, alias-max | 2,417 | 0.183 | 0.088 | -0.095 | [-0.109, -0.080] | Does not meet |
+| MuSiQue | Headline, secondary | Answer F1, alias-max | 2,417 | 0.259 | 0.162 | -0.097 | [-0.112, -0.082] | Not assessed |
+| NIAH | Headline, primary | Exact-value accuracy | 1,000 | 0.987 | 1.000 | +0.013 | [+0.007, +0.021] | Meets |
+| Biography | Diagnostic | Exact match | 2,000 | 0.077 | 0.093 | +0.015 | [+0.009, +0.023] | Not assessed |
+
+| Dataset | Strict whole-output format (full / KV Packet) | Answer extracted (full / KV Packet) | Reached 256-token cap (full / KV Packet) | Mean completion tokens (full / KV Packet) | Document markup echoed (full / KV Packet) | Request errors (full / KV Packet) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 99.9% / 99.5% | 99.9% / 99.9% | 0.0% / 0.0% | 17.1 / 15.8 | 0.0% / 0.0% | 0 / 0 |
+| MuSiQue | 99.8% / 99.8% | 99.8% / 99.8% | 0.2% / 0.2% | 27.4 / 22.9 | 0.0% / 0.0% | 0 / 0 |
+| NIAH | 100.0% / 100.0% | 100.0% / 100.0% | 0.0% / 0.0% | 16.1 / 16.0 | 0.0% / 0.0% | 0 / 0 |
+| Biography | 99.9% / 100.0% | 99.9% / 100.0% | 0.0% / 0.1% | 14.5 / 13.9 | 0.0% / 0.0% | 0 / 0 |
+
+| NIAH cell | Pairs | Full prefill accuracy | KV Packet accuracy | KV Packet − full prefill |
+| --- | ---: | ---: | ---: | ---: |
+| 8k, needle at 10% | 112 | 1.000 | 1.000 | +0.000 |
+| 8k, needle at 50% | 111 | 1.000 | 1.000 | +0.000 |
+| 8k, needle at 90% | 111 | 1.000 | 1.000 | +0.000 |
+| 16k, needle at 10% | 111 | 1.000 | 1.000 | +0.000 |
+| 16k, needle at 50% | 111 | 0.964 | 1.000 | +0.036 |
+| 16k, needle at 90% | 111 | 0.973 | 1.000 | +0.027 |
+| 32k, needle at 10% | 111 | 1.000 | 1.000 | +0.000 |
+| 32k, needle at 50% | 111 | 0.991 | 1.000 | +0.009 |
+| 32k, needle at 90% | 111 | 0.955 | 1.000 | +0.045 |
+
+| Biography reference | Pairs | Full prefill exact match | KV Packet exact match |
+| --- | ---: | ---: | ---: |
+| Had a WikiBio `-lrb- … -rrb-` disambiguator | 220 | 0.577 | 0.609 |
+| Plain title | 1,780 | 0.016 | 0.029 |
+<!-- cachet:vllm-0300-bf16-quality-v2:kv-packet:end -->
+
+### Vanilla KV
+
+<!-- cachet:vllm-0300-bf16-quality-v2:vanilla:begin -->
+Report `closed_record_sha256`: `97fba1b6db0502c93f1464688dfb2174ceaad141a60ab373b09f6fde4dce222a`. Protocol `cachet-vllm-0.30.0-quality-v2`, parser `cachet.first_final_answer` v2, 10,000 paired bootstrap draws.
+
+Setting: BF16 weights and KV on vLLM 0.30.0, one L4 per job. Vanilla KV, cold layerwise loads; full prefill is the same jobs' baseline.
+
+| Dataset | Role | Metric | Pairs | Full prefill | Vanilla KV | Vanilla − full prefill | Paired 95% CI | Non-inferiority (CI low ≥ −0.02) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| HotpotQA | Headline, primary | Exact match | 7,405 | 0.496 | 0.179 | -0.317 | [-0.329, -0.305] | Does not meet |
+| HotpotQA | Headline, secondary | Answer F1 | 7,405 | 0.643 | 0.260 | -0.382 | [-0.394, -0.371] | Not assessed |
+| MuSiQue | Headline, primary | Answer exact match, alias-max | 2,417 | 0.185 | 0.012 | -0.173 | [-0.189, -0.157] | Does not meet |
+| MuSiQue | Headline, secondary | Answer F1, alias-max | 2,417 | 0.260 | 0.039 | -0.221 | [-0.237, -0.206] | Not assessed |
+| NIAH | Headline, primary | Exact-value accuracy | 1,000 | 0.986 | 0.989 | +0.003 | [-0.001, +0.008] | Meets |
+| Biography | Diagnostic | Exact match | 2,000 | 0.077 | 0.078 | +0.001 | [-0.001, +0.003] | Not assessed |
+
+| Dataset | Strict whole-output format (full / Vanilla) | Answer extracted (full / Vanilla) | Reached 256-token cap (full / Vanilla) | Mean completion tokens (full / Vanilla) | Document markup echoed (full / Vanilla) | Request errors (full / Vanilla) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 99.9% / 94.0% | 99.9% / 95.5% | 0.0% / 0.5% | 17.1 / 33.2 | 0.0% / 0.0% | 0 / 0 |
+| MuSiQue | 99.9% / 24.2% | 99.9% / 85.2% | 0.1% / 7.2% | 27.3 / 119.3 | 0.0% / 0.0% | 0 / 0 |
+| NIAH | 100.0% / 100.0% | 100.0% / 100.0% | 0.0% / 0.0% | 16.1 / 16.1 | 0.0% / 0.0% | 0 / 0 |
+| Biography | 99.9% / 100.0% | 99.9% / 100.0% | 0.0% / 0.0% | 14.5 / 14.5 | 0.0% / 0.0% | 0 / 0 |
+
+| NIAH cell | Pairs | Full prefill accuracy | Vanilla KV accuracy | Vanilla − full prefill |
+| --- | ---: | ---: | ---: | ---: |
+| 8k, needle at 10% | 112 | 1.000 | 1.000 | +0.000 |
+| 8k, needle at 50% | 111 | 1.000 | 1.000 | +0.000 |
+| 8k, needle at 90% | 111 | 1.000 | 1.000 | +0.000 |
+| 16k, needle at 10% | 111 | 1.000 | 1.000 | +0.000 |
+| 16k, needle at 50% | 111 | 0.955 | 0.982 | +0.027 |
+| 16k, needle at 90% | 111 | 0.973 | 0.982 | +0.009 |
+| 32k, needle at 10% | 111 | 1.000 | 1.000 | +0.000 |
+| 32k, needle at 50% | 111 | 0.991 | 0.991 | +0.000 |
+| 32k, needle at 90% | 111 | 0.955 | 0.946 | -0.009 |
+
+| Biography reference | Pairs | Full prefill exact match | Vanilla KV exact match |
+| --- | ---: | ---: | ---: |
+| Had a WikiBio `-lrb- … -rrb-` disambiguator | 220 | 0.577 | 0.577 |
+| Plain title | 1,780 | 0.016 | 0.016 |
+<!-- cachet:vllm-0300-bf16-quality-v2:vanilla:end -->
+
+Neither method meets the non-inferiority margin on HotpotQA or MuSiQue, and
+both meet it on NIAH. KV Packet closes 43% of Vanilla's gap to full prefill on
+HotpotQA and 44% on MuSiQue. Paired by example across the two runs:
+
+| Dataset | Metric | KV Packet | Vanilla KV | KV Packet − Vanilla | Paired 95% CI |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HotpotQA | Exact match | 0.316 | 0.179 | +0.137 | [+0.127, +0.147] |
+| HotpotQA | Answer F1 | 0.435 | 0.260 | +0.174 | [+0.164, +0.184] |
+| MuSiQue | Answer exact match, alias-max | 0.088 | 0.012 | +0.076 | [+0.065, +0.088] |
+| MuSiQue | Answer F1, alias-max | 0.162 | 0.039 | +0.123 | [+0.110, +0.135] |
+| NIAH | Exact-value accuracy | 1.000 | 0.989 | +0.011 | [+0.005, +0.018] |
+| Biography | Exact match | 0.093 | 0.078 | +0.015 | [+0.008, +0.022] |
+
+KV Packet also keeps the answer format that Vanilla loses: 99.8% of its MuSiQue
+outputs meet the strict format, against 24.2% for Vanilla, whose MuSiQue
+answers average 119 tokens against 23. The two runs' full prefill returned the
+same text for 97.7% of HotpotQA, 91.6% of MuSiQue, 99.9% of NIAH, and every
+Biography example, and its means differ by at most 0.002, so pairing across
+runs adds little noise.
+
+Every NIAH miss, in either run's full prefill (14 and 13) or in Vanilla KV
+(11), is the correct needle value written inside a sentence ("The special magic
+number is …"), which the exact-value scorer counts as wrong. All of them are in
+the 16K and 32K cells with the needle at 50% or 90%. KV Packet answered all
+1,000 with the bare value. The sealed 4-bit, `fp8_e5m2` report had no such
+answers.
+
+Median time to first token, each cache arm against its own job's full prefill,
+one request at a time with cold `layerwise` loads (speedup intervals are 95%
+bootstrap intervals over examples):
+
+| Dataset | Full prefill median TTFT, Vanilla / KV Packet job (s) | Vanilla KV median TTFT (s) | KV Packet median TTFT (s) | Vanilla speedup | KV Packet speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 0.468 / 0.468 | 0.139 | 0.147 | 3.374× [3.363, 3.386] | 3.180× [3.167, 3.191] |
+| MuSiQue | 0.573 / 0.574 | 0.169 | 0.179 | 3.401× [3.368, 3.422] | 3.200× [3.178, 3.222] |
+| NIAH | 3.833 / 3.865 | 0.636 | 0.702 | 6.025× [5.923, 6.074] | 5.503× [5.462, 5.536] |
+| NIAH 8K | 1.579 / 1.571 | 0.361 | 0.363 | 4.369× | 4.323× |
+| NIAH 16K | 3.833 / 3.865 | 0.637 | 0.702 | 6.021× | 5.503× |
+| NIAH 32K | 10.834 / 10.826 | 1.575 | 1.577 | 6.876× | 6.867× |
+| Biography | 0.095 / 0.098 | 0.090 | 0.092 | 1.049× [1.046, 1.052] | 1.069× [1.066, 1.073] |
+
+KV Packet's handoffs hold 16 more slots per document than Vanilla's (159 per
+HotpotQA example and 320 per MuSiQue example on average), and its median QA
+TTFT is about 6% above Vanilla's. These are Quality v2 prompts with BF16
+weights and KV, so they are not comparable with the campaign's latency tables
+above, which use prepared 8k to 32k contexts, 4-bit weights, and `fp8_e5m2` KV.
+
+The run decided KV Packet's `publication_evidence` as **passed** under its
+pre-registered rule, which checks the evidence (every job passed the release
+gate, every example was scored in both arms, every load covered its prefix, and
+the report is sealed) and not the verdicts above.
 
 ## Ablation Tables
 

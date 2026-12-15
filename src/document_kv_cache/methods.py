@@ -841,6 +841,7 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
             upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
             engine_validation=MethodValidationStatus.PASSED,
             live_canary=MethodValidationStatus.PASSED,
+            publication_evidence=MethodValidationStatus.PASSED,
         ),
         generator_factory="document_kv_cache.kv_packet:build_kv_packet_chunk_generator",
         handoff_topology=PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY,
