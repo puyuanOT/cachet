@@ -398,6 +398,23 @@ Each upstream adapter belongs to one dataset, so a KV Packet run names only that
 dataset's `--release-raw-dataset`; release runs accept any subset of the four
 datasets, while strict release bundles still require all four.
 
+Latency runs at several concurrency levels pass
+`--release-request-parallelism 1,2,4`. The handoffs are generated once, then
+each arm runs once per level on a fresh vLLM server, with closed-loop clients
+at that concurrency. Each level writes its own plan, records, telemetry, and
+gate with a `-c<level>` suffix, such as `v1-benchmark-c2.json`, and must pass its
+gate. Requests are interleaved across examples whenever a run has more than one
+level or more than one `--benchmark-repeats`: a request that reads the payload
+the previous request just read can find a few of its pages still resident after
+eviction, which fails its cold attestation. `--max-num-seqs` must cover the
+highest level. `--release-force-output-length` sends `ignore_eos` so every
+response emits exactly `--max-tokens` tokens, and `--release-input-tokens-target`
+makes the gate require every logical prompt to have that many tokens. On a
+24 GB GPU in bfloat16, vLLM's KV cache holds about 54,600 tokens at
+`--gpu-memory-utilization 0.70`, and each concurrent cache request stages its
+payload outside that budget. So 8K prompts fit four concurrent requests, 16K
+prompts two, and 32K prompts one.
+
 ## Dataset Prep And Runner
 
 NIAH has no raw source file. Stage it, together with the other three datasets,

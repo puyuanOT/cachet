@@ -1,7 +1,7 @@
 # Benchmark Appendix
 
-This appendix holds four sealed result folders and four KV Packet canary
-folders:
+This appendix holds four sealed result folders, one latency results folder, and
+four KV Packet canary folders:
 
 | Folder | Contents |
 | --- | --- |
@@ -9,6 +9,7 @@ folders:
 | [`vllm-0300-quality-v2/`](vllm-0300-quality-v2/) | `quality-v2-report.json`, the paired answer-quality report that replaces the campaign's score table as the measure of answer quality. |
 | [`vllm-0300-auxiliary-latency-rerun/`](vllm-0300-auxiliary-latency-rerun/) | `auxiliary-latency-rerun.json`, the plan-coherent re-run of the storage, BF16, and A10G latency contrasts. |
 | [`vllm-0300-bf16-quality-v2/`](vllm-0300-bf16-quality-v2/) | `quality-v2-report-kv-packet.json` and `quality-v2-report-vanilla.json`, the sealed Quality v2 reports of KV Packet and Vanilla KV against baseline prefill on the complete protocol with BF16 weights and KV, and `kv-packet-vanilla-paired.json`, the per-example record that pairs the two runs, with its verifier, pre-registration, and 46-chunk campaign plan. It decides KV Packet's `publication_evidence` lifecycle field. |
+| [`vllm-0300-bf16-latency/`](vllm-0300-bf16-latency/) | `bf16-latency.json`, the per-request latency record of full prefill, Vanilla KV, and KV Packet with BF16 weights and KV at 8K, 16K, and 32K prompts and closed-loop concurrency 1, 2, and 4 where a 24 GB L4 fits them, with its verifier, input builder, pre-registration, amendment, and 24-job campaign plan. It is not sealed. |
 | [`kv-packet-upstream-reproduction/`](kv-packet-upstream-reproduction/) | The canary-level reproduction of KV Packet's upstream Qwen3-4B result with upstream's own code, which a method must pass before Cachet defines its contract. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-upstream-complete/`](kv-packet-upstream-complete/) | The same reproduction on every example of each dataset's evaluation set, in shards. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-quality-v2-canary/`](kv-packet-quality-v2-canary/) | A Transformers-only canary of upstream's KV Packet adapters against Cachet's Vanilla KV and full prefill under Cachet's Quality v2 prompts, with a fidelity check of Cachet's KV Packet generator. It is not a serving benchmark and is not sealed. |

@@ -13,6 +13,7 @@ import socket
 import sys
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,7 +173,7 @@ class StubVLLMServer:
                         "choices": [],
                         "usage": {
                             "prompt_tokens": len(body["prompt"].split()),
-                            "completion_tokens": 3,
+                            "completion_tokens": body["max_tokens"] if body.get("ignore_eos") else 3,
                         },
                     },
                 ]
@@ -371,6 +372,18 @@ def release_run(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def concurrency_release_run(tmp_path_factory):
+    root = tmp_path_factory.mktemp("concurrency-release-run")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        config, servers, budget_checks = _patch_release_runtime(
+            monkeypatch, root, request_parallelism=(1, 2), force_output_length=True
+        )
+        metadata = _metadata()
+        results = run_vllm_release_benchmark(config, metadata)
+    return SimpleNamespace(config=config, servers=servers, budget_checks=budget_checks, metadata=metadata, results=results)
+
+
+@pytest.fixture(scope="module")
 def serial_release_run(tmp_path_factory):
     root = tmp_path_factory.mktemp("serial-release-run")
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -440,6 +453,131 @@ def test_release_benchmark_plan_publishes_a_cold_latency_gate_end_to_end(release
     ) == ()
     assert metadata["release_plan_execution_path"] == str(config.release_plan_execution_path)
     assert (config.output_dir / f"vllm-telemetry-{CACHE_REUSE_ARM}.jsonl").exists()
+
+
+def test_release_runs_each_concurrency_level_on_fresh_servers_after_one_generation(concurrency_release_run):
+    run = concurrency_release_run
+    config = run.config
+    names = [result.name for result in run.results]
+    arm_commands = [
+        f"{ISOLATED_ARM_COMMAND_PREFIX}{BASELINE_PREFILL_ARM}",
+        f"{ISOLATED_ARM_COMMAND_PREFIX}{CACHE_REUSE_ARM}",
+        ISOLATED_ARM_MERGE_COMMAND,
+    ]
+
+    assert all(result.ok for result in run.results)
+    assert names[-6:] == arm_commands * 2
+    assert sum(name.startswith("generate-") for name in names) == len(SUPPORTED_V1_DATASETS)
+    assert len(run.budget_checks) == len(SUPPORTED_V1_DATASETS)
+    assert [name for name, _server in run.servers] == [
+        f"vllm-server-{arm_id}-c{level}.log" for level in (1, 2) for arm_id in (BASELINE_PREFILL_ARM, CACHE_REUSE_ARM)
+    ]
+    for level in (1, 2):
+        suffix = f"-c{level}"
+        merged = json.loads(config.release_level_path(config.benchmark_output_path, suffix).read_text(encoding="utf-8"))
+        gate = json.loads(config.release_level_path(config.release_evidence_gate_path, suffix).read_text(encoding="utf-8"))
+        assert gate["ok"] is True and gate["issues"] == []
+        assert gate["cold_attested_requests"] == len(SUPPORTED_V1_DATASETS) * EXAMPLES_PER_DATASET
+        assert merged["experiment_manifest"]["execution"]["request_parallelism"] == level
+        arm_record = config.output_dir / f"v1-benchmark{suffix}.{CACHE_REUSE_ARM}.json"
+        assert json.loads(arm_record.read_text(encoding="utf-8"))["suite"]["interleave_examples"] is True
+        assert (config.output_dir / f"vllm-telemetry-{CACHE_REUSE_ARM}{suffix}.jsonl").exists()
+        plan = json.loads(config.release_level_path(config.release_plan_path, suffix).read_text(encoding="utf-8"))
+        assert plan["experiment"]["interleave_examples"] is True
+        argv = {command["name"]: command["argv"] for command in plan["commands"]}
+        runner = argv[f"{ISOLATED_ARM_COMMAND_PREFIX}{CACHE_REUSE_ARM}"]
+        assert runner[runner.index("--request-parallelism") + 1] == str(level)
+        assert "--interleave-examples" in runner
+        assert any(name.startswith("generate-") for name in argv) is (level == 1)
+        execution = json.loads(config.release_level_path(config.release_plan_execution_path, suffix).read_text(encoding="utf-8"))
+        assert execution["ok"] is True
+    assert not config.benchmark_output_path.exists()
+    assert run.metadata["release_benchmark"]["request_parallelism"] == [1, 2]
+    assert [item["request_parallelism"] for item in run.metadata["release_levels"]] == [1, 2]
+    assert run.metadata["release_benchmark_output_path"] == run.metadata["release_levels"][0]["benchmark_output_path"]
+
+
+def test_forced_output_length_sends_ignore_eos_and_gates_every_completion(concurrency_release_run):
+    run = concurrency_release_run
+    config = run.config
+
+    for _name, server in run.servers:
+        assert server.requests
+        assert all(body["ignore_eos"] is True and body["max_tokens"] == config.max_tokens for body in server.requests)
+    merged = json.loads(config.release_level_path(config.benchmark_output_path, "-c2").read_text(encoding="utf-8"))
+    assert {measurement["completion_tokens"] for measurement in merged["measurements"]} == {config.max_tokens}
+    assert merged["experiment_manifest"]["decoding"]["settings"] == {"ignore_eos": True}
+    assert merged["experiment_manifest"]["decoding"]["max_output_tokens"] == config.max_tokens
+    assert run.metadata["release_benchmark"]["force_output_length"] is True
+
+
+@pytest.mark.parametrize("levels", [(), (0,), (2, 1), (1, 1), (1.5,)])
+def test_release_config_rejects_unordered_or_nonpositive_concurrency_levels(tmp_path, levels):
+    with pytest.raises(ValueError, match="request_parallelism must be increasing positive integers"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=_write_raw_datasets(tmp_path), request_parallelism=levels)
+
+
+def test_release_concurrency_needs_server_sequences_for_its_highest_level(tmp_path):
+    with pytest.raises(ValueError, match="max_num_seqs must cover the highest release request_parallelism level"):
+        _release_config(tmp_path, request_parallelism=(1, 2, 4))
+
+    config = VLLMSmokeBenchmarkConfig(
+        benchmark_id="release-c4",
+        output_dir=tmp_path / "output",
+        local_root=tmp_path / "local",
+        max_num_seqs=4,
+        release_benchmark=VLLMReleaseBenchmarkConfig(
+            raw_dataset_specs=_write_raw_datasets(tmp_path / "raw"),
+            request_parallelism=(1, 2, 4),
+        ),
+    )
+    assert config.release_benchmark.levels == ((1, "-c1"), (2, "-c2"), (4, "-c4"))
+    assert config.release_level_path(config.benchmark_output_path, "-c4").name == "v1-benchmark-c4.json"
+    assert config.release_telemetry_path(CACHE_REUSE_ARM, "-c4").name == f"vllm-telemetry-{CACHE_REUSE_ARM}-c4.jsonl"
+
+
+def test_release_plan_config_declares_the_input_target_and_forced_length(tmp_path):
+    config = _release_config(tmp_path, input_tokens_target=8192, force_output_length=True)
+    release = config.release_benchmark
+
+    plan_config = build_release_benchmark_plan_config(
+        config,
+        engine_version="0.30.0",
+        generator_version="5.24.0",
+        package_revisions=("vllm=0.30.0",),
+        hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run",
+        runtime_version="databricks-runtime-16.4",
+        serving_platform="databricks",
+    )
+
+    assert plan_config.input_tokens_target == 8192
+    assert json.loads(plan_config.baseline_extra_body_json) == {
+        "cache_salt": vllm_smoke.BASELINE_PREFIX_CACHE_SALT,
+        "ignore_eos": True,
+    }
+    assert json.loads(plan_config.cache_extra_body_json) == {
+        "cache_salt": vllm_smoke.CACHE_PREFIX_CACHE_SALT,
+        "ignore_eos": True,
+    }
+    assert (plan_config.request_parallelism, plan_config.interleave_examples) == (1, False)
+    assert plan_config.benchmark_output_json == str(config.benchmark_output_path)
+    repeated = replace(config, benchmark_repeats=2)
+    assert build_release_benchmark_plan_config(
+        repeated,
+        engine_version="0.30.0",
+        generator_version="5.24.0",
+        package_revisions=("vllm=0.30.0",),
+        hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run",
+        runtime_version="databricks-runtime-16.4",
+        serving_platform="databricks",
+    ).interleave_examples is True
+    assert release.levels == ((1, ""),)
+    assert release.to_metadata()["input_tokens_target"] == 8192
+    assert "request_parallelism" not in release.to_metadata()
+    with pytest.raises(ValueError, match="input_tokens_target must be a positive integer"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=release.raw_dataset_specs, input_tokens_target=0)
 
 
 def test_release_plan_has_the_cache_runner_evict_before_each_request(release_run):
