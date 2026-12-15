@@ -17,6 +17,8 @@ Running these commands as Databricks jobs is covered in
   `baseline_prefill` arm.
 - `aws-g6-l4` (plain AWS `g6.8xlarge`) is the default and release target.
   `aws-g5-a10g` (`g5.8xlarge`) is an explicit non-default compatibility target.
+  `aws-g6e-l40s` (`g6e.8xlarge`) is an explicit non-default target for
+  appendix measurements on a larger GPU; it is not release evidence.
 - The published tables in `benchmarks/README.md` are rendered from sealed
   appendix records; `python benchmarks/verify_sealed_records.py` checks them.
   Do not hand-edit sealed records or the governed README regions, and add a new

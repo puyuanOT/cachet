@@ -604,6 +604,36 @@ def test_main_derives_vllm_smoke_node_type_from_g5_hardware_target(tmp_path):
     assert parameters[parameters.index("--hardware-target") + 1] == "aws-g5-a10g"
 
 
+@pytest.mark.parametrize(
+    "node_args",
+    [("--hardware-target", "aws-g6e-l40s"), ("--node-type-id", "g6e.8xlarge")],
+)
+def test_main_maps_the_l40s_hardware_target_and_g6e_node_types_to_each_other(tmp_path, node_args):
+    payload_path = tmp_path / "payload.json"
+
+    exit_code = main(
+        [
+            "--benchmark-id",
+            "v1-vllm-smoke-l40s",
+            "--output-dir",
+            "/Volumes/catalog/schema/volume/v1-vllm-smoke-l40s",
+            "--runner-python-file",
+            "dbfs:/benchmarks/run_vllm_smoke.py",
+            *node_args,
+            "--single-user-name",
+            SINGLE_USER_NAME,
+            "--output-json",
+            str(payload_path),
+        ]
+    )
+
+    task = json.loads(payload_path.read_text(encoding="utf-8"))["tasks"][0]
+    parameters = task["spark_python_task"]["parameters"]
+    assert exit_code == 0
+    assert task["new_cluster"]["node_type_id"] == task["new_cluster"]["driver_node_type_id"] == "g6e.8xlarge"
+    assert parameters[parameters.index("--hardware-target") + 1] == "aws-g6e-l40s"
+
+
 def test_main_preserves_explicit_vllm_smoke_g5_node_type_without_hardware_target(tmp_path):
     payload_path = tmp_path / "payload.json"
 

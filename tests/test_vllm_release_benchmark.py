@@ -841,10 +841,12 @@ def test_gpu_fingerprint_must_match_the_hardware_target():
         "nvidia:NVIDIA A10G, 23028 MiB, 580.00;NVIDIA A10G, 23028 MiB, 580.00",
         "aws-g5-a10g",
     )
+    validate_gpu_fingerprint_for_hardware_target("nvidia:NVIDIA L40S, 46068 MiB, 580.00", "aws-g6e-l40s")
     for fingerprint, target in (
         ("nvidia:NVIDIA A10G, 23028 MiB, 580.00", "aws-g6-l4"),
         ("nvidia:NVIDIA L4, 23034 MiB, 580.00;NVIDIA A10G, 23028 MiB, 580.00", "aws-g6-l4"),
         ("nvidia:NVIDIA L40S, 46068 MiB, 580.00", "aws-g6-l4"),
+        ("nvidia:NVIDIA L4, 23034 MiB, 580.00", "aws-g6e-l40s"),
     ):
         with pytest.raises(ValueError, match="expects NVIDIA"):
             validate_gpu_fingerprint_for_hardware_target(fingerprint, target)

@@ -71,6 +71,10 @@
   of 8 L4 nodes, in balanced order. KV Packet's median TTFT is 1.2% to 1.4% above
   Vanilla KV's at concurrency 1, 2, and 4, so the latency run's 8K gap came from
   node disk speed.
+- `aws-g6e-l40s` (`g6e.8xlarge`, NVIDIA L40S) is a V1 hardware target alongside
+  `aws-g6-l4` and `aws-g5-a10g`. The Databricks job helpers derive its node type,
+  and release benchmark runs on it require every GPU to be an L40S. It is for
+  appendix measurements; release evidence stays on `aws-g6-l4`.
 
 ## 0.3.1
 

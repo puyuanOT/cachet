@@ -6,8 +6,8 @@ validate the target AWS g6/L4 Databricks runtime before preparing full V1 benchm
 datasets or plan artifacts.
 
 When using a g5 node type, set the bundle `hardware_target` variable to
-`aws-g5-a10g` so the emitted benchmark metadata matches the Databricks cluster
-provenance.
+`aws-g5-a10g` (or `aws-g6e-l40s` for a g6e node type) so the emitted benchmark
+metadata matches the Databricks cluster provenance.
 
 The generated runner installs the uploaded Cachet wheel into both the
 Databricks driver process and the isolated vLLM environment. vLLM starts with
