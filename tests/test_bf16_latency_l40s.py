@@ -72,10 +72,68 @@ def test_l40s_plan_runs_each_dataset_once_per_length_in_balanced_order_with_the_
     assert nodes[0]["context_tokens"] == 32768
 
 
-def test_l40s_readme_pre_registers_the_rule_budget_and_pilot_of_the_plan():
+def _verifier():
+    spec = importlib.util.spec_from_file_location("verify_bf16_latency_l40s", EVIDENCE_DIR / "verify_bf16_latency_l40s.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _record() -> dict:
+    return json.loads((EVIDENCE_DIR / "bf16-latency-l40s.json").read_text(encoding="utf-8"))
+
+
+def test_l40s_record_recomputes_its_point_values():
+    assert _verifier().verify(_record(), bootstrap=False) == []
+
+
+def test_l40s_record_interpretation_is_the_one_the_readme_reports():
+    record = _record()
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    interpretations = {cell_id: cell["derived"]["interpretation"] for cell_id, cell in record["cells"].items()}
+
+    assert interpretations == dict.fromkeys(
+        ("16384-c1", "16384-c2", "16384-c4", "32768-c1", "32768-c2"), "no_cost_beyond_3_percent"
+    )
+    assert "Interpretation: **KV Packet has no TTFT cost beyond 3% against Vanilla KV in any cell on an L40S**" in readme
+    assert record["closed_record_sha256"] in readme
+    assert record["pre_registration_commit"] in readme
+    attempts = {node["node_id"]: [attempt["outcome"] for attempt in node["attempts"]] for node in record["nodes"]}
+    assert attempts["hotpotqa-32k"] == ["capacity"] * 7 + ["success"]
+    assert all(outcomes == ["success"] for node_id, outcomes in attempts.items() if node_id != "hotpotqa-32k")
+
+
+def test_l40s_record_keeps_no_text():
+    serialized = json.dumps(_record())
+    for forbidden in ("output_text", "expected_answer", "prompt_text", "query", "single_user_name", "run_page_url", "@opentable"):
+        assert forbidden not in serialized
+
+
+def test_l40s_verifier_rejects_altered_rows_checks_and_seals():
+    import copy
+
+    verifier = _verifier()
+    record = _record()
+
+    altered = copy.deepcopy(record)
+    altered["cells"]["32768-c2"]["requests"]["niah-32k"]["kv_packet"][0][verifier.CACHE_TTFT] += 5.0
+    altered["closed_record_sha256"] = verifier.closed_sha256(altered)
+    assert "cells differs from the values derived from the record" in verifier.verify(altered, bootstrap=False)
+
+    failed = copy.deepcopy(record)
+    next(node for node in failed["nodes"] if node["node_id"] == "musique-16k")["levels"]["4"]["vanilla"]["l40s"] = False
+    failed["closed_record_sha256"] = verifier.closed_sha256(failed)
+    assert "musique-16k vanilla c4 did not pass its checks" in verifier.verify(failed, bootstrap=False)
+
+    unsealed = copy.deepcopy(record)
+    unsealed["setting"]["hardware"]["node_type"] = "other"
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap=False)
+
+
+def test_l40s_readme_keeps_the_pre_registered_rule_budget_and_pilot():
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
 
-    assert "Status: **pre-registered; runs pending.**" in readme
     assert "`kv-packet-latency-l40s`, capped at 25" in readme
     assert "The first node (`hotpotqa-32k`) is a pilot." in readme
     assert "lower end is at least 0.97" in readme

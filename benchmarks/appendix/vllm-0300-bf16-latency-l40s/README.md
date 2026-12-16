@@ -1,8 +1,11 @@
 # L40S Latency At 16K And 32K: KV Packet Against Vanilla KV
 
-Status: **pre-registered; runs pending.** This file fixes the design, the
-estimands, and the rule that interprets them before any GPU run. Results are
-added below them without changing any of them.
+Status: **complete; KV Packet has no TTFT cost beyond 3% against Vanilla KV in
+any cell on an L40S.** The design, estimands, and interpretation rule below were
+committed in `b6dc555a8b80052b712b2c9fde14f1f2d7b5741e` before any GPU run, and
+the [results](#results) follow them. Rebasing the pull request branch onto main
+later gave that commit a new hash with the same files; the original is kept on
+the branch `cursor/kv-packet-latency-l40s-provenance-efc5`.
 
 The [BF16 latency run](../vllm-0300-bf16-latency/) could not run 16K prompts at
 concurrency 4 or 32K prompts at concurrency 2: on a 24 GB L4, their concurrent
@@ -107,3 +110,107 @@ downloaded model. An L40S prefills and decodes faster, which offsets each pass's
 extra level, so a 16K node should take about 1.6 to 1.9 hours and a 32K node
 about 2.0 to 2.4, and the 8 nodes about 14 to 17. If a node would exceed the cap,
 the remaining nodes do not run, and this README names them.
+
+## Run Notes (2026-12-15 and 16)
+
+Nothing in the design changed. AWS had no `g6e.8xlarge` capacity for the pilot's
+first seven attempts, which used 2.86 cluster-hours, and the pilot got a node on
+its eighth, the last attempt a retry cap agreed during the run allowed. After the
+pilot, at most one cluster waited for capacity at a time, and the 16K nodes'
+Databricks timeout, which sets their ledger reservation, was lowered from 4 to 3
+hours so they could start while the 32K nodes ran. No other cluster was lost.
+
+## Results
+
+Interpretation: **KV Packet has no TTFT cost beyond 3% against Vanilla KV in any
+cell on an L40S**, including the primary cells, 16K at concurrency 4 and 32K at
+concurrency 2. All 8 nodes passed every check at every level of both passes. The
+run used 20.17 of its 25 cluster-hours over 15 attempts, seven of which lost
+their cluster to AWS capacity before the pilot got a node.
+
+| File | Contents |
+| --- | --- |
+| [`bf16-latency-l40s.json`](bf16-latency-l40s.json) | Both arms' TTFT and TTC for every node, pass, level, example position, and repeat; each pass's checks, injected tokens, cold-read time, and vLLM KV cache size; each node's attempts and cluster-hours; and every statistic below. `closed_record_sha256` `0b26dd1c9eedde3251240a230132ee8823aa4a294fc49ffd9597951b1fd951b8` |
+| [`verify_bf16_latency_l40s.py`](verify_bf16_latency_l40s.py) | Recomputes every percentile, decode rate, ratio, interval, node total, and each cell's interpretation from the record |
+
+```bash
+python benchmarks/appendix/vllm-0300-bf16-latency-l40s/verify_bf16_latency_l40s.py
+```
+
+Ratios are reference median / treatment median, so values below 1 mean the
+treatment (KV Packet, or the cache method against full prefill) is slower; each
+ratio covers 256 requests per arm over the length's 4 nodes:
+
+| Comparison | Prompt | Concurrency | TTFT ratio | TTFT 95% CI | TTC ratio | TTC 95% CI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| KV Packet vs Vanilla KV, same node | 16K | 1 | 1.0022 | [0.9875, 1.0088] | 0.9988 | [0.9967, 0.9996] |
+| KV Packet vs Vanilla KV, same node | 16K | 2 | 0.9860 | [0.9847, 0.9875] | 0.9945 | [0.9942, 0.9949] |
+| KV Packet vs Vanilla KV, same node | 16K | 4 | 0.9900 | [0.9893, 0.9908] | 0.9939 | [0.9935, 0.9940] |
+| KV Packet vs Vanilla KV, same node | 32K | 1 | 0.9859 | [0.9837, 0.9882] | 0.9943 | [0.9937, 0.9948] |
+| KV Packet vs Vanilla KV, same node | 32K | 2 | 0.9903 | [0.9886, 0.9919] | 0.9933 | [0.9928, 0.9938] |
+| Vanilla KV vs full prefill | 16K | 1 | 1.8896 | [1.7597, 1.9364] | 1.1182 | [1.1092, 1.1236] |
+| Vanilla KV vs full prefill | 16K | 2 | 0.9706 | [0.8687, 1.1221] | 1.1142 | [1.1061, 1.1290] |
+| Vanilla KV vs full prefill | 16K | 4 | 0.4697 | [0.4524, 0.4926] | 1.0543 | [1.0247, 1.0651] |
+| Vanilla KV vs full prefill | 32K | 1 | 2.0202 | [1.9828, 2.0966] | 1.2491 | [1.2399, 1.2684] |
+| Vanilla KV vs full prefill | 32K | 2 | 0.9853 | [0.8876, 1.1258] | 1.2259 | [1.2066, 1.2468] |
+| KV Packet vs full prefill | 16K | 1 | 1.8690 | [1.7016, 1.8958] | 1.1136 | [1.1012, 1.1166] |
+| KV Packet vs full prefill | 16K | 2 | 0.9470 | [0.8790, 1.1262] | 1.1123 | [1.1029, 1.1266] |
+| KV Packet vs full prefill | 16K | 4 | 0.4708 | [0.4631, 0.4856] | 1.0441 | [1.0311, 1.0551] |
+| KV Packet vs full prefill | 32K | 1 | 1.9806 | [1.9387, 2.0332] | 1.2394 | [1.2286, 1.2527] |
+| KV Packet vs full prefill | 32K | 2 | 0.9655 | [0.8750, 1.1049] | 1.2121 | [1.1940, 1.2220] |
+
+| Arm | Prompt | Concurrency | P50 TTFT (s) | P95 TTFT (s) | P50 TTC (s, 256 tokens) | P95 TTC (s, 256 tokens) | P50 decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full prefill (Vanilla passes) | 16K | 1 | 1.1300 | 1.2288 | 5.0420 | 5.1402 | 65.44 |
+| Vanilla&nbsp;KV | 16K | 1 | 0.5980 | 0.6814 | 4.5090 | 4.5923 | 65.46 |
+| Full prefill (KV Packet passes) | 16K | 1 | 1.1153 | 1.1762 | 5.0274 | 5.0895 | 65.44 |
+| KV&nbsp;Packet | 16K | 1 | 0.5967 | 0.6827 | 4.5146 | 4.6001 | 65.35 |
+| Full prefill (Vanilla passes) | 16K | 2 | 1.4318 | 1.9386 | 7.0914 | 7.3009 | 45.26 |
+| Vanilla&nbsp;KV | 16K | 2 | 1.4750 | 1.4862 | 6.3644 | 6.3744 | 52.36 |
+| Full prefill (KV Packet passes) | 16K | 2 | 1.4166 | 1.9508 | 7.1181 | 7.2696 | 45.23 |
+| KV&nbsp;Packet | 16K | 2 | 1.4959 | 1.5082 | 6.3994 | 6.4107 | 52.22 |
+| Full prefill (Vanilla passes) | 16K | 4 | 1.8118 | 2.0741 | 10.9590 | 11.4085 | 28.00 |
+| Vanilla&nbsp;KV | 16K | 4 | 3.8573 | 3.8744 | 10.3943 | 10.4093 | 39.16 |
+| Full prefill (KV Packet passes) | 16K | 4 | 1.8342 | 2.0782 | 10.9199 | 11.4116 | 28.08 |
+| KV&nbsp;Packet | 16K | 4 | 3.8962 | 3.9142 | 10.4582 | 10.4729 | 39.00 |
+| Full prefill (Vanilla passes) | 32K | 1 | 3.1124 | 3.3121 | 7.8862 | 8.0869 | 53.62 |
+| Vanilla&nbsp;KV | 32K | 1 | 1.5407 | 1.5545 | 6.3136 | 6.3263 | 53.64 |
+| Full prefill (KV Packet passes) | 32K | 1 | 3.0951 | 3.3037 | 7.8694 | 8.0755 | 53.62 |
+| KV&nbsp;Packet | 32K | 1 | 1.5627 | 1.5774 | 6.3495 | 6.3634 | 53.48 |
+| Full prefill (Vanilla passes) | 32K | 2 | 3.8670 | 4.7173 | 12.8666 | 13.3260 | 28.49 |
+| Vanilla&nbsp;KV | 32K | 2 | 3.9245 | 3.9449 | 10.4954 | 10.5157 | 38.96 |
+| Full prefill (KV Packet passes) | 32K | 2 | 3.8260 | 4.6409 | 12.8080 | 13.2392 | 28.63 |
+| KV&nbsp;Packet | 32K | 2 | 3.9628 | 3.9822 | 10.5666 | 10.5846 | 38.77 |
+
+| Node | Pass order | KV Packet vs Vanilla TTFT, by level | Median cold read per load, Vanilla / KV Packet (ms): concurrency 1; top level |
+| --- | --- | ---: | ---: |
+| `hotpotqa-32k` | KV Packet then Vanilla | c1/2: 0.987 / 0.991 | 1402.9 / 1418.9; 1855.1 / 1871.7 |
+| `musique-32k` | Vanilla then KV Packet | c1/2: 0.986 / 0.988 | 1392.0 / 1409.2; 1853.0 / 1871.6 |
+| `niah-32k` | KV Packet then Vanilla | c1/2: 0.986 / 0.991 | 1403.7 / 1420.2; 1854.2 / 1864.7 |
+| `biography-32k` | Vanilla then KV Packet | c1/2: 0.984 / 0.991 | 1391.2 / 1409.9; 1853.7 / 1872.4 |
+| `hotpotqa-16k` | Vanilla then KV Packet | c1/2/4: 0.997 / 0.985 / 0.991 | 510.5 / 511.1; 3132.1 / 3176.8 |
+| `musique-16k` | KV Packet then Vanilla | c1/2/4: 1.001 / 0.986 / 0.990 | 515.5 / 513.0; 3132.9 / 3172.6 |
+| `niah-16k` | Vanilla then KV Packet | c1/2/4: 0.985 / 0.987 / 0.990 | 576.8 / 583.7; 3082.3 / 3094.5 |
+| `biography-16k` | KV Packet then Vanilla | c1/2/4: 1.009 / 0.988 / 0.990 | 515.8 / 507.9; 3148.6 / 3177.3 |
+
+- KV Packet's median TTFT is within 1.4% of Vanilla's in every cell, and every
+  node's ratio lies between 0.984 and 1.009, whichever method ran first. Its
+  loads inject 134 to 267 more tokens each (16 adapter slots per document, plus
+  the final partial block, which Vanilla does not inject). On the same disk its
+  cold reads took from 1.5% less to 1.4% more time than Vanilla's, except at 16K
+  concurrency 2, where they took 4% to 13% longer on three nodes without moving
+  those nodes' TTFT ratios (0.986 to 0.988). TTC is within 0.7% of Vanilla's.
+- Against full prefill, both cache methods cut median TTFT about 1.9 times at 16K
+  and 2.0 times at 32K at concurrency 1. At concurrency 2 their TTFT matches full
+  prefill's (every interval includes 1), and at 16K concurrency 4 it is about 2.1
+  times higher: each cold load took about 3.1 s there, against about 0.5 s at
+  concurrency 1, so on an L40S concurrent reads from the local disk, not
+  prefill, set the cache methods' TTFT.
+- The cache methods still finish 256-token responses 4% to 25% sooner than full
+  prefill in every cell. Under concurrency their decode is faster (about 39
+  against 28 tokens per second at 16K concurrency 4 and at 32K concurrency 2),
+  as it does not share steps with other requests' long prefills.
+- The cache arms' vLLM servers held 168,128 tokens of KV cache at 16K and
+  168,352 at 32K, against the estimated 160,000, and full prefill's median TTFT
+  in a node's second pass was within 5% of its first on every node at every
+  level.

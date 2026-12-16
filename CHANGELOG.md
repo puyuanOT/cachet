@@ -75,6 +75,14 @@
   `aws-g6-l4` and `aws-g5-a10g`. The Databricks job helpers derive its node type,
   and release benchmark runs on it require every GPU to be an L40S. It is for
   appendix measurements; release evidence stays on `aws-g6-l4`.
+- L40S latency of KV Packet and Vanilla KV, pre-registered in
+  `benchmarks/appendix/vllm-0300-bf16-latency-l40s/`: both methods on each of 8
+  `g6e.8xlarge` nodes, at 16K prompts with concurrency 1, 2, and 4 and 32K
+  prompts with 1 and 2, including the two cells an L4 cannot fit. KV Packet's
+  median TTFT is within 1.4% of Vanilla KV's in every cell. Both cache methods'
+  TTFT is about 2 times lower than full prefill's at concurrency 1, matches it
+  at concurrency 2, and is about 2.1 times higher at 16K concurrency 4, where
+  concurrent cold reads from local disk dominate.
 
 ## 0.3.1
 
