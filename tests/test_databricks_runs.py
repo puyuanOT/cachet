@@ -1118,7 +1118,14 @@ def test_databricks_run_status_sidecar_validation_can_require_exact_node_type():
     )
 
 
-def test_databricks_run_status_sidecar_validation_rejects_live_node_type_mismatch():
+@pytest.mark.parametrize(
+    ("live_node_type_id", "reason"),
+    (
+        ("g4dn.8xlarge", "must be a supported V1 AWS GPU node type"),
+        ("g6e.8xlarge", "must match hardware_target 'aws-g6-l4'"),
+    ),
+)
+def test_databricks_run_status_sidecar_validation_rejects_live_node_type_mismatch(live_node_type_id, reason):
     payload = _single_node_gpu_submit_payload()
     payload_cluster = payload["tasks"][0]["new_cluster"]
     payload_cluster["node_type_id"] = "g6.8xlarge"
@@ -1134,8 +1141,8 @@ def test_databricks_run_status_sidecar_validation_rejects_live_node_type_mismatc
                     "run_id": 124,
                     "state": {"life_cycle_state": "TERMINATED", "result_state": "SUCCESS"},
                     "new_cluster": {
-                        "node_type_id": "g6e.8xlarge",
-                        "driver_node_type_id": "g6e.8xlarge",
+                        "node_type_id": live_node_type_id,
+                        "driver_node_type_id": live_node_type_id,
                     },
                 }
             ],
@@ -1150,14 +1157,8 @@ def test_databricks_run_status_sidecar_validation_rejects_live_node_type_mismatc
         expected_node_type_id="g6.8xlarge",
     )
 
-    assert (
-        "Databricks run status sidecar tasks[0].node_type_id must be a supported V1 AWS GPU node type"
-        in issues
-    )
-    assert (
-        "Databricks run status sidecar tasks[0].driver_node_type_id must be a supported V1 AWS GPU node type"
-        in issues
-    )
+    assert f"Databricks run status sidecar tasks[0].node_type_id {reason}" in issues
+    assert f"Databricks run status sidecar tasks[0].driver_node_type_id {reason}" in issues
 
 
 def test_databricks_run_status_sidecar_validation_requires_live_node_evidence_for_exact_node_type():
@@ -1258,7 +1259,7 @@ def test_databricks_run_status_sidecar_validation_rejects_unsupported_gpu_or_mis
     submit_payload = json.loads(json.dumps(status_record["submit_payload"]))
     submit_payload["aws_single_node_gpu_type"] = False
     submit_payload["tasks"][0]["task_key"] = "different-task"
-    submit_payload["tasks"][0]["node_type_id"] = "g6e.8xlarge"
+    submit_payload["tasks"][0]["node_type_id"] = "g4dn.8xlarge"
     submit_payload["task_keys"] = ["different-task"]
     bad_record = {**status_record, "submit_payload": submit_payload}
 
@@ -1471,7 +1472,7 @@ def test_databricks_run_status_sidecar_validation_rejects_stale_spark_env_key_cl
 
 def test_summarize_databricks_run_submit_payload_reports_unsupported_gpu_multi_node_payload():
     payload = _single_node_gpu_submit_payload()
-    payload["tasks"][0]["new_cluster"]["node_type_id"] = "g6e.4xlarge"
+    payload["tasks"][0]["new_cluster"]["node_type_id"] = "g4dn.4xlarge"
     payload["tasks"][0]["new_cluster"]["num_workers"] = 1
 
     summary = summarize_databricks_run_submit_payload(payload)

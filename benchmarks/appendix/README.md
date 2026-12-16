@@ -1,7 +1,7 @@
 # Benchmark Appendix
 
-This appendix holds four sealed result folders, two latency results folders, and
-four KV Packet canary folders:
+This appendix holds four sealed result folders, three latency results folders,
+and four KV Packet canary folders:
 
 | Folder | Contents |
 | --- | --- |
@@ -11,6 +11,7 @@ four KV Packet canary folders:
 | [`vllm-0300-bf16-quality-v2/`](vllm-0300-bf16-quality-v2/) | `quality-v2-report-kv-packet.json` and `quality-v2-report-vanilla.json`, the sealed Quality v2 reports of KV Packet and Vanilla KV against baseline prefill on the complete protocol with BF16 weights and KV, and `kv-packet-vanilla-paired.json`, the per-example record that pairs the two runs, with its verifier, pre-registration, and 46-chunk campaign plan. It decides KV Packet's `publication_evidence` lifecycle field. |
 | [`vllm-0300-bf16-latency/`](vllm-0300-bf16-latency/) | `bf16-latency.json`, the per-request latency record of full prefill, Vanilla KV, and KV Packet with BF16 weights and KV at 8K, 16K, and 32K prompts and closed-loop concurrency 1, 2, and 4 where a 24 GB L4 fits them, with its verifier, input builder, pre-registration, amendment, and 24-job campaign plan. It is not sealed. |
 | [`vllm-0300-bf16-latency-8k-pairs/`](vllm-0300-bf16-latency-8k-pairs/) | `bf16-latency-8k-pairs.json`, KV Packet against Vanilla KV at 8K prompts with both methods on the same node, which attributes KV Packet's 8K TTFT gap in the latency run to node disk speed, with its verifier, two-pass runner, pre-registration, amendment, and 8-node campaign plan. It is not sealed. |
+| [`vllm-0300-bf16-latency-l40s/`](vllm-0300-bf16-latency-l40s/) | `bf16-latency-l40s.json`, KV Packet against Vanilla KV and full prefill on a 48 GB L40S at 16K prompts (concurrency 1, 2, and 4) and 32K prompts (concurrency 1 and 2), including the two cells an L4 cannot run, with both methods on the same node, with its verifier, two-pass runner, pre-registration, and 8-node campaign plan. It is not sealed. |
 | [`kv-packet-upstream-reproduction/`](kv-packet-upstream-reproduction/) | The canary-level reproduction of KV Packet's upstream Qwen3-4B result with upstream's own code, which a method must pass before Cachet defines its contract. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-upstream-complete/`](kv-packet-upstream-complete/) | The same reproduction on every example of each dataset's evaluation set, in shards. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-quality-v2-canary/`](kv-packet-quality-v2-canary/) | A Transformers-only canary of upstream's KV Packet adapters against Cachet's Vanilla KV and full prefill under Cachet's Quality v2 prompts, with a fidelity check of Cachet's KV Packet generator. It is not a serving benchmark and is not sealed. |

@@ -445,6 +445,16 @@ the same 8K inputs: there KV Packet's median TTFT is 1.2% to 1.4% above
 Vanilla's at concurrency 1, 2, and 4 (ratio 0.988 [0.982, 0.994] at concurrency
 1), and 4.40 times lower than full prefill's at concurrency 1 (see
 [`appendix/vllm-0300-bf16-latency-8k-pairs/`](appendix/vllm-0300-bf16-latency-8k-pairs/)).
+A second follow-up ran the two cells an L4 cannot fit, 16K at concurrency 4 and
+32K at concurrency 2, with each length's lower levels, on one 48 GB L40S per
+node and both methods on the same node (see
+[`appendix/vllm-0300-bf16-latency-l40s/`](appendix/vllm-0300-bf16-latency-l40s/)).
+KV Packet's median TTFT is within 1.4% of Vanilla's in every cell (0.990
+[0.989, 0.991] at 16K concurrency 4 and 0.990 [0.989, 0.992] at 32K concurrency
+2). On the L40S, concurrent cold reads from local disk limit both cache methods:
+their TTFT is about 2 times lower than full prefill's at concurrency 1, matches
+it at concurrency 2, and is about 2.1 times higher at 16K concurrency 4, though
+they still finish 256-token responses 4% to 25% sooner.
 Time to completion, latency percentiles, decode rates, and the first run's
 amendment are in
 [`appendix/vllm-0300-bf16-latency/`](appendix/vllm-0300-bf16-latency/). These

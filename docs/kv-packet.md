@@ -69,7 +69,10 @@ the non-inferiority margin against full prefill on HotpotQA or MuSiQue. The
 median TTFT 3.68 to 6.89 times lower than full prefill's at concurrency 1 and
 within 3% of Vanilla KV's at 16K and 32K prompts; with both methods on the same
 nodes at 8K, it is 1.2% to 1.4% above Vanilla KV's
-([same-node run](../benchmarks/appendix/vllm-0300-bf16-latency-8k-pairs/)).
+([same-node run](../benchmarks/appendix/vllm-0300-bf16-latency-8k-pairs/)), and
+on an L40S, at 16K up to concurrency 4 and 32K up to concurrency 2, it is within
+1.4% of Vanilla KV's
+([L40S run](../benchmarks/appendix/vllm-0300-bf16-latency-l40s/)).
 
 ## Generating Artifacts
 
