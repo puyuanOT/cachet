@@ -155,6 +155,23 @@ def test_resident_runner_checks_every_pass_before_running_any(tmp_path):
     assert not log.exists()
 
 
+@pytest.mark.parametrize(("value", "seen"), [("0", "unset"), ("1", "1")])
+def test_resident_runner_drops_openssl_force_fips_mode_only_when_it_is_zero(tmp_path, monkeypatch, value, seen):
+    runner = _runner()
+    script = tmp_path / "runner.py"
+    log = tmp_path / "log.txt"
+    script.write_text(
+        "import os\n"
+        f"open({str(log)!r}, 'a').write(os.environ.get('OPENSSL_FORCE_FIPS_MODE', 'unset'))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENSSL_FORCE_FIPS_MODE", value)
+
+    runner.main(["--runner", str(script), "--pass-json", '["a"]'])
+
+    assert log.read_text(encoding="utf-8") == seen
+
+
 def test_resident_runner_script_exits_without_systemexit_when_every_pass_succeeds(tmp_path):
     script = tmp_path / "runner.py"
     script.write_text("raise SystemExit(0)\n", encoding="utf-8")

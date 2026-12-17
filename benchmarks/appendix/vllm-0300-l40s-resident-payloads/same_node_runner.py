@@ -19,12 +19,18 @@ handoffs, and vLLM environment), is deleted as soon as the pass succeeds, the
 last pass included, so jobs that run one after another on a long-lived cluster
 do not fill its local disk. A pass has already copied its records, telemetry,
 and server logs to its output directory; its handoffs are not kept.
+
+Passes run without ``OPENSSL_FORCE_FIPS_MODE`` when it is ``0``. Databricks
+Runtime 18 sets it so, but the Red Hat-patched OpenSSL 1.1.1k that
+opencv-python-headless bundles in the vLLM environment forces FIPS mode whenever
+the variable exists and then aborts on its failed self-test.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -89,6 +95,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.remove_local_dir_after_each_pass
         else []
     )
+    if os.environ.get("OPENSSL_FORCE_FIPS_MODE") == "0":
+        del os.environ["OPENSSL_FORCE_FIPS_MODE"]
     for index, command in enumerate(commands):
         subprocess.run(command, check=True)
         if local_dirs:

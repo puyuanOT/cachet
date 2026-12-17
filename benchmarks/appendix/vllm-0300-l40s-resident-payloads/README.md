@@ -97,3 +97,16 @@ time is recorded instead, under a soft cap of 10 run-hours. A job should take
 about 1.5 to 1.7 hours, as the latency run's 16K nodes took 1.71 to 1.82 hours
 including their cluster start, so the 4 jobs about 6 to 7 hours. If the run
 would pass the cap, the remaining jobs do not run, and this README names them.
+
+## Amendment Before Any Measurement (2026-12-17)
+
+The design, estimands, rule, and wheel are unchanged. The pilot's first attempt
+stopped in vLLM's import check, before any handoff was generated or request sent:
+the process aborted with `OpenSSL internal error: FATAL FIPS SELFTEST FAILURE`.
+Two diagnostic jobs on the node found the cause. Databricks Runtime 18 sets
+`OPENSSL_FORCE_FIPS_MODE=0`, and the Red Hat-patched OpenSSL 1.1.1k that
+opencv-python-headless bundles in the vLLM environment forces FIPS mode whenever
+that variable exists, whatever its value, and then aborts on its failed self-test;
+without the variable, the import check passes. The two-pass runner now starts its
+passes without `OPENSSL_FORCE_FIPS_MODE` when it is `0`. The failed attempt and the
+diagnostics count toward the soft cap.
