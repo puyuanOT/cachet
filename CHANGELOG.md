@@ -83,6 +83,11 @@
   TTFT is about 2 times lower than full prefill's at concurrency 1, matches it
   at concurrency 2, and is about 2.1 times higher at 16K concurrency 4, where
   concurrent cold reads from local disk dominate.
+- A one-node probe of the layer-wise cold loader on L40S, pre-registered in
+  `benchmarks/appendix/vllm-0300-l40s-cold-load-probe/`: outside vLLM, three
+  16K loads in one job take 2.44 s from local disk against 0.57 s for one,
+  because loads that coincide share the disk's sustained read rate. From host
+  RAM the three take 0.71 s, and more readers do not help.
 
 ## 0.3.1
 

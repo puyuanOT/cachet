@@ -181,10 +181,80 @@ def test_probe_installs_the_serving_stacks_torch_and_virtualenv_builds():
     assert (probe.VIRTUALENV_URL, probe.VIRTUALENV_SHA256) == (VIRTUALENV_BOOTSTRAP_URL, VIRTUALENV_BOOTSTRAP_SHA256)
 
 
-def test_probe_readme_pre_registers_the_rule_budget_and_conditions():
+def _verifier():
+    spec = importlib.util.spec_from_file_location("verify_cold_load_probe", EVIDENCE_DIR / "verify_cold_load_probe.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _record() -> dict:
+    import json
+
+    return json.loads((EVIDENCE_DIR / "cold-load-probe.json").read_text(encoding="utf-8"))
+
+
+def test_probe_record_holds_every_condition_and_recomputes_its_summary():
+    assert _verifier().verify(_record()) == []
+
+
+def test_probe_record_reading_is_the_one_the_readme_reports():
+    record = _record()
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
 
-    assert "Status: **pre-registered; run pending.**" in readme
+    assert record["summary"]["interpretation"] == {
+        "anomaly": "partly_reproduced",
+        "warm_reads_scale_linearly": True,
+        "more_readers_scale_linearly": False,
+        "disk_alone_superlinear": False,
+    }
+    assert "the probe reproduces the serving slowdown in part (S = 1.43 at 8 readers from disk)" in readme
+    assert record["closed_record_sha256"] in readme
+    assert record["pre_registration_commit"] in readme
+    assert [attempt["outcome"] for attempt in record["attempts"]] == ["capacity", "setup_failed_before_measurement", "success"]
+
+
+def test_probe_record_keeps_no_cluster_or_user_identity():
+    import json
+
+    serialized = json.dumps(_record())
+    for forbidden in ("pliu", "@opentable", "single_user_name", "1216-052918", "stdout", "run_page_url"):
+        assert forbidden not in serialized
+
+
+def test_probe_verifier_rejects_altered_jobs_missing_conditions_and_seals():
+    import copy
+
+    verifier = _verifier()
+    record = _record()
+
+    altered = copy.deepcopy(record)
+    altered["summary"]["loader"]["8"]["cold"]["scaling"] = 1.0
+    altered["closed_record_sha256"] = verifier.closed_sha256(altered)
+    assert "summary differs from the values derived from the record" in verifier.verify(altered)
+
+    shifted = copy.deepcopy(record)
+    for job in shifted["loader"]:
+        if job["readers"] == 8 and job["cache"] == "cold" and len(job["files"]) == 1:
+            job["job_s"] *= 2
+    shifted["closed_record_sha256"] = verifier.closed_sha256(shifted)
+    assert "summary differs from the values derived from the record" in verifier.verify(shifted)
+
+    missing = copy.deepcopy(record)
+    missing["loader"] = missing["loader"][1:]
+    missing["closed_record_sha256"] = verifier.closed_sha256(missing)
+    assert "loader jobs must be every pre-registered condition, repeated in full" in verifier.verify(missing)
+
+    unsealed = copy.deepcopy(record)
+    unsealed["environment"]["gpu"] = "other"
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed)
+
+
+def test_probe_readme_keeps_the_pre_registered_rule_budget_and_conditions():
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+
     assert "`kv-packet-cold-load-probe`, capped at 4" in readme
     assert "at least 1.5" in readme and "below 1.2" in readme
     assert "8, 16, and 32 readers" in readme

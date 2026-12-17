@@ -1,8 +1,11 @@
 # L40S Cold-Load Probe: Loads That Share A vLLM Step
 
-Status: **pre-registered; run pending.** This file fixes the design, the
-measures, and the rule that interprets them before any GPU run. Results are
-added below them without changing any of them.
+Status: **complete; the slowdown is partly reproduced outside vLLM, and payloads
+held in host RAM remove that part.** The design, measures, and interpretation
+rule below were committed in `793a25ee339f932c4f1fbe65827a32916f4020a3` before any
+GPU run and amended in `293e810` and `a6996bf` (see the
+[amendment](#amendment-before-the-run-2026-12-16)); the [results](#results) follow
+them.
 
 In the [L40S latency run](../vllm-0300-bf16-latency-l40s/), both cache methods'
 median TTFT at 16K prompts and concurrency 4 was about 2.1 times full prefill's.
@@ -116,3 +119,54 @@ virtualenv, so the cluster's own Python is not changed. The first run there
 stopped in setup, before any measurement, because that runtime's Python has no
 `ensurepip`; the bootstrap now builds the virtualenv with the virtualenv zipapp
 that Cachet's serving environment pins, checked by its SHA-256.
+
+## Results
+
+Interpretation, under the rule above: **the probe reproduces the serving slowdown
+in part (S = 1.43 at 8 readers from disk); payloads held in host RAM remove it
+(S = 0.97); more readers do not (S = 1.86 at 16 and 32 readers); and the disk alone
+does not slow interleaved reads (ratio 1.08).** The run took 0.13 cluster-hours
+on the dedicated cluster, and the probe used 0.64 of its 4 cluster-hours in all.
+
+| File | Contents |
+| --- | --- |
+| [`cold-load-probe.json`](cold-load-probe.json) | Every timed job (wall, job, first-layer, and stall time, and each item's read and hash time, chunks, and bytes) and every disk read; the node's GPU, driver, and local-disk layout; the attempts and their cluster-hours; and the summary below. `closed_record_sha256` `6d71d17f950727d2f82036f902d6763f52ff180cd1b9af9e7a28c86fb4e9015b` |
+| [`verify_cold_load_probe.py`](verify_cold_load_probe.py) | Checks the record's seal and that it holds every pre-registered condition in full, and recomputes the summary and its reading with the probe's own code |
+
+```bash
+python benchmarks/appendix/vllm-0300-l40s-cold-load-probe/verify_cold_load_probe.py
+```
+
+The loader, as medians of 8 jobs per cell:
+
+| Readers | Payloads | One load (s) | Three loads (s) | Scaling S | Read per 1 MiB, one / three (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 8 | on disk (cold) | 0.568 | 2.437 | 1.43 | 1.31 / 2.17 |
+| 8 | in host RAM (warm) | 0.242 | 0.706 | 0.97 | 0.19 / 0.17 |
+| 16 | on disk (cold) | 0.442 | 2.475 | 1.87 | 2.32 / 5.01 |
+| 16 | in host RAM (warm) | 0.210 | 0.684 | 1.08 | 0.20 / 0.15 |
+| 32 | on disk (cold) | 0.442 | 2.466 | 1.86 | 4.98 / 10.56 |
+| 32 | in host RAM (warm) | 0.193 | 0.664 | 1.15 | 0.33 / 0.20 |
+
+The disk alone, as medians of 5 cold reads per cell:
+
+| Threads | One file (s) | Three files (s) | Ratio |
+| ---: | ---: | ---: | ---: |
+| 8 | 0.794 | 2.576 | 1.08 |
+| 24 | 0.793 | 2.576 | 1.08 |
+
+- Outside vLLM, one cold load took 0.57 s, as in serving (0.50 to 0.59 s), and
+  three took 2.44 s, against 3.08 to 3.18 s in serving. The rest of the serving
+  slowdown needs vLLM's process, which this probe cannot locate.
+- From disk, a lone load read at 4.2 GB/s, faster than plain threads read the same
+  pieces (3.0 GB/s), while three loads together read at 3.0 GB/s, about the rate
+  plain threads sustained for three files (2.8 GB/s). Loads that coincide are held
+  to the local disk's sustained rate, so S above 1 here mostly reflects how fast a
+  lone load reads.
+- From host RAM the loader read about 10 GB/s whether it loaded one payload or
+  three: 0.24 s for one and 0.71 s for three, against 0.57 s and 2.44 s from disk.
+- More readers made a lone cold load faster (0.44 s at 16 or 32 readers) but not
+  three (2.47 s), and each 1 MiB read took longer as readers were added. At 8
+  readers, hashing took 0.61 ms per chunk whether a job held one load or three.
+- The node's local disk is ext4 on an LVM volume over a RAID0 of its two NVMe
+  drives (256 KiB chunks). Its NVIDIA driver, 580.196.07, is the serving runs'.

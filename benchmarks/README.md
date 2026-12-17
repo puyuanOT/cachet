@@ -454,7 +454,11 @@ KV Packet's median TTFT is within 1.4% of Vanilla's in every cell (0.990
 2). On the L40S, concurrent cold reads from local disk limit both cache methods:
 their TTFT is about 2 times lower than full prefill's at concurrency 1, matches
 it at concurrency 2, and is about 2.1 times higher at 16K concurrency 4, though
-they still finish 256-token responses 4% to 25% sooner.
+they still finish 256-token responses 4% to 25% sooner. A one-node probe of the
+loader outside vLLM reproduced most of the cost of loads that coincide there
+(three 16K loads in 2.44 s against 3.1 s in serving): they share the local disk's
+sustained read rate, and from host RAM the same three loads take 0.71 s (see
+[`appendix/vllm-0300-l40s-cold-load-probe/`](appendix/vllm-0300-l40s-cold-load-probe/)).
 Time to completion, latency percentiles, decode rates, and the first run's
 amendment are in
 [`appendix/vllm-0300-bf16-latency/`](appendix/vllm-0300-bf16-latency/). These

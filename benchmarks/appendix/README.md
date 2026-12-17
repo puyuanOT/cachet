@@ -1,7 +1,7 @@
 # Benchmark Appendix
 
 This appendix holds four sealed result folders, three latency results folders,
-one cold-load probe in progress, and four KV Packet canary folders:
+one cold-load probe, and four KV Packet canary folders:
 
 | Folder | Contents |
 | --- | --- |
@@ -12,7 +12,7 @@ one cold-load probe in progress, and four KV Packet canary folders:
 | [`vllm-0300-bf16-latency/`](vllm-0300-bf16-latency/) | `bf16-latency.json`, the per-request latency record of full prefill, Vanilla KV, and KV Packet with BF16 weights and KV at 8K, 16K, and 32K prompts and closed-loop concurrency 1, 2, and 4 where a 24 GB L4 fits them, with its verifier, input builder, pre-registration, amendment, and 24-job campaign plan. It is not sealed. |
 | [`vllm-0300-bf16-latency-8k-pairs/`](vllm-0300-bf16-latency-8k-pairs/) | `bf16-latency-8k-pairs.json`, KV Packet against Vanilla KV at 8K prompts with both methods on the same node, which attributes KV Packet's 8K TTFT gap in the latency run to node disk speed, with its verifier, two-pass runner, pre-registration, amendment, and 8-node campaign plan. It is not sealed. |
 | [`vllm-0300-bf16-latency-l40s/`](vllm-0300-bf16-latency-l40s/) | `bf16-latency-l40s.json`, KV Packet against Vanilla KV and full prefill on a 48 GB L40S at 16K prompts (concurrency 1, 2, and 4) and 32K prompts (concurrency 1 and 2), including the two cells an L4 cannot run, with both methods on the same node, with its verifier, two-pass runner, pre-registration, and 8-node campaign plan. It is not sealed. |
-| [`vllm-0300-l40s-cold-load-probe/`](vllm-0300-l40s-cold-load-probe/) | A one-node probe of Cachet's layer-wise cold loader on the L40S, outside vLLM, to find why loads that share a vLLM step slow each other at 16K prompts and concurrency 4: one load per job against three, at 8, 16, and 32 readers, from disk and from host RAM; pre-registered, with its probe script. |
+| [`vllm-0300-l40s-cold-load-probe/`](vllm-0300-l40s-cold-load-probe/) | `cold-load-probe.json`, a one-node probe of Cachet's layer-wise cold loader on the L40S, outside vLLM, of why loads that share a vLLM step slow each other at 16K prompts and concurrency 4: one load per job against three, at 8, 16, and 32 readers, from disk and from host RAM. Coinciding loads are held to the local disk's sustained rate, and payloads in host RAM remove that cost. With its verifier, probe script, pre-registration, and amendment. It is not sealed. |
 | [`kv-packet-upstream-reproduction/`](kv-packet-upstream-reproduction/) | The canary-level reproduction of KV Packet's upstream Qwen3-4B result with upstream's own code, which a method must pass before Cachet defines its contract. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-upstream-complete/`](kv-packet-upstream-complete/) | The same reproduction on every example of each dataset's evaluation set, in shards. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-quality-v2-canary/`](kv-packet-quality-v2-canary/) | A Transformers-only canary of upstream's KV Packet adapters against Cachet's Vanilla KV and full prefill under Cachet's Quality v2 prompts, with a fidelity check of Cachet's KV Packet generator. It is not a serving benchmark and is not sealed. |
