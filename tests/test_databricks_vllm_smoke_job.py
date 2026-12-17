@@ -384,6 +384,11 @@ def test_main_release_concurrency_levels_and_forced_length_round_trip_through_th
         force_output_length=True,
         input_tokens_target=8192,
     )
+    assert "--release-payload-residency" not in parameters
+    assert main([*args, "--max-num-seqs", "4", "--release-payload-residency", "resident"]) == 0
+    parameters = json.loads(payload_path.read_text(encoding="utf-8"))["tasks"][0]["spark_python_task"]["parameters"]
+    resident = parse_args(parameters[: parameters.index("--package-wheel-uri")]).release_benchmark
+    assert resident is not None and resident.payload_residency == "resident"
 
 
 def test_databricks_vllm_smoke_config_rejects_release_with_prepared_inputs_or_payload_cache():

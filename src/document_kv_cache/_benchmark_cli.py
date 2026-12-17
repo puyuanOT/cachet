@@ -140,6 +140,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             "each read cold only when no payload page is resident."
         ),
     )
+    parser.add_argument(
+        "--warm-page-cache-before-requests",
+        action="store_true",
+        help=(
+            "Read the file each cache request loads (its layer-major copy when it has "
+            "one) into the OS page cache before the first request, and re-read it before "
+            "a request if any page is gone, outside latency timings. Serve with "
+            "DOCUMENT_KV_EVICT_PAGE_CACHE=external so the vLLM provider records the "
+            "residency each load finds. Excludes --evict-page-cache-before-requests."
+        ),
+    )
     parser.add_argument("--seed", type=int)
     parser.add_argument("--generation-seed", type=int)
     parser.add_argument("--warmups", type=int, default=0)
@@ -319,6 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             generation_seed=args.generation_seed,
             warmups=args.warmups,
             evict_page_cache_before_requests=args.evict_page_cache_before_requests,
+            warm_page_cache_before_requests=args.warm_page_cache_before_requests,
             evidence_policy=args.evidence_policy,
             isolate_arms=args.isolate_arms,
             api_key=args.api_key,
@@ -856,7 +868,7 @@ def _cache_state_attestations_from_files(paths: Sequence[str]) -> tuple[Any, ...
             values = {
                 key: value
                 for key, value in record.items()
-                if key not in {"record_type", "cold_read_attested"}
+                if key not in {"record_type", "cold_read_attested", "resident_read_attested"}
             }
             attestation = CacheStateAttestation(**values)
         else:

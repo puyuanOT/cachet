@@ -456,6 +456,7 @@ class BenchmarkPlanConfig:
     request_parallelism: int = 1
     warmups: int = 0
     evict_page_cache_before_requests: bool = False
+    warm_page_cache_before_requests: bool = False
     shuffle: bool = False
     benchmark_seed: int | None = None
     generation_seed: int | None = None
@@ -574,9 +575,12 @@ class BenchmarkPlanConfig:
             "interleave_examples",
             "isolate_arms",
             "evict_page_cache_before_requests",
+            "warm_page_cache_before_requests",
         ):
             if type(getattr(self, field_name)) is not bool:
                 raise ValueError(f"{field_name} must be a boolean")
+        if self.evict_page_cache_before_requests and self.warm_page_cache_before_requests:
+            raise ValueError("evict_page_cache_before_requests and warm_page_cache_before_requests exclude each other")
         if self.prefix_cache_salt_mode not in {"static", "per_request"}:
             raise ValueError("prefix_cache_salt_mode must be static or per_request")
         if self.evidence_policy not in {"smoke", "canary", "publication"}:
@@ -1007,6 +1011,11 @@ def benchmark_job_plan_to_record(plan: BenchmarkJobPlan) -> dict[str, Any]:
             "warmups": plan.config.warmups,
             "evict_page_cache_before_requests": (
                 plan.config.evict_page_cache_before_requests
+            ),
+            **(
+                {"warm_page_cache_before_requests": True}
+                if plan.config.warm_page_cache_before_requests
+                else {}
             ),
             "shuffle": plan.config.shuffle,
             "benchmark_seed": plan.config.benchmark_seed,
@@ -1595,6 +1604,8 @@ def _benchmark_runner_argv(
         argv = (*argv, "--interleave-examples")
     if config.evict_page_cache_before_requests:
         argv = (*argv, "--evict-page-cache-before-requests")
+    if config.warm_page_cache_before_requests:
+        argv = (*argv, "--warm-page-cache-before-requests")
     if not config.isolate_arms:
         argv = (*argv, "--no-isolate-arms")
     if config.complete_dataset_split:
@@ -2623,6 +2634,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "cache before sending it; serve with DOCUMENT_KV_EVICT_PAGE_CACHE=external."
         ),
     )
+    parser.add_argument(
+        "--warm-page-cache-before-requests",
+        action="store_true",
+        help=(
+            "Have the runner keep the file each cache request loads resident in the page "
+            "cache; serve with DOCUMENT_KV_EVICT_PAGE_CACHE=external."
+        ),
+    )
     parser.add_argument("--no-isolate-arms", dest="isolate_arms", action="store_false")
     parser.set_defaults(isolate_arms=True)
     parser.add_argument(
@@ -3104,6 +3123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             generation_seed=args.generation_seed,
             interleave_examples=args.interleave_examples,
             evict_page_cache_before_requests=args.evict_page_cache_before_requests,
+            warm_page_cache_before_requests=args.warm_page_cache_before_requests,
             isolate_arms=args.isolate_arms,
             isolated_arm_jobs=args.isolated_arm_jobs,
             prefix_cache_salt_mode=args.prefix_cache_salt_mode,

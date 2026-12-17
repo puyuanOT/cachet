@@ -10,8 +10,10 @@ import pytest
 from document_kv_cache._benchmark_records import benchmark_gate_inputs_from_record
 from document_kv_cache.artifact_identity import ArtifactIdentity
 from document_kv_cache.benchmark_gates import (
+    VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE,
     BenchmarkPublicationGateConfig,
     CacheStateAttestation,
+    benchmark_evidence_gate_to_record,
     benchmark_publication_gate_to_record,
     cache_state_attestation_from_vllm_telemetry,
     evaluate_benchmark_publication_gate,
@@ -266,6 +268,134 @@ def test_forced_output_target_requires_exact_completion_only_with_ignore_eos() -
     assert not any(
         "forced output_tokens_target" in issue for issue in ordinary_gate.issues
     )
+
+
+def _resident_attestations(
+    result: BenchmarkRunResult,
+    identity: ArtifactIdentity,
+    *,
+    resident_pages: int = 8,
+) -> list[CacheStateAttestation]:
+    return [
+        CacheStateAttestation(
+            request_id=measurement.request_id,
+            cache_method=identity.method_id,
+            artifact_id=identity.artifact_id,
+            source="local_path",
+            bytes_read=4096,
+            payload_cache_hit=False,
+            eviction_requested=True,
+            eviction_succeeded=False,
+            expected_bytes=4096,
+            expected_tokens=1,
+            loaded_tokens=1,
+            successful_loads=1,
+            resident_pages=resident_pages,
+            total_pages=8,
+        )
+        for measurement in result.measurements
+        if measurement.arm_id != result.baseline_arm_id and measurement.ok
+    ]
+
+
+def test_page_cache_resident_publication_requires_every_load_to_find_its_pages_resident() -> None:
+    identity = artifact_identity()
+    result = scoped_benchmark_result(
+        identity, scopes=("latency",), with_answers=False, cache_state="page_cache_resident"
+    )
+    identities = {identity.artifact_id: identity}
+
+    gate = evaluate_benchmark_evidence_gate(
+        result,
+        policy="publication",
+        artifact_identities=identities,
+        cache_state_attestations=_resident_attestations(result, identity),
+    )
+    partial = evaluate_benchmark_evidence_gate(
+        result,
+        policy="publication",
+        artifact_identities=identities,
+        cache_state_attestations=_resident_attestations(result, identity, resident_pages=7),
+    )
+    missing = evaluate_benchmark_evidence_gate(result, policy="publication", artifact_identities=identities)
+
+    assert gate.ok, gate.issues
+    assert (gate.resident_attested_requests, gate.cold_attested_requests) == (4, 0)
+    assert benchmark_evidence_gate_to_record(gate)["resident_attested_requests"] == 4
+    assert not partial.ok
+    assert sum("is not mechanically attested resident" in issue for issue in partial.issues) == 4
+    assert sum("has no cache-state attestation" in issue for issue in missing.issues) == 4
+
+
+def test_warm_and_cold_gates_keep_their_records_without_a_resident_count() -> None:
+    identity = artifact_identity()
+    result = scoped_benchmark_result(identity, scopes=("latency",), with_answers=False)
+
+    gate = evaluate_benchmark_evidence_gate(
+        result, policy="publication", artifact_identities={identity.artifact_id: identity}
+    )
+
+    assert gate.ok, gate.issues
+    assert gate.resident_attested_requests is None
+    assert "resident_attested_requests" not in benchmark_evidence_gate_to_record(gate)
+
+
+def test_resident_read_attestation_needs_every_page_resident_and_one_full_load() -> None:
+    base = {
+        "request_id": "request",
+        "cache_method": "vanilla_prefill",
+        "artifact_id": "artifact",
+        "source": "local_path",
+        "bytes_read": 10,
+        "payload_cache_hit": False,
+        "eviction_requested": True,
+        "eviction_succeeded": False,
+        "expected_bytes": 10,
+        "expected_tokens": 2,
+        "loaded_tokens": 2,
+        "successful_loads": 1,
+    }
+
+    assert CacheStateAttestation(**base, resident_pages=5, total_pages=5).resident_read_attested
+    assert not CacheStateAttestation(**base, resident_pages=4, total_pages=5).resident_read_attested
+    assert not CacheStateAttestation(**base).resident_read_attested
+    assert not CacheStateAttestation(**{**base, "payload_cache_hit": True}, resident_pages=5, total_pages=5).resident_read_attested
+    assert not CacheStateAttestation(**{**base, "loaded_tokens": 1}, resident_pages=5, total_pages=5).resident_read_attested
+    with pytest.raises(ValueError, match="cannot exceed"):
+        CacheStateAttestation(**base, resident_pages=6, total_pages=5)
+    with pytest.raises(ValueError, match="together"):
+        CacheStateAttestation(**base, resident_pages=5)
+
+
+def test_provider_residency_reaches_the_attestation_and_its_record_round_trips() -> None:
+    from document_kv_cache._benchmark_records import _cache_state_attestation_from_record
+
+    state = {
+        "cache_method": "vanilla_prefill",
+        "artifact_id": "artifact",
+        "source": "local_path",
+        "bytes_read": 10,
+        "payload_cache_hit": False,
+        "eviction_requested": True,
+        "eviction_succeeded": False,
+        "direct_io": False,
+        "expected_bytes": 10,
+        "expected_tokens": 2,
+        "loaded_tokens": 2,
+        "successful_loads": 1,
+        "page_cache_residency": {"method": "mincore", "resident_pages": 3, "total_pages": 3, "resident_fraction": 1.0, "unavailable_reason": None},
+    }
+    record = {"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "request_id": "request", "cache_state_attestation": state}
+    unmeasured = {**state, "page_cache_residency": {"method": None, "resident_pages": None, "total_pages": None, "unavailable_reason": "not owner"}}
+
+    attestation = cache_state_attestation_from_vllm_telemetry(record)
+    blind = cache_state_attestation_from_vllm_telemetry({**record, "cache_state_attestation": unmeasured})
+
+    assert (attestation.resident_pages, attestation.total_pages, attestation.resident_read_attested) == (3, 3, True)
+    assert (blind.resident_pages, blind.total_pages, blind.resident_read_attested) == (None, None, False)
+    assert _cache_state_attestation_from_record(attestation.to_record(), label="x", sanitized=False) == attestation
+    assert "resident_pages" not in blind.to_record()
+    assert _cache_state_attestation_from_record(blind.to_record(), label="x", sanitized=False) == blind
 
 
 def test_latency_only_publication_does_not_require_quality_or_cold_attestation() -> None:
@@ -1999,6 +2129,7 @@ def scoped_benchmark_result(
     scopes: tuple[str, ...],
     with_answers: bool,
     scorers: DatasetScorerRegistry | None = None,
+    cache_state: str = "warm",
 ) -> BenchmarkRunResult:
     baseline_arm = baseline_prefill_arm()
     cache_arm = method_benchmark_arm(
@@ -2066,7 +2197,7 @@ def scoped_benchmark_result(
         runtime_id="test-runtime",
         runtime_version="1",
         storage_identity="test-storage",
-        cache_state="warm",
+        cache_state=cache_state,
         max_output_tokens=16,
         temperature=0.0,
         stream=True,

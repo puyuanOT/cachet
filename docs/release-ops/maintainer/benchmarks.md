@@ -323,6 +323,18 @@ gate covers only the `latency` measurement scope, and it checks that
 the latency evidence is complete, arm-isolated, and cold-read attested, not
 that the cache arm is faster.
 
+`--release-payload-residency resident` measures loads from host RAM instead.
+The runner skips eviction and, with `--warm-page-cache-before-requests`, reads
+the file every cache request loads (its layer-major copy, when it has one) into
+the page cache before the first request, then re-reads a request's file before
+sending it if `mincore` finds a page missing, outside the request's timings. The
+plan declares the `page_cache_resident` cache state, and the gate then requires
+every cache request to attest one full load that found all of its file's pages
+resident, from the residency the provider records under
+`DOCUMENT_KV_EVICT_PAGE_CACHE=external`. The release metadata records
+`payload_residency: resident` and `page_cache_eviction: none`. Such runs are not
+cold release evidence.
+
 The table gives the cache arm's median TTFT speedup (baseline median TTFT
 divided by cache-arm median TTFT; below 1× the cache arm is slower) in the 0.3.0
 and 0.3.1 release runs: 54 rows per dataset, one request at a time, unquantized

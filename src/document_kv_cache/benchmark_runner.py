@@ -3,10 +3,14 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from hashlib import sha256
+import ctypes
+import functools
 import json
 import math
+import mmap
 import os
 import random
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -290,6 +294,7 @@ class OpenAICompatibleBenchmarkConfig:
     interleave_examples: bool = False
     warmups: int = 0
     evict_page_cache_before_requests: bool = False
+    warm_page_cache_before_requests: bool = False
     evidence_policy: Literal["smoke", "canary", "publication"] = "smoke"
     model_revision: str = "unresolved"
     canonical_model_id: str = ""
@@ -441,6 +446,10 @@ class OpenAICompatibleBenchmarkConfig:
             raise ValueError("warmups must be a non-negative integer")
         if type(self.evict_page_cache_before_requests) is not bool:
             raise ValueError("evict_page_cache_before_requests must be a boolean")
+        if type(self.warm_page_cache_before_requests) is not bool:
+            raise ValueError("warm_page_cache_before_requests must be a boolean")
+        if self.evict_page_cache_before_requests and self.warm_page_cache_before_requests:
+            raise ValueError("evict_page_cache_before_requests and warm_page_cache_before_requests exclude each other")
         if self.evidence_policy not in {"smoke", "canary", "publication"}:
             raise ValueError("evidence_policy must be smoke, canary, or publication")
         # Validate all manifest metadata and normalize package/decode settings once.
@@ -1232,9 +1241,29 @@ def run_openai_compatible_benchmark(
         reference_arm_id=config.reference_arm_id or None,
         method_registry=method_registry,
         request_customization_digests=request_customization_digests,
-        before_request=(
-            _PageCacheEvictor() if config.evict_page_cache_before_requests else None
-        ),
+        before_request=_page_cache_hook(config, suite, arms),
+    )
+
+
+def _page_cache_hook(
+    config: OpenAICompatibleBenchmarkConfig,
+    suite: BenchmarkSuite,
+    arms: Sequence[BenchmarkArm],
+) -> Callable[[BenchmarkEngineRequest], None] | None:
+    if config.evict_page_cache_before_requests:
+        return _PageCacheEvictor()
+    if not config.warm_page_cache_before_requests:
+        return None
+    cache_arms = [arm for arm in arms if arm.requires_cachet_handoff]
+    return _PageCacheWarmer(
+        lambda: [
+            path
+            for arm in cache_arms
+            for example in suite.examples
+            for path in _loaded_payload_files(
+                _kv_transfer_params_for_arm(example, arm, allow_unscoped=len(cache_arms) == 1)
+            )
+        ]
     )
 
 
@@ -1297,6 +1326,98 @@ def _request_payload_paths(kv_transfer_params: Mapping[str, Any]) -> tuple[Path,
         Path(f"{payload}{LAYER_MAJOR_SUFFIX}"),
     )
     return (payload, *(path for path in beside if path.is_file()))
+
+
+def _loaded_payload_files(kv_transfer_params: Mapping[str, Any]) -> tuple[Path, ...]:
+    """Return the file a load of this request reads: its layer-major copy when it has one."""
+
+    payload, *beside = _request_payload_paths(kv_transfer_params)
+    shadows = tuple(path for path in beside if path.name.endswith(LAYER_MAJOR_SUFFIX))
+    return shadows or (payload,)
+
+
+class _PageCacheWarmer:
+    """Keep the file each cache request loads resident in the OS page cache.
+
+    The runner calls it just before a request is sent, outside the request's
+    latency timings. The first call reads every file the suite's cache requests
+    load, so no request waits on a first read from disk; every call then re-reads
+    its own request's file if any page of it is gone. A load reads a request's
+    layer-major copy when it has one and its payload otherwise. The vLLM provider
+    under ``DOCUMENT_KV_EVICT_PAGE_CACHE=external`` records the residency it finds
+    when each load begins.
+    """
+
+    def __init__(self, paths: Callable[[], Sequence[Path]]) -> None:
+        self._paths: Callable[[], Sequence[Path]] | None = paths
+        self._lock = threading.Lock()
+
+    def __call__(self, request: BenchmarkEngineRequest) -> None:
+        if not request.arm.requires_cachet_handoff:
+            return
+        with self._lock:
+            if self._paths is not None:
+                for path in dict.fromkeys(self._paths()):
+                    _read_into_page_cache(path)
+                self._paths = None
+        for path in _loaded_payload_files(request.kv_transfer_params):
+            if not _page_cache_resident(path):
+                _read_into_page_cache(path)
+
+
+def _read_into_page_cache(path: Path) -> None:
+    buffer = bytearray(16 << 20)
+    with path.open("rb", buffering=0) as handle:
+        while handle.readinto(buffer):
+            pass
+
+
+_MINCORE_RESIDENT_BIT = bytes(value & 1 for value in range(256))
+
+
+def _page_cache_resident(path: Path) -> bool:
+    """Whether ``mincore`` reports every page of ``path`` resident; False when it cannot tell."""
+
+    calls = _libc_page_cache_calls()
+    if calls is None:
+        return False
+    libc_mmap, libc_munmap, libc_mincore = calls
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        size = os.fstat(fd).st_size
+        if not size:
+            return True
+        pages = -(-size // mmap.PAGESIZE)
+        address = libc_mmap(None, size, mmap.PROT_READ, mmap.MAP_SHARED, fd, 0)
+        if address is None or address == ctypes.c_void_p(-1).value:
+            return False
+        try:
+            vector = (ctypes.c_ubyte * pages)()
+            if libc_mincore(address, size, vector) != 0:
+                return False
+            return bytes(vector).translate(_MINCORE_RESIDENT_BIT).count(1) == pages
+        finally:
+            libc_munmap(address, size)
+    finally:
+        os.close(fd)
+
+
+@functools.lru_cache(maxsize=1)
+def _libc_page_cache_calls() -> tuple[Any, Any, Any] | None:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc_mmap = libc.mmap
+        libc_munmap = libc.munmap
+        libc_mincore = libc.mincore
+    except (AttributeError, OSError):
+        return None
+    libc_mmap.restype = ctypes.c_void_p
+    libc_mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long)
+    libc_munmap.restype = ctypes.c_int
+    libc_munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+    libc_mincore.restype = ctypes.c_int
+    libc_mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte))
+    return libc_mmap, libc_munmap, libc_mincore
 
 
 def _interleave_requests_by_example(
