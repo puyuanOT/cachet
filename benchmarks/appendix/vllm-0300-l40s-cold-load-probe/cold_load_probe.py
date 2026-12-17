@@ -39,6 +39,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -47,9 +48,11 @@ from typing import Any
 
 RECORD_TYPE = "cachet.l40s_cold_load_probe.v1"
 RECORD_NAME = "cold-load-probe.json"
-# document_kv_cache.serving_env pins the same build; the bootstrap runs before Cachet is importable.
+# document_kv_cache.serving_env pins the same builds; the bootstrap runs before Cachet is importable.
 TORCH_CONSTRAINT = "torch==2.13.0+cu129"
 TORCH_INDEX_URL = "https://download.pytorch.org/whl/cu129"
+VIRTUALENV_URL = "https://github.com/pypa/virtualenv/releases/download/20.39.1/virtualenv.pyz"
+VIRTUALENV_SHA256 = "8a22f3495357316e30db13f4bdee8487fe27137fa94d383ba1e6fe3e242b6165"
 ROPE_THETA = 5_000_000.0
 PIECE_BYTES = 16 << 20
 PAYLOADS = 6
@@ -522,14 +525,29 @@ def measure(args: argparse.Namespace) -> int:
     return 0
 
 
+def create_virtualenv(venv: Path) -> None:
+    """Create ``venv`` with the pinned virtualenv zipapp, which needs no ``ensurepip``."""
+
+    zipapp = venv.parent / f"virtualenv-{VIRTUALENV_SHA256[:16]}.pyz"
+    if not zipapp.exists():
+        venv.parent.mkdir(parents=True, exist_ok=True)
+        request = urllib.request.Request(VIRTUALENV_URL, headers={"User-Agent": "cachet-cold-load-probe"})
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != VIRTUALENV_SHA256:
+            raise RuntimeError("virtualenv bootstrap SHA-256 mismatch")
+        zipapp.write_bytes(data)
+    subprocess.run([sys.executable, str(zipapp), "--clear", str(venv)], check=True)
+
+
 def bootstrap(args: argparse.Namespace, argv: Sequence[str]) -> int:
     if not args.package_wheel_uri or not args.probe_path:
         raise ValueError("--package-wheel-uri and --probe-path are required outside --measure")
     wheel = cluster_file_path(args.package_wheel_uri)
     venv = Path(args.local_root) / "cachet-cold-load-probe" / "venv"
     python = str(venv / "bin" / "python")
-    if not Path(python).exists():
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    if not (venv / "bin" / "pip").exists():
+        create_virtualenv(venv)
     subprocess.run([python, "-m", "pip", "install", "--upgrade", "pip"], check=True)
     subprocess.run(
         [python, "-m", "pip", "install", "--extra-index-url", TORCH_INDEX_URL, TORCH_CONSTRAINT, wheel],

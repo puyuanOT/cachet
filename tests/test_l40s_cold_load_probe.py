@@ -168,11 +168,17 @@ def test_probe_needs_its_wheel_and_path_outside_measure(tmp_path):
         _probe().main(["--output-dir", str(tmp_path)])
 
 
-def test_probe_installs_the_serving_stacks_torch_build():
-    from document_kv_cache.serving_env import TORCH_CONSTRAINT, VLLM_PYTORCH_INDEX_URL
+def test_probe_installs_the_serving_stacks_torch_and_virtualenv_builds():
+    from document_kv_cache.serving_env import (
+        TORCH_CONSTRAINT,
+        VIRTUALENV_BOOTSTRAP_SHA256,
+        VIRTUALENV_BOOTSTRAP_URL,
+        VLLM_PYTORCH_INDEX_URL,
+    )
 
     probe = _probe()
     assert (probe.TORCH_CONSTRAINT, probe.TORCH_INDEX_URL) == (TORCH_CONSTRAINT, VLLM_PYTORCH_INDEX_URL)
+    assert (probe.VIRTUALENV_URL, probe.VIRTUALENV_SHA256) == (VIRTUALENV_BOOTSTRAP_URL, VIRTUALENV_BOOTSTRAP_SHA256)
 
 
 def test_probe_readme_pre_registers_the_rule_budget_and_conditions():

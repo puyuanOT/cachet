@@ -112,4 +112,7 @@ difference from the latency run's nodes would show. The ledger reserves only
 clusters it launches, and this cluster runs either way, so the probe's run time
 is recorded instead of reserved and counts toward the 4-hour cap with the first
 attempt's 0.50. The bootstrap now installs the wheel only into the probe's
-virtualenv, so the cluster's own Python is not changed.
+virtualenv, so the cluster's own Python is not changed. The first run there
+stopped in setup, before any measurement, because that runtime's Python has no
+`ensurepip`; the bootstrap now builds the virtualenv with the virtualenv zipapp
+that Cachet's serving environment pins, checked by its SHA-256.
