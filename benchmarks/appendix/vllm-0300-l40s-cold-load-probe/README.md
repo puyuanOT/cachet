@@ -98,3 +98,18 @@ capped at 4, with a 1.5-hour timeout per attempt. An attempt should take about
 0.5 to 0.75 hours: starting the cluster, building the virtualenv, writing the
 payloads, and about 10 minutes of measurement. The rest covers capacity losses and
 the one rerun.
+
+## Amendment Before The Run (2026-12-16)
+
+The measures, conditions, and rule are unchanged. A first attempt on a new job
+cluster got no AWS capacity in 30 minutes and was canceled after using 0.50
+cluster-hours. The probe instead runs as a job on a single-node `g6e.8xlarge`
+(one L40S) that the user started and set aside for these runs, so nothing else
+uses it. That cluster runs Databricks Runtime 18.x on spot capacity with
+on-demand fallback, where the L40S latency run used Runtime 15.4 ML GPU on
+demand; the probe records the GPU driver and the local disk's layout, so a
+difference from the latency run's nodes would show. The ledger reserves only
+clusters it launches, and this cluster runs either way, so the probe's run time
+is recorded instead of reserved and counts toward the 4-hour cap with the first
+attempt's 0.50. The bootstrap now installs the wheel only into the probe's
+virtualenv, so the cluster's own Python is not changed.

@@ -4,9 +4,9 @@ Usage, as a Databricks ``spark_python_task``:
 
     cold_load_probe.py --package-wheel-uri WHEEL --probe-path SCRIPT --output-dir DIR [--local-root /local_disk0]
 
-Without ``--measure`` the script installs the wheel, creates a virtualenv under the
-local root holding the serving stack's torch build and the same wheel, and reruns
-``SCRIPT`` (this file) there with ``--measure``. Measurement writes synthetic BF16
+Without ``--measure`` the script creates a virtualenv under the local root holding
+the serving stack's torch build and the wheel, leaving the cluster's own Python
+untouched, and reruns ``SCRIPT`` (this file) there with ``--measure``. Measurement writes synthetic BF16
 Qwen3-4B payloads of 16,320 tokens with Cachet's own sidecar builder, then times:
 
 - the disk alone: 8 or 24 threads reading 16 MiB pieces from one file, or from
@@ -47,6 +47,9 @@ from typing import Any
 
 RECORD_TYPE = "cachet.l40s_cold_load_probe.v1"
 RECORD_NAME = "cold-load-probe.json"
+# document_kv_cache.serving_env pins the same build; the bootstrap runs before Cachet is importable.
+TORCH_CONSTRAINT = "torch==2.13.0+cu129"
+TORCH_INDEX_URL = "https://download.pytorch.org/whl/cu129"
 ROPE_THETA = 5_000_000.0
 PIECE_BYTES = 16 << 20
 PAYLOADS = 6
@@ -523,16 +526,13 @@ def bootstrap(args: argparse.Namespace, argv: Sequence[str]) -> int:
     if not args.package_wheel_uri or not args.probe_path:
         raise ValueError("--package-wheel-uri and --probe-path are required outside --measure")
     wheel = cluster_file_path(args.package_wheel_uri)
-    subprocess.run([sys.executable, "-m", "pip", "install", wheel], check=True)
-    from document_kv_cache.serving_env import TORCH_CONSTRAINT, VLLM_PYTORCH_INDEX_URL
-    from document_kv_cache.vllm_smoke import create_venv, venv_python
-
     venv = Path(args.local_root) / "cachet-cold-load-probe" / "venv"
-    create_venv(venv)
-    python = str(venv_python(venv))
+    python = str(venv / "bin" / "python")
+    if not Path(python).exists():
+        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
     subprocess.run([python, "-m", "pip", "install", "--upgrade", "pip"], check=True)
     subprocess.run(
-        [python, "-m", "pip", "install", "--extra-index-url", VLLM_PYTORCH_INDEX_URL, TORCH_CONSTRAINT, wheel],
+        [python, "-m", "pip", "install", "--extra-index-url", TORCH_INDEX_URL, TORCH_CONSTRAINT, wheel],
         check=True,
     )
     return subprocess.run([python, cluster_file_path(args.probe_path), *argv, "--measure"], check=False).returncode
