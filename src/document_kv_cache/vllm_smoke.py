@@ -93,6 +93,7 @@ from document_kv_cache.serving_env import (
     VLLM_PACKAGE_INDEX_URLS,
     VLLM_SERVING_ENVIRONMENT_PROFILE,
     VLLM_VERSION,
+    serving_process_env,
 )
 from vllm_kv_injection.cold_load import (
     COLD_LOAD_READERS_ENV,
@@ -1740,7 +1741,7 @@ print(json.dumps({"rows": rows, "over_budget": over_budget}, sort_keys=True), fl
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
-            env=env or os.environ.copy(),
+            env=env or serving_process_env(),
         )
     except subprocess.TimeoutExpired as exc:
         return {
@@ -1923,7 +1924,7 @@ print(json.dumps(payload, sort_keys=True), flush=True)
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
-            env=env or os.environ.copy(),
+            env=env or serving_process_env(),
         )
     except subprocess.TimeoutExpired as exc:
         record = {
@@ -2297,7 +2298,7 @@ def copy_file_if_exists(source_path: Path, target_path: Path) -> None:
 
 
 def server_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
-    env = os.environ.copy()
+    env = serving_process_env()
     env.update(vllm_server_env_overrides())
     env["HF_HOME"] = str(config.hf_cache_dir)
     paths = cuda_wheel_env_paths(config)

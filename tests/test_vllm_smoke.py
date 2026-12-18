@@ -1276,6 +1276,29 @@ def test_probe_vllm_import_records_native_provider_evidence(monkeypatch, tmp_pat
     assert calls[0][1]["env"]["HF_HOME"] == str(tmp_path / "hf-cache")
 
 
+@pytest.mark.parametrize(("value", "seen"), [("0", None), ("1", "1")])
+def test_vllm_server_env_drops_only_a_zero_openssl_fips_override(monkeypatch, tmp_path, value, seen):
+    config = VLLMSmokeBenchmarkConfig(benchmark_id="smoke-1", output_dir=tmp_path / "out", local_root=tmp_path / "local")
+    monkeypatch.setenv("OPENSSL_FORCE_FIPS_MODE", value)
+
+    assert public_vllm_smoke.server_env(config).get("OPENSSL_FORCE_FIPS_MODE") == seen
+
+
+def test_probe_vllm_import_drops_a_zero_openssl_fips_override_without_an_env(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout='{"ok": true}\n', stderr="")
+
+    monkeypatch.setenv("OPENSSL_FORCE_FIPS_MODE", "0")
+    monkeypatch.setattr(public_vllm_smoke.subprocess, "run", fake_run)
+
+    public_vllm_smoke.probe_vllm_import(tmp_path / "venv" / "bin" / "python", tmp_path / "probe.json", timeout_seconds=3)
+
+    assert "OPENSSL_FORCE_FIPS_MODE" not in calls[0]["env"]
+
+
 def test_installed_versions_uses_cachet_distribution_name(monkeypatch, tmp_path):
     requested_packages = []
 

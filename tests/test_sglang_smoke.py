@@ -634,6 +634,14 @@ def test_sglang_smoke_accepts_generated_live_handoff_without_explicit_fields(tmp
     )
 
 
+@pytest.mark.parametrize(("value", "seen"), [("0", None), ("1", "1")])
+def test_sglang_server_env_drops_only_a_zero_openssl_fips_override(monkeypatch, tmp_path, value, seen):
+    config = SGLangSmokeBenchmarkConfig(benchmark_id="sglang-1", output_dir=tmp_path / "out", baseline_only=True)
+    monkeypatch.setenv("OPENSSL_FORCE_FIPS_MODE", value)
+
+    assert public_sglang_smoke.server_env(config).get("OPENSSL_FORCE_FIPS_MODE") == seen
+
+
 def test_sglang_smoke_rejects_invalid_live_check_options(tmp_path):
     with pytest.raises(ValueError, match="live_check_request_mode"):
         SGLangSmokeBenchmarkConfig(
