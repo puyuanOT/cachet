@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Literal
@@ -32,6 +32,7 @@ from document_kv_cache.benchmarks import (
     NIAH_CELL_IDS,
     SUPPORTED_V1_DATASETS,
     AnswerParserFunction,
+    InferenceMeasurement,
     final_answer_measurement_metadata,
 )
 from document_kv_cache.methods import MethodRegistry, default_method_registry
@@ -80,6 +81,8 @@ class CacheStateAttestation:
     expected_tokens: int | None = None
     loaded_tokens: int | None = None
     successful_loads: int = 1
+    resident_pages: int | None = None
+    total_pages: int | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("request_id", "cache_method", "artifact_id", "source"):
@@ -104,6 +107,37 @@ class CacheStateAttestation:
                 raise ValueError(f"{field_name} must be a boolean")
         if self.eviction_succeeded and not self.eviction_requested:
             raise ValueError("eviction_succeeded requires eviction_requested")
+        if (self.resident_pages is None) != (self.total_pages is None):
+            raise ValueError("resident_pages and total_pages must be provided together")
+        if self.total_pages is not None:
+            for field_name in ("resident_pages", "total_pages"):
+                value = getattr(self, field_name)
+                if type(value) is not int or value < 0:
+                    raise ValueError(f"{field_name} must be a non-negative integer when provided")
+            if self.resident_pages is not None and self.resident_pages > self.total_pages:
+                raise ValueError("resident_pages cannot exceed total_pages")
+
+    @property
+    def resident_read_attested(self) -> bool:
+        """One full load from a local file whose every page was resident when it began."""
+
+        return (
+            self.source in {"disk", "file", "local_path", "uri"}
+            and self.bytes_read > 0
+            and not self.payload_cache_hit
+            and self.successful_loads == 1
+            and self.total_pages is not None
+            and self.total_pages > 0
+            and self.resident_pages == self.total_pages
+            and (
+                self.expected_bytes is None
+                or self.bytes_read == self.expected_bytes
+            )
+            and (
+                self.expected_tokens is None
+                or self.loaded_tokens == self.expected_tokens
+            )
+        )
 
     @property
     def cold_read_attested(self) -> bool:
@@ -124,7 +158,7 @@ class CacheStateAttestation:
         )
 
     def to_record(self) -> dict[str, Any]:
-        return {
+        record: dict[str, Any] = {
             "record_type": CACHE_STATE_ATTESTATION_RECORD_TYPE,
             "request_id": self.request_id,
             "cache_method": self.cache_method,
@@ -141,6 +175,11 @@ class CacheStateAttestation:
             "successful_loads": self.successful_loads,
             "cold_read_attested": self.cold_read_attested,
         }
+        if self.total_pages is not None:
+            record["resident_pages"] = self.resident_pages
+            record["total_pages"] = self.total_pages
+            record["resident_read_attested"] = self.resident_read_attested
+        return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +267,7 @@ class BenchmarkPublicationGateResult:
     checked_distinct_examples: int = 0
     measurement_scopes: tuple[str, ...] = ()
     benchmark_payload_digest: str = ""
+    resident_attested_requests: int | None = None
 
     def __post_init__(self) -> None:
         if self.benchmark_payload_digest and not _is_sha256_digest(
@@ -375,6 +415,15 @@ def evaluate_benchmark_publication_gate(
         manifest is None
         or any(
             _is_cold_cache_state(arm.runtime_environment.cache_state)
+            for arm in manifest.arms
+            if arm.arm_id in physical_cache_arm_ids
+        )
+    )
+    resident_latency_claim = (
+        latency_claim
+        and manifest is not None
+        and any(
+            _is_page_cache_resident_state(arm.runtime_environment.cache_state)
             for arm in manifest.arms
             if arm.arm_id in physical_cache_arm_ids
         )
@@ -743,43 +792,13 @@ def evaluate_benchmark_publication_gate(
         issues.append(f"cache request {request_id} has duplicate cache-state attestations")
 
     cold_attested = 0
+    resident_attested: int | None = None
     if resolved.require_cold_attestation and cold_latency_claim:
-        attested_request_ids: set[str] = set()
-        for measurement in cache_measurements:
-            label = measurement.request_id or (
-                f"{measurement.dataset}:{measurement.example_id}:repeat-{measurement.repeat_index}"
-            )
-            if not measurement.request_id:
-                issues.append(f"{label} is missing request_id required for cache-state attestation")
-                continue
-            if measurement.request_id in attested_request_ids:
-                issues.append(f"cache request {measurement.request_id} is shared by multiple cache measurements")
-                continue
-            attested_request_ids.add(measurement.request_id)
-            observed_attestation = attestations_by_request.get(measurement.request_id)
-            if observed_attestation is None:
-                issues.append(f"cache request {measurement.request_id} has no cache-state attestation")
-                continue
-            if measurement.cache_method and observed_attestation.cache_method != measurement.cache_method:
-                issues.append(f"cache request {measurement.request_id} attests a different cache_method")
-            if measurement.artifact_id and observed_attestation.artifact_id != measurement.artifact_id:
-                issues.append(f"cache request {measurement.request_id} attests a different artifact_id")
-            if (
-                observed_attestation.expected_bytes is None
-                or observed_attestation.expected_tokens is None
-                or observed_attestation.loaded_tokens is None
-            ):
-                issues.append(
-                    f"cache request {measurement.request_id} is missing expected byte/token counts"
-                )
-            if observed_attestation.successful_loads != 1:
-                issues.append(
-                    f"cache request {measurement.request_id} must attest exactly one successful load"
-                )
-            if not observed_attestation.cold_read_attested:
-                issues.append(f"cache request {measurement.request_id} is not mechanically attested cold")
-            else:
-                cold_attested += 1
+        cold_attested = _count_attested_requests(cache_measurements, attestations_by_request, issues, state="cold")
+    elif resolved.require_cold_attestation and resident_latency_claim:
+        resident_attested = _count_attested_requests(
+            cache_measurements, attestations_by_request, issues, state="resident"
+        )
 
     if benchmark_payload_digest is None:
         from document_kv_cache.benchmark_runner import (
@@ -807,7 +826,61 @@ def evaluate_benchmark_publication_gate(
         ),
         measurement_scopes=tuple(sorted(active_scopes)),
         benchmark_payload_digest=benchmark_payload_digest,
+        resident_attested_requests=resident_attested,
     )
+
+
+def _count_attested_requests(
+    cache_measurements: Sequence[InferenceMeasurement],
+    attestations_by_request: Mapping[str, CacheStateAttestation],
+    issues: list[str],
+    *,
+    state: Literal["cold", "resident"],
+) -> int:
+    """Check that each cache request attests one full load in ``state``; return how many do."""
+
+    attested = 0
+    attested_request_ids: set[str] = set()
+    for measurement in cache_measurements:
+        label = measurement.request_id or (
+            f"{measurement.dataset}:{measurement.example_id}:repeat-{measurement.repeat_index}"
+        )
+        if not measurement.request_id:
+            issues.append(f"{label} is missing request_id required for cache-state attestation")
+            continue
+        if measurement.request_id in attested_request_ids:
+            issues.append(f"cache request {measurement.request_id} is shared by multiple cache measurements")
+            continue
+        attested_request_ids.add(measurement.request_id)
+        observed_attestation = attestations_by_request.get(measurement.request_id)
+        if observed_attestation is None:
+            issues.append(f"cache request {measurement.request_id} has no cache-state attestation")
+            continue
+        if measurement.cache_method and observed_attestation.cache_method != measurement.cache_method:
+            issues.append(f"cache request {measurement.request_id} attests a different cache_method")
+        if measurement.artifact_id and observed_attestation.artifact_id != measurement.artifact_id:
+            issues.append(f"cache request {measurement.request_id} attests a different artifact_id")
+        if (
+            observed_attestation.expected_bytes is None
+            or observed_attestation.expected_tokens is None
+            or observed_attestation.loaded_tokens is None
+        ):
+            issues.append(
+                f"cache request {measurement.request_id} is missing expected byte/token counts"
+            )
+        if observed_attestation.successful_loads != 1:
+            issues.append(
+                f"cache request {measurement.request_id} must attest exactly one successful load"
+            )
+        if not (
+            observed_attestation.cold_read_attested
+            if state == "cold"
+            else observed_attestation.resident_read_attested
+        ):
+            issues.append(f"cache request {measurement.request_id} is not mechanically attested {state}")
+        else:
+            attested += 1
+    return attested
 
 
 def cache_state_attestation_from_vllm_telemetry(
@@ -827,6 +900,13 @@ def cache_state_attestation_from_vllm_telemetry(
         if record.get("benchmark_request_id") is None
         else _required_string(record, "benchmark_request_id")
     )
+    residency = state.get("page_cache_residency")
+    resident_pages = total_pages = None
+    if isinstance(residency, Mapping) and residency.get("unavailable_reason") is None:
+        resident_pages = _optional_nonnegative_int(residency, "resident_pages")
+        total_pages = _optional_nonnegative_int(residency, "total_pages")
+        if resident_pages is None or total_pages is None:
+            resident_pages = total_pages = None
     return CacheStateAttestation(
         request_id=request_id,
         cache_method=_required_string(state, "cache_method"),
@@ -841,6 +921,8 @@ def cache_state_attestation_from_vllm_telemetry(
         expected_tokens=_optional_nonnegative_int(state, "expected_tokens"),
         loaded_tokens=_optional_nonnegative_int(state, "loaded_tokens"),
         successful_loads=_required_nonnegative_int(state, "successful_loads"),
+        resident_pages=resident_pages,
+        total_pages=total_pages,
     )
 
 
@@ -860,6 +942,11 @@ def benchmark_publication_gate_to_record(
         "checked_distinct_examples": gate.checked_distinct_examples,
         "measurement_scopes": list(gate.measurement_scopes),
         "benchmark_payload_digest": gate.benchmark_payload_digest,
+        **(
+            {}
+            if gate.resident_attested_requests is None
+            else {"resident_attested_requests": gate.resident_attested_requests}
+        ),
     }
 
 
@@ -1006,6 +1093,10 @@ def _is_cold_cache_state(value: str) -> bool:
         "cold_cache",
         "cold_read",
     }
+
+
+def _is_page_cache_resident_state(value: str) -> bool:
+    return value.strip().lower().replace("-", "_") == "page_cache_resident"
 
 
 def _prefix_cache_salt_identity(metadata: Mapping[str, str]) -> str:

@@ -775,6 +775,41 @@ def test_plan_has_every_runner_evict_the_page_cache_before_requests(tmp_path, is
         replace(config, evict_page_cache_before_requests=1)
 
 
+def test_plan_has_every_runner_warm_the_page_cache_and_records_it_only_when_set(tmp_path):
+    config = BenchmarkPlanConfig(
+        suite_id="v1-g6-l4",
+        dataset_paths=dataset_paths(tmp_path),
+        base_url="http://localhost:8000",
+        benchmark_output_json=str(tmp_path / "results.json"),
+        runtime_id="databricks-run-1",
+        isolated_arm_jobs=True,
+        warm_page_cache_before_requests=True,
+    )
+
+    plan = build_v1_benchmark_plan(config)
+    record = benchmark_job_plan_to_record(plan)
+    cold = benchmark_job_plan_to_record(build_v1_benchmark_plan(replace(config, warm_page_cache_before_requests=False)))
+
+    assert record["experiment"]["warm_page_cache_before_requests"] is True
+    assert record["experiment"]["evict_page_cache_before_requests"] is False
+    assert "warm_page_cache_before_requests" not in cold["experiment"]
+    assert plan.arm_benchmark_commands and all(
+        "--warm-page-cache-before-requests" in command.argv for command in plan.arm_benchmark_commands
+    )
+    with pytest.raises(ValueError, match="exclude each other"):
+        replace(config, evict_page_cache_before_requests=True)
+
+
+def test_plan_executor_accepts_warming_and_rejects_warming_with_eviction():
+    from document_kv_cache.benchmark_plan_executor import _validate_experiment_record
+
+    _validate_experiment_record({"warm_page_cache_before_requests": True})
+    with pytest.raises(ValueError, match="must be a boolean"):
+        _validate_experiment_record({"warm_page_cache_before_requests": 1})
+    with pytest.raises(ValueError, match="cannot both evict and warm"):
+        _validate_experiment_record({"evict_page_cache_before_requests": True, "warm_page_cache_before_requests": True})
+
+
 def test_main_plans_runner_page_cache_eviction(capsys, tmp_path):
     plan_json = tmp_path / "plan.json"
 

@@ -1632,17 +1632,20 @@ def _cache_state_attestation_from_record(
     )
 
     record = _record_mapping_value(value, label)
+    residency_keys = {"resident_pages", "total_pages"}
     field_names = {field.name for field in fields(CacheStateAttestation)}
-    record_keys = field_names | {"record_type", "cold_read_attested"}
-    _require_record_keys(record, record_keys, label)
+    record_keys = (field_names - residency_keys) | {"record_type", "cold_read_attested"}
+    _require_record_keys(record, record_keys | residency_keys | {"resident_read_attested"}, label)
     missing = sorted(record_keys.difference(record))
     if missing:
         raise ValueError(f"{label} is missing fields: {missing}")
     if record["record_type"] != CACHE_STATE_ATTESTATION_RECORD_TYPE:
         raise ValueError(f"{label} has unsupported record_type")
-    attestation = CacheStateAttestation(**{name: record[name] for name in field_names})
+    attestation = CacheStateAttestation(**{name: record[name] for name in field_names if name in record})
     if record["cold_read_attested"] is not attestation.cold_read_attested:
         raise ValueError(f"{label} cold_read_attested contradicts its observed state")
+    if "resident_read_attested" in record and record["resident_read_attested"] is not attestation.resident_read_attested:
+        raise ValueError(f"{label} resident_read_attested contradicts its observed state")
     if sanitized and not _is_sha256_digest(attestation.request_id):
         raise ValueError(f"{label} request_id must be a SHA-256 digest in sanitized evidence")
     return attestation

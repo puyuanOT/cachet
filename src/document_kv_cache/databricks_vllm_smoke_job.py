@@ -374,6 +374,8 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
             parameters.append("--release-force-output-length")
         if release.input_tokens_target is not None:
             parameters.extend(["--release-input-tokens-target", str(release.input_tokens_target)])
+        if release.payload_residency != "cold":
+            parameters.extend(["--release-payload-residency", release.payload_residency])
     return parameters
 
 

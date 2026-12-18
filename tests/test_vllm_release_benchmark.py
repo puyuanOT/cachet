@@ -580,6 +580,36 @@ def test_release_plan_config_declares_the_input_target_and_forced_length(tmp_pat
         VLLMReleaseBenchmarkConfig(raw_dataset_specs=release.raw_dataset_specs, input_tokens_target=0)
 
 
+def test_release_resident_payloads_warm_the_page_cache_instead_of_evicting_and_declare_it(tmp_path):
+    config = _release_config(tmp_path, payload_residency="resident")
+    release = config.release_benchmark
+
+    plan_config = build_release_benchmark_plan_config(
+        config,
+        engine_version="0.30.0",
+        generator_version="5.24.0",
+        package_revisions=("vllm=0.30.0",),
+        hardware_fingerprint="nvidia:NVIDIA L40S",
+        runtime_id="release-e2e:run",
+        runtime_version="databricks-runtime-18",
+        serving_platform="databricks",
+    )
+    metadata = release.to_metadata()
+    cold = _release_config(tmp_path / "cold").release_benchmark.to_metadata()
+
+    assert (plan_config.evict_page_cache_before_requests, plan_config.warm_page_cache_before_requests) == (False, True)
+    assert plan_config.cache_state == "page_cache_resident"
+    assert (metadata["cache_state"], metadata["page_cache_eviction"], metadata["payload_residency"]) == (
+        "page_cache_resident",
+        "none",
+        "resident",
+    )
+    assert (cold["cache_state"], cold["page_cache_eviction"]) == ("cold", "before_each_request")
+    assert "payload_residency" not in cold
+    with pytest.raises(ValueError, match="payload_residency must be one of cold, resident"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=release.raw_dataset_specs, payload_residency="warm")
+
+
 def test_release_plan_has_the_cache_runner_evict_before_each_request(release_run):
     plan = json.loads(release_run.config.release_plan_path.read_text(encoding="utf-8"))
     argv = {command["name"]: command["argv"] for command in plan["commands"]}

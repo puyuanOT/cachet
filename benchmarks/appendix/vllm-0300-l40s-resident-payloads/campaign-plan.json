@@ -1,0 +1,80 @@
+{
+  "hardware": {
+    "cluster": "dedicated single-node cluster",
+    "databricks_runtime": "18.x",
+    "gpu_memory_utilization": 0.7,
+    "hardware_target": "aws-g6e-l40s",
+    "node_type": "g6e.8xlarge"
+  },
+  "inputs": {
+    "biography": {
+      "file": "biography-16384.jsonl",
+      "sha256": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94"
+    },
+    "hotpotqa": {
+      "file": "hotpotqa-16384.jsonl",
+      "sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5"
+    },
+    "musique": {
+      "file": "musique-16384.jsonl",
+      "sha256": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd"
+    },
+    "niah": {
+      "file": "niah-16384.jsonl",
+      "sha256": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17"
+    }
+  },
+  "jobs": [
+    {
+      "dataset": "hotpotqa",
+      "input_sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+      "job_id": "hotpotqa",
+      "passes": [
+        "cold",
+        "resident"
+      ]
+    },
+    {
+      "dataset": "musique",
+      "input_sha256": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd",
+      "job_id": "musique",
+      "passes": [
+        "resident",
+        "cold"
+      ]
+    },
+    {
+      "dataset": "niah",
+      "input_sha256": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17",
+      "job_id": "niah",
+      "passes": [
+        "cold",
+        "resident"
+      ]
+    },
+    {
+      "dataset": "biography",
+      "input_sha256": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94",
+      "job_id": "biography",
+      "passes": [
+        "resident",
+        "cold"
+      ]
+    }
+  ],
+  "method": "vanilla",
+  "pilot": "hotpotqa",
+  "record_type": "cachet.l40s_resident_payloads.campaign_plan.v1",
+  "serving": {
+    "concurrency": [
+      1,
+      2,
+      4
+    ],
+    "context_tokens": 16384,
+    "forced_output_tokens": 256,
+    "repeats": 2,
+    "warmups_per_arm": 1
+  },
+  "source_plan_sha256": "5157d2441388ae41b95e5fbf63c701e2987f18d728915dd86b7b10f185609fa3"
+}
