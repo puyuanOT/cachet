@@ -26,6 +26,7 @@ from document_kv_cache.serving_env import (
     NUMPY_CONSTRAINT,
     NUMBA_CONSTRAINT,
     OPENCV_PYTHON_HEADLESS_CONSTRAINT,
+    OPENSSL_FORCE_FIPS_MODE_ENV,
     PYNVVIDEOCODEC_CONSTRAINT,
     PROMETHEUS_FASTAPI_INSTRUMENTATOR_CONSTRAINT,
     QUACK_KERNELS_CONSTRAINT,
@@ -69,12 +70,32 @@ from document_kv_cache.serving_env import (
     serving_environment_profile_to_record,
     serving_environment_profiles,
     serving_environment_profiles_to_record,
+    serving_process_env,
     vllm_runtime_lock_path,
     write_serving_environment_profiles_record_json,
 )
 
 
 _PATCHED_WHEEL_DIGEST = "c" * 64
+
+
+@pytest.mark.parametrize(("value", "seen"), [("0", None), ("1", "1"), ("", "")])
+def test_serving_process_env_drops_only_a_zero_openssl_fips_override(monkeypatch, value, seen):
+    monkeypatch.setenv(OPENSSL_FORCE_FIPS_MODE_ENV, value)
+    monkeypatch.setenv("CACHET_SERVING_ENV_TEST", "kept")
+
+    env = serving_process_env()
+
+    assert env.get(OPENSSL_FORCE_FIPS_MODE_ENV) == seen
+    assert env["CACHET_SERVING_ENV_TEST"] == "kept"
+    assert public_serving_env.os.environ[OPENSSL_FORCE_FIPS_MODE_ENV] == value
+
+
+def test_serving_process_env_copies_a_given_base():
+    base = {OPENSSL_FORCE_FIPS_MODE_ENV: "0", "PATH": "/usr/bin"}
+
+    assert serving_process_env(base) == {"PATH": "/usr/bin"}
+    assert base == {OPENSSL_FORCE_FIPS_MODE_ENV: "0", "PATH": "/usr/bin"}
 _PATCHED_WHEEL_NAME = (
     f"vllm-{VLLM_PACKAGE_VERSION}-1cachete5m2{_PATCHED_WHEEL_DIGEST[:16]}-cp38-abi3-manylinux_2_28_x86_64.whl"
 )

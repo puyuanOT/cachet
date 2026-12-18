@@ -98,6 +98,7 @@ from document_kv_cache.serving_env import (
     SGLANG_DEPENDENCY_CONSTRAINTS,
     SGLANG_SERVING_ENVIRONMENT_PROFILE,
     SGLANG_VERSION,
+    serving_process_env,
 )
 from document_kv_cache.workflow import (
     CacheBuildConfig,
@@ -3565,7 +3566,7 @@ print(json.dumps(payload, sort_keys=True), flush=True)
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
-            env=env or os.environ.copy(),
+            env=env or serving_process_env(),
         )
     except subprocess.TimeoutExpired as exc:
         record = {
@@ -3651,7 +3652,7 @@ def run(argv: list[str]) -> None:
 
 
 def server_env(config: SGLangSmokeBenchmarkConfig) -> dict[str, str]:
-    env = os.environ.copy()
+    env = serving_process_env()
     env["PYTHONUNBUFFERED"] = "1"
     env["HF_HOME"] = str(config.hf_cache_dir)
     return env

@@ -71,6 +71,13 @@
   of 8 L4 nodes, in balanced order. KV Packet's median TTFT is 1.2% to 1.4% above
   Vanilla KV's at concurrency 1, 2, and 4, so the latency run's 8K gap came from
   node disk speed.
+- The vLLM and SGLang smoke and release runners and the Databricks engine probe
+  start serving-engine processes without `OPENSSL_FORCE_FIPS_MODE` when it is
+  `0`, as Databricks Runtime 18 sets it. The Red Hat-patched OpenSSL 1.1.1k that
+  opencv-python-headless bundles in the vLLM environment forces FIPS mode
+  whenever the variable exists, and vLLM's import then aborted with `FATAL FIPS
+  SELFTEST FAILURE`. Other values pass through. `serving_process_env`
+  (`cachet.serving_env`) builds that environment.
 - `aws-g6e-l40s` (`g6e.8xlarge`, NVIDIA L40S) is a V1 hardware target alongside
   `aws-g6-l4` and `aws-g5-a10g`. The Databricks job helpers derive its node type,
   and release benchmark runs on it require every GPU to be an L40S. It is for

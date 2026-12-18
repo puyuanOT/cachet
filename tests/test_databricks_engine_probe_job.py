@@ -2107,6 +2107,19 @@ def test_write_databricks_engine_probe_runner_script_installs_pip_packages(tmp_p
     assert "\"--no-deps\"" in script
 
 
+@pytest.mark.parametrize(("value", "seen"), [("0", None), ("1", "1")])
+def test_generated_runner_drops_only_a_zero_openssl_fips_override_for_vllm_children(tmp_path, value, seen):
+    path = tmp_path / "run_engine_probe.py"
+    write_databricks_engine_probe_runner_script(path)
+    namespace = {"__name__": "engine_probe_test", "__file__": str(path)}
+    exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), namespace)
+
+    env = namespace["_vllm_child_environment"]({"OPENSSL_FORCE_FIPS_MODE": value, "PATH": "/usr/bin"})
+
+    assert env.get("OPENSSL_FORCE_FIPS_MODE") == seen
+    assert env["PATH"] == "/usr/bin"
+
+
 def test_generated_runner_recognizes_percent_encoded_patched_wheel(tmp_path):
     path = tmp_path / "run_engine_probe.py"
     write_databricks_engine_probe_runner_script(path)

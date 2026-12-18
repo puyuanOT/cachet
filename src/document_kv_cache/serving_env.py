@@ -124,6 +124,22 @@ GPU_RUNTIME_PYTHONWARNINGS = ",".join(
     )
 )
 GPU_RUNTIME_FLASHINFER_LOGGING_LEVEL = "ERROR"
+OPENSSL_FORCE_FIPS_MODE_ENV = "OPENSSL_FORCE_FIPS_MODE"
+
+
+def serving_process_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Copy ``base`` (by default this process's environment) for a serving-engine child.
+
+    Databricks Runtime 18 sets ``OPENSSL_FORCE_FIPS_MODE=0``. Red Hat-patched
+    OpenSSL builds bundled in serving wheels, such as the OpenSSL 1.1.1k in
+    opencv-python-headless, force FIPS mode whenever that variable exists and
+    then abort on their failed self-test, so the copy drops it when it is ``0``.
+    """
+
+    env = dict(os.environ if base is None else base)
+    if env.get(OPENSSL_FORCE_FIPS_MODE_ENV) == "0":
+        del env[OPENSSL_FORCE_FIPS_MODE_ENV]
+    return env
 
 
 VLLM_PYTORCH_INDEX_URL = "https://download.pytorch.org/whl/cu129"
@@ -681,6 +697,7 @@ __all__ = [
     "NUMPY_CONSTRAINT",
     "NUMBA_CONSTRAINT",
     "OPENCV_PYTHON_HEADLESS_CONSTRAINT",
+    "OPENSSL_FORCE_FIPS_MODE_ENV",
     "PIP_BOOTSTRAP_CONSTRAINTS",
     "PYNVVIDEOCODEC_CONSTRAINT",
     "PROMETHEUS_FASTAPI_INSTRUMENTATOR_CONSTRAINT",
@@ -735,6 +752,7 @@ __all__ = [
     "serving_environment_profile_to_record",
     "serving_environment_profiles",
     "serving_environment_profiles_to_record",
+    "serving_process_env",
     "write_serving_environment_profiles_record_json",
 ]
 

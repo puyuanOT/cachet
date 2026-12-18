@@ -229,6 +229,10 @@ def _vllm_child_environment(
     env = dict(base_env)
     for variable_name in ("PYTHONHOME", "PYTHONPATH"):
         env.pop(variable_name, None)
+    # Red Hat-patched OpenSSL bundled in the vLLM environment's wheels forces
+    # FIPS mode whenever this is set, even to the 0 Databricks Runtime 18 sets.
+    if env.get("OPENSSL_FORCE_FIPS_MODE") == "0":
+        del env["OPENSSL_FORCE_FIPS_MODE"]
     if expected_virtual_env is None:
         env.pop("VIRTUAL_ENV", None)
     elif env.get("VIRTUAL_ENV") != expected_virtual_env:
