@@ -53,7 +53,7 @@ MODEL_DIR = "models/Qwen3-4B"
 ADAPTER = "checkpoints/Qwen3-4B/attuner/adapter"
 POS_ADAPTER = "checkpoints/Qwen3-4B/attuner-pic-pos/adapter"
 EVAL_DATASETS = "musique,personamem_v2,theoremqa,champ"
-STEPS = ("setup", "prepare", "pilot", "collect", "train", "eval", "train_pos", "eval_pos")
+STEPS = ("setup", "prepare", "pilot", "eval_musique_full", "collect", "train", "eval", "train_pos", "eval_pos")
 
 
 def step_commands(step: str, model: str) -> list[tuple[str, str, list[str]]]:
@@ -67,6 +67,9 @@ def step_commands(step: str, model: str) -> list[tuple[str, str, list[str]]]:
             ("pilot-timing", "upstream", [*bench, "--config", CONFIG, "--datasets", "theoremqa,champ,personamem_v2",
                                           "--methods", "full", "--limit", "50", "--output", "results/pilot-timing"]),
         ]
+    if step == "eval_musique_full":
+        return [("eval-reference-musique-full", "upstream", [*bench, "--config", CONFIG, "--datasets", "musique",
+                                                             "--methods", "full", "--output", "results/quality/Qwen3-4B/reference"])]
     if step == "collect":
         return [("collect", "upstream", [*bench, "--config", CONFIG, "--collect", "--output", "results/teachers/Qwen3-4B"])]
     if step == "train":

@@ -92,7 +92,7 @@
     "timing_datasets": ["theoremqa", "champ", "personamem_v2"]
   },
   "record_type": "cachet.attuner_upstream_reproduction.campaign_plan.v1",
-  "steps": ["setup", "prepare", "pilot", "collect", "train", "eval", "train_pos", "eval_pos"],
+  "steps": ["setup", "prepare", "pilot", "eval_musique_full", "collect", "train", "eval", "train_pos", "eval_pos"],
   "upstream": {
     "archive_sha256": "7c06d29508d7b92b1eb4dd73650a6aeea7b7e15add9ff4fd79d605da3bccd608",
     "commit": "249045b4c91f7b275f61b4fb4c0e6ca5e015578b",

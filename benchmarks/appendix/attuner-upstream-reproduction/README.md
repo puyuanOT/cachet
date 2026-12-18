@@ -131,3 +131,25 @@ GPU-hours are node-hours × GPUs per node. The node is the user's dedicated
 single-GPU `g6e.8xlarge`, which runs whether or not jobs do, so each job's run
 time is recorded under the workload `attuner-reproduction`, capped at 100
 GPU-hours, failed jobs included.
+
+## Amendment After The Pilot (2026-12-17)
+
+The design, decision rule, and geometry rule are unchanged. Setup and data
+preparation matched every pin: dataset revisions as pre-registered, MuSiQue from
+Google Drive matching the official SHA-256s, and `pip check` clean. The pilot
+used 1.09 GPU-hours.
+
+- **The pilot gate fired, and its cause is the subset.** Full prefill scored 66.8
+  F1 on the first 500 MuSiQue examples, 5.8 above the paper's full-set 61.01, and
+  PIC scored 52.2 against 48.69. The official dev file is ordered by question type,
+  and its first 500 examples are all 2-hop questions, the easiest kind; the full
+  set adds 1,165 three- and four-hop questions. To confirm on the full set, the
+  evaluation step's full-prefill MuSiQue run is brought forward as its own step,
+  `eval_musique_full`. It writes to the evaluation step's output directory, and
+  upstream's benchmark reuses those predictions there instead of generating them
+  again.
+- **The cost projection passed 90 GPU-hours.** Generation runs at about 40 ms per
+  output token, and full prefill wrote 478, 352, and 282 tokens on average on the
+  first 50 CHAMP, PersonaMem-v2, and TheoremQA examples. That projects about 125
+  GPU-hours for the run, about 61 of them for PersonaMem-v2's evaluation. As the
+  rules require, teacher collection waits for the user's decision.
