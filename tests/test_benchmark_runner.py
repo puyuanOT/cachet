@@ -1917,6 +1917,111 @@ def test_page_cache_evictor_flushes_once_then_drops_each_cache_request_file(tmp_
     assert advised == [(inode, 0, 0, 4) for inode in files * 2]
 
 
+def test_page_cache_warmer_reads_every_loaded_file_first_then_only_files_that_lost_a_page(tmp_path, monkeypatch):
+    payloads = []
+    for index in range(3):
+        payload = tmp_path / f"req-{index}.kv"
+        payload.write_bytes(b"kv")
+        payloads.append(payload)
+    (tmp_path / "req-0.kv.layer-major").write_bytes(b"kv")
+    reads: list[str] = []
+    resident: dict[str, bool] = {}
+    monkeypatch.setattr(benchmark_runner_module, "_read_into_page_cache", lambda path: reads.append(path.name))
+    monkeypatch.setattr(benchmark_runner_module, "_page_cache_resident", lambda path: resident.get(path.name, True))
+
+    def request(payload, cache=True):
+        return SimpleNamespace(
+            arm=SimpleNamespace(requires_cachet_handoff=cache),
+            kv_transfer_params={DOCUMENT_KV_PAYLOAD_URI_PARAM: str(payload)} if cache else {},
+        )
+
+    loaded = [
+        path
+        for payload in payloads
+        for path in benchmark_runner_module._loaded_payload_files({DOCUMENT_KV_PAYLOAD_URI_PARAM: str(payload)})
+    ]
+    warmer = benchmark_runner_module._PageCacheWarmer(lambda: loaded)
+
+    assert [path.name for path in loaded] == ["req-0.kv.layer-major", "req-1.kv", "req-2.kv"]
+    warmer(request(None, cache=False))
+    assert reads == []
+    warmer(request(payloads[0]))
+    assert reads == ["req-0.kv.layer-major", "req-1.kv", "req-2.kv"]
+    resident["req-0.kv.layer-major"] = False
+    warmer(request(payloads[0]))
+    warmer(request(payloads[1]))
+    assert reads[3:] == ["req-0.kv.layer-major"]
+
+
+def test_page_cache_residency_check_follows_reads_and_eviction(tmp_path):
+    path = tmp_path / "payload.kv"
+    path.write_bytes(os.urandom(4 << 20))
+    os.sync()
+    fd = os.open(path, os.O_RDONLY)
+    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    os.close(fd)
+    if benchmark_runner_module._page_cache_resident(path):
+        pytest.skip("this filesystem keeps evicted pages resident")
+
+    benchmark_runner_module._read_into_page_cache(path)
+
+    assert benchmark_runner_module._page_cache_resident(path)
+
+
+def test_openai_benchmark_warms_the_page_cache_only_when_configured(tmp_path, monkeypatch):
+    path = tmp_path / "biography.jsonl"
+    path.write_text(
+        json.dumps({"query": "Who wrote notes?", "documents": ["Ada wrote notes."], "answer": "Ada Lovelace"})
+        + "\n",
+        encoding="utf-8",
+    )
+    warmed: list[str] = []
+
+    class RecordingWarmer:
+        def __init__(self, paths):
+            self.paths = paths
+
+        def __call__(self, request):
+            warmed.append(request.arm.arm_id)
+
+    monkeypatch.setattr(benchmark_runner_module, "_PageCacheWarmer", RecordingWarmer)
+
+    def run(**overrides):
+        return run_openai_compatible_v1_benchmark(
+            OpenAICompatibleBenchmarkConfig(
+                suite_id="v1-openai",
+                dataset_paths={"biography": path},
+                base_url="http://baseline",
+                **overrides,
+            ),
+            engine_factory=lambda _arm, _config: RecordingEngine(),
+        )
+
+    run()
+    assert warmed == []
+    run(warm_page_cache_before_requests=True)
+    assert warmed == [BASELINE_PREFILL_ARM, CACHE_REUSE_ARM]
+    with pytest.raises(ValueError, match="exclude each other"):
+        run(warm_page_cache_before_requests=True, evict_page_cache_before_requests=True)
+
+
+def test_runner_cli_passes_the_page_cache_warming_flag(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "biography.jsonl"
+    path.write_text("{}\n", encoding="utf-8")
+    configs: list[OpenAICompatibleBenchmarkConfig] = []
+
+    def capture(config):
+        configs.append(config)
+        raise RuntimeError("captured")
+
+    monkeypatch.setattr(benchmark_runner_module, "run_openai_compatible_v1_benchmark", capture)
+    argv = ["--dataset", f"biography={path}", "--base-url", "http://server"]
+
+    assert benchmark_runner_main([*argv, "--warm-page-cache-before-requests"]) == 1
+    assert [config.warm_page_cache_before_requests for config in configs] == [True]
+    assert '"error": "captured"' in capsys.readouterr().out
+
+
 def test_page_cache_evictor_without_fadvise_only_checks_the_payload(tmp_path, monkeypatch):
     monkeypatch.delattr(os, "posix_fadvise", raising=False)
     syncs: list[int] = []

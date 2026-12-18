@@ -125,6 +125,7 @@ DOCUMENT_KV_PACKAGE_INSTALL_SPEC_ENV = "DOCUMENT_KV_PACKAGE_INSTALL_SPEC"
 VLLM_USE_FLASHINFER_SAMPLER_ENV = "VLLM_USE_FLASHINFER_SAMPLER"
 DOCUMENT_KV_EVICT_PAGE_CACHE_ENV = "DOCUMENT_KV_EVICT_PAGE_CACHE"
 RELEASE_PAGE_CACHE_EVICTION = "external"
+RELEASE_PAYLOAD_RESIDENCIES = ("cold", "resident")
 # Cold-load sidecars each strategy reads; the others hash the whole payload.
 RELEASE_COLD_LOAD_SIDECARS = {"parallel": "chunk_digests", "layerwise": "layer_major"}
 # Strategies that read through the provider's reader pool. pipelined reads on
@@ -295,6 +296,10 @@ class VLLMReleaseBenchmarkConfig:
     ``force_output_length`` sends ``ignore_eos`` so every response emits exactly
     ``max_tokens`` tokens, and ``input_tokens_target`` makes the gate require every
     logical prompt to have that many tokens.
+    ``payload_residency="resident"`` keeps the file each cache request loads resident
+    in the OS page cache instead of evicting it, declares the ``page_cache_resident``
+    cache state, and makes the gate require every cache load to find all of its pages
+    resident. Such runs measure loads from host RAM and are not cold release evidence.
     """
 
     raw_dataset_specs: tuple[str, ...]
@@ -312,8 +317,11 @@ class VLLMReleaseBenchmarkConfig:
     request_parallelism: tuple[int, ...] = (1,)
     force_output_length: bool = False
     input_tokens_target: int | None = None
+    payload_residency: str = "cold"
 
     def __post_init__(self) -> None:
+        if self.payload_residency not in RELEASE_PAYLOAD_RESIDENCIES:
+            raise ValueError(f"release payload_residency must be one of {', '.join(RELEASE_PAYLOAD_RESIDENCIES)}")
         object.__setattr__(self, "raw_dataset_specs", tuple(self.raw_dataset_specs))
         parse_dataset_specs(self.raw_dataset_specs, require_all_datasets=False)
         object.__setattr__(self, "request_parallelism", tuple(self.request_parallelism))
@@ -379,6 +387,10 @@ class VLLMReleaseBenchmarkConfig:
         return self.cold_load_readers or RELEASE_COLD_LOAD_READERS
 
     @property
+    def cache_state(self) -> str:
+        return "cold" if self.payload_residency == "cold" else "page_cache_resident"
+
+    @property
     def levels(self) -> tuple[tuple[int, str], ...]:
         """Each concurrency level with its output-file suffix; a lone level 1 has none."""
 
@@ -404,8 +416,8 @@ class VLLMReleaseBenchmarkConfig:
             "warmups": self.warmups,
             "evidence_policy": "publication",
             "measurement_scopes": list(RELEASE_MEASUREMENT_SCOPES),
-            "cache_state": "cold",
-            "page_cache_eviction": "before_each_request",
+            "cache_state": self.cache_state,
+            "page_cache_eviction": "before_each_request" if self.payload_residency == "cold" else "none",
             "cold_load_strategy": self.cold_load_strategy,
             "cold_load_readers": self.effective_cold_load_readers,
         }
@@ -423,6 +435,8 @@ class VLLMReleaseBenchmarkConfig:
             metadata["force_output_length"] = True
         if self.input_tokens_target is not None:
             metadata["input_tokens_target"] = self.input_tokens_target
+        if self.payload_residency != "cold":
+            metadata["payload_residency"] = self.payload_residency
         return metadata
 
 
@@ -850,7 +864,8 @@ def build_release_benchmark_plan_config(
         request_parallelism=request_parallelism,
         interleave_examples=release.request_parallelism != (1,) or config.benchmark_repeats > 1,
         warmups=release.warmups,
-        evict_page_cache_before_requests=True,
+        evict_page_cache_before_requests=release.payload_residency == "cold",
+        warm_page_cache_before_requests=release.payload_residency == "resident",
         timeout_seconds=config.timeout_seconds,
         server_usage=True,
         prefix_cache_salt_mode=PREPARED_PREFIX_CACHE_SALT_MODE,
@@ -876,7 +891,7 @@ def build_release_benchmark_plan_config(
         runtime_id=runtime_id,
         runtime_version=runtime_version,
         storage_identity=f"local-disk:{config.local_root}",
-        cache_state="cold",
+        cache_state=release.cache_state,
         serving_platform=serving_platform,
         model_dtype=RELEASE_HANDOFF_DTYPE,
         runtime_kv_dtype=layout.dtype,
@@ -2635,6 +2650,17 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         type=int,
         help="Logical prompt tokens the gate requires of every request.",
     )
+    parser.add_argument(
+        "--release-payload-residency",
+        choices=RELEASE_PAYLOAD_RESIDENCIES,
+        default="cold",
+        help=(
+            "cold (default) evicts each cache request's payload from the page cache before "
+            "it is sent; resident keeps the file each load reads in host RAM and requires "
+            "every load to find all of its pages resident. Resident runs are not cold "
+            "release evidence."
+        ),
+    )
 
 
 def _parse_request_parallelism(value: str) -> tuple[int, ...]:
@@ -2663,6 +2689,7 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         request_parallelism=args.release_request_parallelism,
         force_output_length=args.release_force_output_length,
         input_tokens_target=args.release_input_tokens_target,
+        payload_residency=args.release_payload_residency,
     )
 
 

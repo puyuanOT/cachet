@@ -80,6 +80,7 @@ _BENCHMARK_JOB_PLAN_EXPERIMENT_KEYS = frozenset(
         "request_parallelism",
         "warmups",
         "evict_page_cache_before_requests",
+        "warm_page_cache_before_requests",
         "shuffle",
         "benchmark_seed",
         "generation_seed",
@@ -461,9 +462,12 @@ def _validate_experiment_record(value: Any) -> None:
         _BENCHMARK_JOB_PLAN_EXPERIMENT_KEYS,
         label="Benchmark plan JSON experiment",
     )
-    if type(value.get("evict_page_cache_before_requests", False)) is not bool:
+    for flag in ("evict_page_cache_before_requests", "warm_page_cache_before_requests"):
+        if type(value.get(flag, False)) is not bool:
+            raise ValueError(f"Benchmark plan JSON experiment.{flag} must be a boolean")
+    if value.get("evict_page_cache_before_requests") and value.get("warm_page_cache_before_requests"):
         raise ValueError(
-            "Benchmark plan JSON experiment.evict_page_cache_before_requests must be a boolean"
+            "Benchmark plan JSON experiment cannot both evict and warm the page cache"
         )
     for field_name in (
         "canonical_model_id",
