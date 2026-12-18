@@ -1,7 +1,8 @@
 # Benchmark Appendix
 
 This appendix holds four sealed result folders, four latency results folders,
-one cold-load probe, and four KV Packet canary folders:
+one cold-load probe, four KV Packet canary folders, and one Attuner run in
+progress:
 
 | Folder | Contents |
 | --- | --- |
@@ -18,6 +19,7 @@ one cold-load probe, and four KV Packet canary folders:
 | [`kv-packet-upstream-complete/`](kv-packet-upstream-complete/) | The same reproduction on every example of each dataset's evaluation set, in shards. It is not a Cachet serving benchmark and is not sealed. |
 | [`kv-packet-quality-v2-canary/`](kv-packet-quality-v2-canary/) | A Transformers-only canary of upstream's KV Packet adapters against Cachet's Vanilla KV and full prefill under Cachet's Quality v2 prompts, with a fidelity check of Cachet's KV Packet generator. It is not a serving benchmark and is not sealed. |
 | [`kv-packet-vllm-canary/`](kv-packet-vllm-canary/) | KV Packet's first vLLM runs through Cachet's release benchmark: engine validation, then paired baseline prefill, Vanilla KV, and KV Packet runs on the Transformers canary's examples. It decides KV Packet's `engine_validation` and `live_canary` lifecycle fields and is not sealed. |
+| [`attuner-upstream-reproduction/`](attuner-upstream-reproduction/) | The reproduction of Attuner's Qwen3-4B results with the authors' code, which decides Attuner's `upstream_reproduction` lifecycle field, and a position ablation that decides how the adapter for Cachet's model is trained; pre-registered, with its job driver, campaign plan, and ablation patch. It is not a Cachet serving benchmark and is not sealed. |
 
 The campaign folder is valid only when it contains exactly the canonical
 `README.md`, `campaign-report.json`, and `benchmark-publication-gate.json`, the
