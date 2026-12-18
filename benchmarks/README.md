@@ -459,6 +459,11 @@ loader outside vLLM reproduced most of the cost of loads that coincide there
 (three 16K loads in 2.44 s against 3.1 s in serving): they share the local disk's
 sustained read rate, and from host RAM the same three loads take 0.71 s (see
 [`appendix/vllm-0300-l40s-cold-load-probe/`](appendix/vllm-0300-l40s-cold-load-probe/)).
+Serving the payloads from host RAM on one dedicated L40S node then made Vanilla
+KV's median TTFT 1.46 times lower than full prefill's at 16K concurrency 4 (ratio
+1.4619 [1.4457, 1.4724]), where reading them from that node's disk made it 2.06
+times higher (see
+[`appendix/vllm-0300-l40s-resident-payloads/`](appendix/vllm-0300-l40s-resident-payloads/)).
 Time to completion, latency percentiles, decode rates, and the first run's
 amendment are in
 [`appendix/vllm-0300-bf16-latency/`](appendix/vllm-0300-bf16-latency/). These

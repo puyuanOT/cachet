@@ -56,11 +56,75 @@ def test_resident_plan_runs_each_dataset_once_in_balanced_order_with_the_16k_inp
 def test_resident_readme_pre_registers_the_rule_cap_and_pilot():
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
 
-    assert "Status: **pre-registered; runs pending.**" in readme
+    assert "Status: **complete; Vanilla KV's TTFT from host RAM beats full prefill's at 16K prompts and concurrency 4 on an L40S.**" in readme
     assert "if its interval's lower end is above 1, Vanilla KV's TTFT from host RAM beats full prefill's" in readme
     assert "soft cap of 10 run-hours" in readme
     assert "The first job (`hotpotqa`) is a pilot." in readme
     assert "`--release-payload-residency resident`" in readme
+
+
+def _verifier():
+    spec = importlib.util.spec_from_file_location("verify_resident_payloads", EVIDENCE_DIR / "verify_resident_payloads.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _record() -> dict:
+    return json.loads((EVIDENCE_DIR / "resident-payloads.json").read_text(encoding="utf-8"))
+
+
+def test_resident_record_recomputes_its_point_values():
+    assert _verifier().verify(_record(), bootstrap=False) == []
+
+
+def test_resident_record_interpretation_is_the_one_the_readme_reports():
+    record = _record()
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    interpretations = {level_id: level["derived"]["interpretation"] for level_id, level in record["levels"].items()}
+
+    assert interpretations == dict.fromkeys(("c1", "c2", "c4"), "resident_cache_faster_than_full_prefill")
+    assert "Interpretation: **Vanilla KV's TTFT from host RAM beats full prefill's at 16K prompts and concurrency 4**" in readme
+    assert record["closed_record_sha256"] in readme
+    assert record["pre_registration_commit"] in readme and record["amendment_commit"] in readme
+    attempts = {job["job_id"]: [attempt["outcome"] for attempt in job["attempts"]] for job in record["jobs"]}
+    assert attempts == {"hotpotqa": ["failed", "success"], "musique": ["success"], "niah": ["success"], "biography": ["success"]}
+    assert record["run_summary"]["run_hours"] < 10
+
+
+def test_resident_record_keeps_no_text():
+    serialized = json.dumps(_record())
+    for forbidden in ("output_text", "expected_answer", "prompt_text", "query", "single_user_name", "run_page_url", "@opentable", "existing_cluster_id"):
+        assert forbidden not in serialized
+
+
+def test_resident_verifier_rejects_altered_rows_checks_order_and_seals():
+    import copy
+
+    verifier = _verifier()
+    record = _record()
+
+    altered = copy.deepcopy(record)
+    for row in altered["levels"]["c4"]["requests"]["niah"]["resident"]:
+        row[verifier.CACHE_TTFT] += 0.5
+        row[verifier.CACHE_TTC] += 0.5
+    altered["closed_record_sha256"] = verifier.closed_sha256(altered)
+    assert "levels differs from the values derived from the record" in verifier.verify(altered, bootstrap=False)
+
+    partial = copy.deepcopy(record)
+    next(job for job in partial["jobs"] if job["job_id"] == "musique")["pass_checks"]["resident"]["c4"]["resident_fraction"] = [0.98, 1.0]
+    partial["closed_record_sha256"] = verifier.closed_sha256(partial)
+    assert verifier.verify(partial, bootstrap=False) == ["musique resident c4 did not pass its checks"]
+
+    reordered = copy.deepcopy(record)
+    reordered["jobs"][0]["passes"] = ["resident", "cold"]
+    reordered["closed_record_sha256"] = verifier.closed_sha256(reordered)
+    assert verifier.verify(reordered, bootstrap=False) == ["jobs must be the campaign plan's, in its order"]
+
+    unsealed = copy.deepcopy(record)
+    unsealed["setting"]["hardware"]["node_type"] = "other"
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap=False)
 
 
 def _recording_runner(tmp_path: Path) -> tuple[Path, Path]:

@@ -88,6 +88,12 @@
   16K loads in one job take 2.44 s from local disk against 0.57 s for one,
   because loads that coincide share the disk's sustained read rate. From host
   RAM the three take 0.71 s, and more readers do not help.
+- L40S serving from host RAM, pre-registered in
+  `benchmarks/appendix/vllm-0300-l40s-resident-payloads/`: on one dedicated
+  `g6e.8xlarge` node with every payload resident in host RAM, Vanilla KV's median
+  TTFT at 16K prompts is 3.05, 2.13, and 1.46 times lower than full prefill's at
+  concurrency 1, 2, and 4. Read from the same node's local disk, it is 2.06 times
+  higher at concurrency 4, as in the L40S latency run.
 - Benchmark runner: `--warm-page-cache-before-requests` (plan:
   `warm_page_cache_before_requests`) keeps the file each cache request loads
   resident in the OS page cache, outside latency timings. A run whose cache arms

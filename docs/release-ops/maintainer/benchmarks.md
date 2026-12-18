@@ -333,7 +333,9 @@ every cache request to attest one full load that found all of its file's pages
 resident, from the residency the provider records under
 `DOCUMENT_KV_EVICT_PAGE_CACHE=external`. The release metadata records
 `payload_residency: resident` and `page_cache_eviction: none`. Such runs are not
-cold release evidence.
+cold release evidence. The
+[L40S resident-payload run](../../../benchmarks/appendix/vllm-0300-l40s-resident-payloads/)
+compares both modes on one node.
 
 The table gives the cache arm's median TTFT speedup (baseline median TTFT
 divided by cache-arm median TTFT; below 1× the cache arm is slower) in the 0.3.0
