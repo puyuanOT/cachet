@@ -111,6 +111,32 @@ def test_attuner_job_keeps_scores_but_no_answers_or_ground_truth():
     assert rows == [{"instance_id": "a", "correct": True}, {"instance_id": "b", "correct": False, "answer_em": 0.0, "answer_f1": 0.5}]
 
 
+def test_attuner_personamem_subset_is_a_fixed_random_thousand_in_file_order(tmp_path):
+    job, plan = _job(), _plan()
+    spec = plan["evaluation"]["personamem_v2_subset"]
+    lines = [json.dumps({"instance_id": f"persona-{index:04d}", "messages": [index]}) for index in range(5000)]
+    prepared = tmp_path / "personamem_v2"
+    prepared.mkdir()
+    (prepared / "test.jsonl").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+    subset = job.personamem_subset_lines(lines)
+    first = job.apply_personamem_subset(prepared)
+    second = job.apply_personamem_subset(prepared)
+
+    assert (spec["size"], spec["seed"], spec["source_examples"]) == (
+        job.PERSONAMEM_SUBSET_SIZE,
+        job.PERSONAMEM_SUBSET_SEED,
+        job.PERSONAMEM_EXAMPLES,
+    )
+    assert plan["evaluation"]["datasets"]["personamem_v2"] == len(subset) == 1000
+    assert subset == [line for line in lines if line in set(subset)]
+    assert (prepared / "test.jsonl").read_text(encoding="utf-8") == "".join(line + "\n" for line in subset)
+    assert (prepared / "test.full.jsonl").read_text(encoding="utf-8") == "".join(line + "\n" for line in lines)
+    assert first == second and first["examples"] == 1000
+    with pytest.raises(SystemExit):
+        job.personamem_subset_lines(lines[:-1])
+
+
 def test_attuner_ablation_patch_only_adds_the_pic_pos_student():
     patch = (EVIDENCE_DIR / "pic_pos_attuner.patch").read_text(encoding="utf-8")
     files = re.findall(r"^diff --git a/(\S+) b/", patch, flags=re.MULTILINE)

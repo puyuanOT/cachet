@@ -153,3 +153,12 @@ used 1.09 GPU-hours.
   first 50 CHAMP, PersonaMem-v2, and TheoremQA examples. That projects about 125
   GPU-hours for the run, about 61 of them for PersonaMem-v2's evaluation. As the
   rules require, teacher collection waits for the user's decision.
+- **The user's decision: PersonaMem-v2 on a fixed random 1,000 of its 5,000
+  examples.** Before the evaluation step runs upstream's benchmark, the driver
+  swaps PersonaMem-v2's prepared test file for the subset and keeps the original
+  beside it. The subset is `random.Random(260936722).sample` of the sorted instance
+  ids, kept in file order. All three methods are evaluated on the same 1,000. The
+  record holds both files' SHA-256s and the subset's id list. MuSiQue, TheoremQA,
+  and CHAMP stay complete. The projection falls to about 78 GPU-hours.
+  PersonaMem-v2's numbers now carry about ±3 points of sampling noise, and the
+  decision rule's PersonaMem-v2 check applies to the subset.

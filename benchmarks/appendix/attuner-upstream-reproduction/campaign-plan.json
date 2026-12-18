@@ -57,8 +57,14 @@
     "datasets": {
       "champ": 223,
       "musique": 2417,
-      "personamem_v2": 5000,
+      "personamem_v2": 1000,
       "theoremqa": 747
+    },
+    "personamem_v2_subset": {
+      "rule": "random.Random(seed).sample(sorted(instance_ids), size), kept in file order",
+      "seed": 260936722,
+      "size": 1000,
+      "source_examples": 5000
     },
     "excluded": {
       "bigcodebench": "its scorer executes model-written code without a sandbox",

@@ -8,8 +8,10 @@ Runs named steps on a single-GPU node whose local disk persists between jobs:
 - ``prepare``: upstream ``attuner.prepare --download``. If the Google Drive
   MuSiQue download fails, the official files are taken from their Hugging Face
   mirror at a pinned revision, as upstream's README allows, and checked by SHA-256.
-- ``pilot``, ``collect``, ``train``, ``eval``, ``train_pos``, ``eval_pos``: the
-  upstream commands listed in ``STEP_COMMANDS``.
+- ``pilot``, ``eval_musique_full``, ``collect``, ``train``, ``eval``,
+  ``train_pos``, ``eval_pos``: the upstream commands ``step_commands`` lists.
+  ``eval`` first swaps PersonaMem-v2's prepared test file for a fixed random
+  1,000-example subset, keeping the original beside it.
 
 Every step appends to local logs and mirrors them, its status, and the per-example
 scores of each scored run to --output-dir on a Unity Catalog Volume. Teacher
@@ -23,6 +25,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -53,6 +56,9 @@ MODEL_DIR = "models/Qwen3-4B"
 ADAPTER = "checkpoints/Qwen3-4B/attuner/adapter"
 POS_ADAPTER = "checkpoints/Qwen3-4B/attuner-pic-pos/adapter"
 EVAL_DATASETS = "musique,personamem_v2,theoremqa,champ"
+PERSONAMEM_EXAMPLES = 5000
+PERSONAMEM_SUBSET_SIZE = 1000
+PERSONAMEM_SUBSET_SEED = 260936722
 STEPS = ("setup", "prepare", "pilot", "eval_musique_full", "collect", "train", "eval", "train_pos", "eval_pos")
 
 
@@ -113,6 +119,34 @@ def child_env(base: dict[str, str], local: Path, pos_copy: Path | None = None) -
     if pos_copy is not None:
         env["PYTHONPATH"] = f"{pos_copy / 'src'}{os.pathsep}{pos_copy}"
     return env
+
+
+def personamem_subset_lines(lines: list[str]) -> list[str]:
+    """The fixed random PersonaMem-v2 evaluation subset, as the original lines in file order."""
+
+    ids = [str(json.loads(line)["instance_id"]) for line in lines]
+    if len(ids) != PERSONAMEM_EXAMPLES or len(set(ids)) != PERSONAMEM_EXAMPLES:
+        raise SystemExit(f"PersonaMem-v2 test set has {len(set(ids))} unique ids, not {PERSONAMEM_EXAMPLES}")
+    chosen = set(random.Random(PERSONAMEM_SUBSET_SEED).sample(sorted(ids), PERSONAMEM_SUBSET_SIZE))
+    return [line for line, instance_id in zip(lines, ids, strict=True) if instance_id in chosen]
+
+
+def apply_personamem_subset(prepared: Path) -> dict:
+    """Swap the prepared PersonaMem-v2 test file for the subset, keeping the original as test.full.jsonl."""
+
+    full, test = prepared / "test.full.jsonl", prepared / "test.jsonl"
+    if not full.exists():
+        shutil.copyfile(test, full)
+    lines = [line for line in full.read_text(encoding="utf-8").splitlines() if line.strip()]
+    subset = personamem_subset_lines(lines)
+    text = "".join(line + "\n" for line in subset)
+    if not test.exists() or test.read_text(encoding="utf-8") != text:
+        temporary = test.with_suffix(".tmp")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(test)
+    ids = sorted(str(json.loads(line)["instance_id"]) for line in subset)
+    return {"examples": len(subset), "full_sha256": _sha256_file(full), "subset_sha256": _sha256_file(test),
+            "ids_sha256": hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()}
 
 
 def _now() -> str:
@@ -295,6 +329,8 @@ def collect_scores(job: Job, label: str, copy: Path, argv: list[str]) -> None:
 
 def run_upstream(job: Job, step: str) -> None:
     model = str(job.upstream / MODEL_DIR)
+    if step == "eval":
+        job.status["personamem_subset"] = apply_personamem_subset(job.upstream / "data" / "prepared" / "personamem_v2")
     for label, copy_name, argv in step_commands(step, model):
         copy = job.upstream if copy_name == "upstream" else job.pos
         env = child_env(os.environ, job.local, job.pos if copy_name == "pos" else None)
