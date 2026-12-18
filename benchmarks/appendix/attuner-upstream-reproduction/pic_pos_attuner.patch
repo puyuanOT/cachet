@@ -1,0 +1,114 @@
+diff --git a/configs/qwen3_4b_pic_pos.yaml b/configs/qwen3_4b_pic_pos.yaml
+new file mode 100644
+index 0000000..efc0837
+--- /dev/null
++++ b/configs/qwen3_4b_pic_pos.yaml
+@@ -0,0 +1,44 @@
++# Dense Qwen3-4B: all 36 layers, q_proj adapters, trained on PIC-Pos caches
++# (each artifact encoded alone at its position in the full prompt).
++dtype: bfloat16
++attention_backend: sdpa
++enable_thinking: false
++seed: 20260918
++cache_dir: null
++cache_memory_gib: 24
++eval_workers: 4
++generation:
++  temperature: 0.0
++  max_new_tokens: 4096
++dataset_generation:
++  musique: {max_new_tokens: 512}
++  personamem_v2: {max_new_tokens: 2048}
++training:
++  rank: 8
++  alpha: 16
++  layer_start: 0
++  layer_end: 35
++  learning_rate: 0.0002
++  weight_decay: 0.01
++  epochs: 1
++  micro_batch_size: 1
++  global_batch_size: 16
++  max_grad_norm: 1.0
++  artifact_order: official
++  response_tokens: 256
++  student_method: pic_pos_attuner
++dataset_training:
++  bigcodebench: {response_tokens: 1024}
++  musique: {response_tokens: 256}
++  personamem_v2: {response_tokens: 256}
++ape_temperature: 0.9
++ape_scale: 0.9
++ape_kernel: flash
++ape_cache_layout: artifact_only
++epic_official_tokens: 4
++cacheblend_mask: original_positions
++cacheblend_check_layer: 1
++cacheblend_ratio: 0.16
++agentkvshift_check_layer: 1
++agentkvshift_ratio: 0.1
++recompute_query_batch: 128
+diff --git a/src/attuner/config.py b/src/attuner/config.py
+index dc7e56a..f6388a2 100755
+--- a/src/attuner/config.py
++++ b/src/attuner/config.py
+@@ -5,7 +5,7 @@ import yaml
+ DATASETS = ('theoremqa', 'logicbench', 'medcalcbench', 'champ',
+             'bigcodebench', 'musique', 'personamem_v2')
+ SOURCES = ('musique', 'bigcodebench', 'personamem_v2')
+-METHODS = ('full', 'pic', 'position_oracle', 'pic_attuner', 'full_attuner',
++METHODS = ('full', 'pic', 'position_oracle', 'pic_attuner', 'pic_pos_attuner', 'full_attuner',
+            'ape', 'epic', 'cacheblend', 'agentkvshift', 'kvlink', 'encoder_pic')
+ 
+ 
+diff --git a/src/attuner/runtime.py b/src/attuner/runtime.py
+index a937b86..4a1a71f 100755
+--- a/src/attuner/runtime.py
++++ b/src/attuner/runtime.py
+@@ -132,7 +132,7 @@ class Runtime:
+         caches, elapsed = [], 0.0
+         self._cache_read_seconds = 0.0
+         for segment in plan.segments:
+-            position = segment.start if method == "position_oracle" else 0
++            position = segment.start if method in {"position_oracle", "pic_pos_attuner"} else 0
+             raw_keys = method == "raw_keys"
+             key = ("raw" if raw_keys else "rotated", segment.token_ids, position)
+             safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", segment.document_id)[:120]
+@@ -194,7 +194,7 @@ class Runtime:
+ 
+     def prepare_request(self, plan, method):
+         """Build only reusable CPU cache pieces outside the measured interval."""
+-        if method in {"pic", "pic_attuner", "position_oracle"}:
++        if method in {"pic", "pic_attuner", "pic_pos_attuner", "position_oracle"}:
+             self._warm(plan, method)
+ 
+     def _assemble(self, plan, caches, *, training=False, adapter=False, raw_keys=False, require_logits=True):
+@@ -242,12 +242,12 @@ class Runtime:
+         method = {"noheal": "pic", "no_heal": "pic", "full+attuner": "full_attuner",
+                   "pic-pos": "position_oracle", "pic_pos": "position_oracle",
+                   "pic+attuner": "pic_attuner"}.get(method.lower(), method.lower())
+-        if method not in {"full", "pic", "position_oracle", "full_attuner", "pic_attuner"}:
++        if method not in {"full", "pic", "position_oracle", "full_attuner", "pic_attuner", "pic_pos_attuner"}:
+             raise ValueError(f"Unknown method: {method}")
+         adapter = method.endswith("attuner")
+         if adapter and self._controller() is None:
+             raise ValueError("Attuner method requires a model-specific adapter")
+-        reuse = method in {"pic", "position_oracle", "pic_attuner"}
++        reuse = method in {"pic", "position_oracle", "pic_attuner", "pic_pos_attuner"}
+         caches, build_seconds = self._warm(plan, method) if reuse else ([], 0.0)
+         self._sync()
+         started = time.perf_counter()
+diff --git a/src/attuner/train.py b/src/attuner/train.py
+index c9fd450..4c47642 100755
+--- a/src/attuner/train.py
++++ b/src/attuner/train.py
+@@ -61,7 +61,8 @@ def sample_losses(runtime, teacher_plans, student_plans, responses, micro_batch_
+             device=runtime.device, prompt_length=len(teacher_plan.token_ids)).float()
+         log_teacher = teacher.log_softmax(-1).detach()
+         del teacher, tc, tl
+-    sl, sc, _ = runtime.prefill(student_plan, "pic_attuner", training=True)
++    student_method = runtime.config["training"].get("student_method", "pic_attuner")
++    sl, sc, _ = runtime.prefill(student_plan, student_method, training=True)
+     student = teacher_forced_logits(runtime.model, sl, sc, response,
+         device=runtime.device, prompt_length=len(student_plan.token_ids))
+     log_student = student.float().log_softmax(-1)
