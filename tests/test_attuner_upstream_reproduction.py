@@ -137,6 +137,93 @@ def test_attuner_personamem_subset_is_a_fixed_random_thousand_in_file_order(tmp_
         job.personamem_subset_lines(lines[:-1])
 
 
+def _verifier():
+    spec = importlib.util.spec_from_file_location("verify_attuner_reproduction", EVIDENCE_DIR / "verify_attuner_reproduction.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _synthetic_record(verifier, values: dict[str, float]) -> dict:
+    plan = _plan()
+    scores = {}
+    for dataset, count in plan["evaluation"]["datasets"].items():
+        entry = {"metric": "answer_f1" if dataset == "musique" else "correct", "ids": [f"{dataset}-{index}" for index in range(count)]}
+        for method in verifier.expected_methods(plan, dataset):
+            entry[method] = [values.get(f"{dataset}:{method}", values[method])] * count
+        scores[dataset] = entry
+    ids = sorted(scores["personamem_v2"]["ids"])
+    record = {
+        "record_type": verifier.RECORD_TYPE,
+        "plan_sha256": hashlib.sha256((EVIDENCE_DIR / "campaign-plan.json").read_bytes()).hexdigest(),
+        "scores": scores,
+        "data": {"personamem_subset": {"ids_sha256": hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()}},
+        "runs": [{"hours": 1.25}, {"hours": 2.5}],
+        "diagnostic_hours": 0.25,
+        "bootstrap": {"resamples": 50, "seed": plan["bootstrap"]["seed"]},
+    }
+    record["derived"] = verifier.derive(record, plan, resamples=50)
+    record["closed_record_sha256"] = ""
+    record["closed_record_sha256"] = verifier.closed_sha256(record)
+    return record
+
+
+_AT_PAPER = {
+    "full": 0.6101,
+    "pic": 0.4869,
+    "pic_attuner": 0.5806,
+    "position_oracle": 0.5,
+    "pic_pos_attuner": 0.58,
+    "personamem_v2:full": 0.5328,
+}
+
+
+def test_attuner_verifier_reproduces_a_record_at_the_papers_numbers():
+    verifier = _verifier()
+    record = _synthetic_record(verifier, _AT_PAPER)
+
+    assert verifier.verify(record) == []
+    assert record["derived"]["upstream_reproduction"] == "reproduced"
+    assert record["derived"]["geometry"] == "true_positions"
+    assert record["derived"]["run_hours"] == 4.0
+    assert record["derived"]["comparisons"]["musique:pic_attuner-pic"] == {"mean_difference": 9.37, "ci95": [9.37, 9.37]}
+
+
+def test_attuner_verifier_applies_each_criterion_and_the_geometry_rule():
+    verifier = _verifier()
+    far_full = _synthetic_record(verifier, {**_AT_PAPER, "personamem_v2:full": 0.49})
+    no_gain = _synthetic_record(verifier, {**_AT_PAPER, "pic_attuner": 0.4869, "musique:pic_pos_attuner": 0.4869})
+    local = _synthetic_record(verifier, {**_AT_PAPER, "musique:pic_pos_attuner": 0.565})
+
+    assert far_full["derived"]["criteria"]["full_prefill_within_tolerance"] is False
+    assert far_full["derived"]["upstream_reproduction"] == "not_reproduced"
+    assert no_gain["derived"]["criteria"]["musique_attuner_minus_pic_above_zero"] is False
+    assert no_gain["derived"]["criteria"]["attuner_musique_within_tolerance"] is False
+    assert local["derived"]["geometry"] == "local_positions"
+
+
+def test_attuner_verifier_rejects_altered_scores_subsets_and_seals():
+    import copy
+
+    verifier = _verifier()
+    record = _synthetic_record(verifier, _AT_PAPER)
+
+    altered = copy.deepcopy(record)
+    altered["scores"]["musique"]["pic"][0] = 1.0
+    altered["closed_record_sha256"] = verifier.closed_sha256(altered)
+    assert "derived means differs from the values recomputed from the record" in verifier.verify(altered, bootstrap=False)
+
+    resampled = copy.deepcopy(record)
+    resampled["scores"]["personamem_v2"]["ids"][0] = "another-persona"
+    resampled["closed_record_sha256"] = verifier.closed_sha256(resampled)
+    assert verifier.verify(resampled, bootstrap=False) == ["PersonaMem-v2 examples differ from the recorded subset"]
+
+    unsealed = copy.deepcopy(record)
+    unsealed["diagnostic_hours"] = 9.0
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap=False)
+
+
 def test_attuner_ablation_patch_only_adds_the_pic_pos_student():
     patch = (EVIDENCE_DIR / "pic_pos_attuner.patch").read_text(encoding="utf-8")
     files = re.findall(r"^diff --git a/(\S+) b/", patch, flags=re.MULTILINE)

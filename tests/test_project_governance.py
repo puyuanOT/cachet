@@ -1071,6 +1071,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-upstream-reproduction/attuner_job.py",
         "appendix/attuner-upstream-reproduction/campaign-plan.json",
         "appendix/attuner-upstream-reproduction/pic_pos_attuner.patch",
+        "appendix/attuner-upstream-reproduction/verify_attuner_reproduction.py",
         "verify_sealed_records.py",
     }
     expected_directories = {
