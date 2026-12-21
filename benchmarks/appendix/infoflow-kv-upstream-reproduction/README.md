@@ -94,6 +94,33 @@ The secondary runs use the same truncated NarrativeQA, so both models see the
 same inputs. The driver's `--narrativeqa-max-context-tokens` applies the
 truncation to every NarrativeQA run.
 
+## Amendment 2: More Nodes, Same GPU (Before Any NarrativeQA Or Qwen3-4B Run)
+
+The user allowed on-demand nodes beside the dedicated one, so independent runs
+now go in parallel. Recorded after the 2WikiMQA scores were seen, while HotpotQA
+was running, and before any full-run score for MuSiQue, NarrativeQA, or
+Qwen3-4B. The code, inputs, configs, and decision rule do not change.
+
+- **Nodes.** On-demand Databricks `g6e.8xlarge` job clusters: the dedicated
+  node's type and GPU (one NVIDIA L40S) and its runtime (18.x GPU ML). Each builds
+  the same pinned environment from the same inputs with the same driver, and
+  terminates when its job ends. No run moves to an L4: Qwen3-4B on truncated
+  NarrativeQA needs about 22 GiB for weights, logits, and KV alone.
+- **Placement.** The dedicated node's running job finishes HotpotQA and then
+  MuSiQue with Qwen3-14B, and is cancelled once MuSiQue's scores are saved, before
+  it scores NarrativeQA. NarrativeQA with Qwen3-14B gets its own node. A dataset's
+  two Qwen3-4B runs, with and without the sink token, always share one node. No
+  run that has finished is run again.
+- **Timings.** Every arm of a run shares one node and process, so timings are
+  compared only within a run.
+- **Capacity.** One cluster waits for a node at a time. A job that gets none, or
+  waits more than 30 minutes, is resubmitted after a pause, at most four times;
+  after that it waits for the dedicated node. A waiting job also moves to the
+  dedicated node if that falls idle first.
+- **Budget.** An on-demand job counts from its cluster request to its
+  termination, including attempts lost to capacity. The 40 GPU-hour cap is
+  unchanged.
+
 ## Secondary: The Harness On Qwen3-4B-Instruct-2507
 
 The same harness and files run with `Qwen/Qwen3-4B-Instruct-2507` at
