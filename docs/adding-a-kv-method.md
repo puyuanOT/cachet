@@ -160,6 +160,15 @@ recomputation remain distinct hooks and run in that order. Cachet supplies the
 contract and fail-closed dispatch boundary; each method supplies its own
 algorithm and configuration resolver.
 
+A handler is bound to a `RuntimeOperationStage`. `PAYLOAD` handlers, the default,
+transform the artifact's bytes before injection. `ENGINE` handlers run after a
+request's KV is in the engine's own blocks and before the engine's forward pass;
+the selector's result goes to the recomputer, which overwrites KV in place. They
+must not schedule, decode, or allocate blocks. Selection and recomputation must
+share a stage. Only the vLLM provider supports `ENGINE` handlers, and
+`cachet.selective_recompute` binds the built-in ones, for InfoFlow KV and
+CacheBlend.
+
 ## Required Tests
 
 At minimum, add CPU tests for:

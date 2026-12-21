@@ -22,6 +22,7 @@ from document_kv_cache.reuse_contract import (
     ENGINE_NATIVE_ARTIFACT_FORMAT,
     ArtifactEncoding,
     ArtifactFormat,
+    EngineOperationRequest,
     PayloadDecodeStage,
     PositionHandling,
     PrefixCoverage,
@@ -30,7 +31,9 @@ from document_kv_cache.reuse_contract import (
     RuntimeOperationHandlerRegistry,
     RuntimeOperationPhase,
     RuntimeOperationResult,
+    RuntimeOperationStage,
     TokenRecomputePolicy,
+    apply_engine_operation_handlers,
     apply_runtime_operation_handlers,
     runtime_operation_config_digest,
 )
@@ -256,7 +259,7 @@ def test_runtime_handler_registry_binds_exact_configuration_digest() -> None:
         registry.resolve(RuntimeOperationPhase.TOKEN_SELECT, mismatched)
 
 
-def test_select_and_recompute_handlers_execute_in_declared_order() -> None:
+def selective_plan() -> ReusePlan:
     selector = RuntimeOperationDescriptor(
         strategy_id="toy.selector",
         version="1",
@@ -267,7 +270,7 @@ def test_select_and_recompute_handlers_execute_in_declared_order() -> None:
         version="1",
         config_digest=runtime_operation_config_digest({"mode": "identity"}),
     )
-    plan = ReusePlan(
+    return ReusePlan(
         method_id="toy",
         connector_mode="cachet",
         artifact_format=method_spec(
@@ -279,6 +282,12 @@ def test_select_and_recompute_handlers_execute_in_declared_order() -> None:
         token_selector=selector,
         token_recomputer=recomputer,
     )
+
+
+def test_select_and_recompute_handlers_execute_in_declared_order() -> None:
+    plan = selective_plan()
+    selector, recomputer = plan.token_selector, plan.token_recomputer
+    assert selector is not None and recomputer is not None
     calls: list[RuntimeOperationPhase] = []
 
     def select(request):
@@ -316,3 +325,59 @@ def test_select_and_recompute_handlers_execute_in_declared_order() -> None:
         RuntimeOperationPhase.TOKEN_SELECT,
         RuntimeOperationPhase.TOKEN_RECOMPUTE,
     ]
+
+
+def engine_registry(plan: ReusePlan, select: Any, recompute: Any, *, select_stage: RuntimeOperationStage = RuntimeOperationStage.ENGINE):
+    assert plan.token_selector is not None and plan.token_recomputer is not None
+    return (
+        RuntimeOperationHandlerRegistry()
+        .with_handler(RuntimeOperationPhase.TOKEN_SELECT, plan.token_selector, select, stage=select_stage)
+        .with_handler(RuntimeOperationPhase.TOKEN_RECOMPUTE, plan.token_recomputer, recompute, stage=RuntimeOperationStage.ENGINE)
+    )
+
+
+def test_engine_stage_handlers_run_on_injected_kv_and_never_on_payload_bytes() -> None:
+    plan, context, calls = selective_plan(), object(), []
+
+    def select(request: EngineOperationRequest) -> object:
+        calls.append((request.phase, request.engine_context, request.selection))
+        return "selection"
+
+    def recompute(request: EngineOperationRequest) -> None:
+        calls.append((request.phase, request.engine_context, request.selection))
+
+    registry = engine_registry(plan, select, recompute)
+    payload = {"payload": b"x" * 64, "layout": layout(), "total_tokens": 2, "handler_registry": registry}
+
+    assert not registry.needs_payload_operations(plan)
+    with pytest.raises(ValueError, match="runs on the engine's injected KV"):
+        apply_runtime_operation_handlers(plan, **payload)
+    assert apply_runtime_operation_handlers(plan, **payload, defer_engine_operations=True).payload == b"x" * 64
+    assert calls == []
+
+    assert apply_engine_operation_handlers(plan, handler_registry=registry, engine_context=context) == "selection"
+    assert calls == [
+        (RuntimeOperationPhase.TOKEN_SELECT, context, None),
+        (RuntimeOperationPhase.TOKEN_RECOMPUTE, context, "selection"),
+    ]
+
+
+def test_engine_stage_handlers_must_share_a_stage_and_keep_their_contract() -> None:
+    plan = selective_plan()
+
+    def run(select: Any, recompute: Any, **options: Any) -> object:
+        return apply_engine_operation_handlers(plan, handler_registry=engine_registry(plan, select, recompute, **options), engine_context=None)
+
+    with pytest.raises(ValueError, match="same stage"):
+        run(lambda _: "selection", lambda _: None, select_stage=RuntimeOperationStage.PAYLOAD)
+    with pytest.raises(ValueError, match="must return a selection"):
+        run(lambda _: None, lambda _: None)
+    with pytest.raises(ValueError, match="return nothing"):
+        run(lambda _: "selection", lambda _: b"payload")
+    assert plan.token_selector is not None
+    with pytest.raises(ValueError, match="payload decoding cannot run on injected engine KV"):
+        RuntimeOperationHandlerRegistry().with_handler(
+            RuntimeOperationPhase.PAYLOAD_DECODE, plan.token_selector, lambda _: None, stage=RuntimeOperationStage.ENGINE
+        )
+    vanilla = method_spec(CacheGenerationMethod.VANILLA_PREFILL).reuse_plan()
+    assert apply_engine_operation_handlers(vanilla, handler_registry=RuntimeOperationHandlerRegistry(), engine_context=None) is None

@@ -475,6 +475,8 @@ from document_kv_cache.reuse_contract import (
     REUSE_PLAN_RECORD_TYPE as REUSE_PLAN_RECORD_TYPE,
     ArtifactEncoding as ArtifactEncoding,
     ArtifactFormat as ArtifactFormat,
+    EngineOperationHandler as EngineOperationHandler,
+    EngineOperationRequest as EngineOperationRequest,
     PayloadDecodeStage as PayloadDecodeStage,
     PositionHandling as PositionHandling,
     PrefixCoverage as PrefixCoverage,
@@ -486,7 +488,9 @@ from document_kv_cache.reuse_contract import (
     RuntimeOperationPhase as RuntimeOperationPhase,
     RuntimeOperationRequest as RuntimeOperationRequest,
     RuntimeOperationResult as RuntimeOperationResult,
+    RuntimeOperationStage as RuntimeOperationStage,
     TokenRecomputePolicy as TokenRecomputePolicy,
+    apply_engine_operation_handlers as apply_engine_operation_handlers,
     apply_runtime_operation_handlers as apply_runtime_operation_handlers,
     runtime_operation_config_digest as runtime_operation_config_digest,
 )

@@ -470,10 +470,15 @@ def test_adapter_rejects_method_specific_recompute_before_handoff(tmp_path):
         ),
     )
 
-    with pytest.raises(ValueError, match="token recompute policy 'selective'"):
+    with pytest.raises(ValueError, match="toy.selector"):
         build_engine_adapter_request(
             replace(ready, reuse_plan=selective),
             spec=vllm_adapter_spec(),
+        )
+    with pytest.raises(ValueError, match="token recompute policy 'selective'"):
+        build_engine_adapter_request(
+            replace(ready, reuse_plan=selective),
+            spec=replace(vllm_adapter_spec(), supported_token_recompute_policies=(TokenRecomputePolicy.NONE,), supported_runtime_operations=()),
         )
 
 
