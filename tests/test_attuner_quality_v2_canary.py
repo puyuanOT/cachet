@@ -134,7 +134,7 @@ def test_attuner_vllm_canary_plan_matches_its_readme_and_the_transformers_canary
     readme = " ".join((vllm_dir / "README.md").read_text(encoding="utf-8").split())
     canary = _plan()
 
-    assert "Status: **pre-registered; runs pending.**" in readme
+    assert "Status: **complete; `engine_validation` and `live_canary` passed.**" in readme
     assert plan["model"] == canary["model"]
     assert plan["bootstrap"] == canary["bootstrap"]
     for dataset in ("hotpotqa", "musique"):

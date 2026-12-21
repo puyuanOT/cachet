@@ -20,6 +20,14 @@
   `--release-method-config-digest` serves the merged checkpoint to the cache
   arm, after checking every file against its sidecar, and the base model to the
   baseline arm.
+- Attuner adapters for Qwen3-4B-Instruct-2507, trained on Quality v2 prompts and
+  Vanilla KV's geometry in `benchmarks/appendix/attuner-quality-v2-canary/`, beat
+  Vanilla KV in Transformers by 0.160 exact match on HotpotQA and 0.055 on
+  MuSiQue. Attuner's `engine_validation` and `live_canary` are `passed`, from the
+  pre-registered vLLM canary in `benchmarks/appendix/attuner-vllm-canary/` (one
+  L40S): every Attuner load injected its whole cached prefix into the merged
+  checkpoint its artifacts name, and Attuner beat Vanilla KV by 0.170 and 0.060,
+  within 0.005 of the Transformers canary.
 - KV Packet (arXiv 2604.13226) is a runnable method for vLLM; see
   `docs/kv-packet.md`. `KVPacketChunkGenerator` (`cachet.kv_packet`, registered
   factory `build_kv_packet_chunk_generator`) wraps each document segment in

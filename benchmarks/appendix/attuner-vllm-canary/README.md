@@ -1,8 +1,10 @@
 # Attuner vLLM Canary (Qwen3-4B-Instruct-2507)
 
-Status: **pre-registered; runs pending.** The protocol and decision rules below
-are fixed before any vLLM run. Results are added below them without changing
-them.
+Status: **complete; `engine_validation` and `live_canary` passed.** The protocol
+and decision rules below were committed in
+`a797d78bfe829a17bb1ca85bb388e4162d035e4a` before any vLLM run and are
+unchanged; Amendment 1 recorded the merged checkpoints before the first job, and
+the [results](#results) follow them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)). The
@@ -143,3 +145,144 @@ single-GPU node, each job's run time is recorded, failed jobs included. The six
 jobs should take about 4. A job that fails for a reason other than losing the
 node is rerun once. If a run's projection would pass 20 GPU-hours, the remaining
 jobs do not run, and this README names them.
+
+## Results
+
+Decisions: `engine_validation`: **passed**, `live_canary`: **passed**. All six
+jobs completed on their first attempt. The evidence record is
+[`attuner-vllm-canary.json`](attuner-vllm-canary.json) (`closed_record_sha256`
+`290979c35cebd27b8372d265f147937d03820d7f08834f94720295a4b5f1dfe8`). For each
+example and arm it keeps the primary score, the parser status, the completion
+length, both latencies, and the first 16 hex characters of the SHA-256 of the
+output and of the logical prompt; for each cache load, the slots it injected and
+the slots its handoff holds; and for each Attuner job, the checkpoint digest and
+method config digest it declared. It has no prompts, documents, answers, or model
+output. [`verify_attuner_vllm_canary.py`](verify_attuner_vllm_canary.py)
+recomputes every statistic, condition, and decision below from those rows, the
+checkpoints' adapter records, and the Transformers canary's record:
+
+```bash
+python benchmarks/appendix/attuner-vllm-canary/verify_attuner_vllm_canary.py
+```
+
+### Engine Validation
+
+1. **Gate: passed.** All four Attuner jobs passed the release benchmark's
+   publication gate, with every cache request (20 per smoke job, 200 per paired
+   job) attesting exactly one successful cold load.
+2. **Whole cached prefix: passed.** Every one of the 444 Attuner loads, warmups
+   included, started at slot 0 and ended at its handoff's last slot. In 381 of
+   the 400 measured paired loads the prefix ended inside a 16-token block, so the
+   provider wrote that partial final block itself. Vanilla's loads stopped at the
+   last whole block in 383 of its 402 loads and left the rest to vLLM, as
+   designed.
+3. **Load strategies: passed.** All 20 smoke examples returned the same Attuner
+   text with `layerwise` and `serial` loads.
+4. **Checkpoint binding: passed.** Each Attuner job declared the
+   `merged_checkpoint_sha256` and method config digest that Amendment 1 records
+   for its dataset, the verifier recomputes that method config digest from the
+   checkpoint's adapter record, and the gate found that digest on every artifact.
+   vLLM 0.30.0 served each merged checkpoint from its local directory through
+   Cachet's connector unchanged.
+
+### Answer Quality
+
+Mean primary metric, with 95% bootstrap intervals. Baseline prefill is the
+Vanilla job's; the last column is the Transformers canary's Attuner arm on the
+same examples:
+
+| Dataset | Metric | Baseline prefill | Vanilla | Attuner | Transformers Attuner |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HotpotQA | Exact match | 0.520 [0.450, 0.590] | 0.200 [0.145, 0.260] | 0.370 [0.305, 0.440] | 0.370 |
+| MuSiQue | Answer exact match | 0.230 [0.170, 0.290] | 0.010 [0.000, 0.025] | 0.070 [0.035, 0.110] | 0.065 |
+
+Paired differences. Attuner and Vanilla are each compared with their own job's
+baseline:
+
+| Dataset | Attuner − Vanilla | Attuner − baseline | Vanilla − baseline | vLLM − Transformers Attuner |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA | +0.170 [+0.100, +0.245] | −0.150 [−0.220, −0.075] | −0.320 [−0.390, −0.250] | +0.000 [−0.020, +0.020] |
+| MuSiQue | +0.060 [+0.030, +0.095] | −0.160 [−0.220, −0.105] | −0.220 [−0.280, −0.160] | +0.005 [+0.000, +0.015] |
+
+- **Attuner beats Vanilla in vLLM: passed.** It is ahead by 0.170 on HotpotQA
+  (46 examples won, 12 lost) and 0.060 on MuSiQue (12 won, none lost), and both
+  intervals lie above zero. The Transformers canary measured +0.160 and +0.055.
+- **Comparable with the Transformers reference: passed.** On HotpotQA two
+  examples score higher in vLLM and two lower, so the difference is +0.000. On
+  MuSiQue one example scores higher and none lower: +0.005, with the interval's
+  lower bound exactly zero.
+- **Against baseline prefill,** Attuner closes 53% of Vanilla's gap on HotpotQA
+  (0.170 of 0.320) and 27% on MuSiQue (0.060 of 0.220), close to the
+  Transformers canary's 53% and 26%. Neither meets the Quality v2
+  non-inferiority bar.
+
+### Engine Shift And Agreement Between Runs
+
+Each arm's vLLM score minus its Transformers canary counterpart on the same
+examples, and how often baseline prefill returned the same text in the Vanilla
+and Attuner jobs:
+
+| Dataset | Baseline prefill | Vanilla | Attuner | Baseline text identical across jobs |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA | +0.010 | −0.010 | +0.000 | 200/200 |
+| MuSiQue | +0.005 | +0.000 | +0.005 | 200/200 |
+
+On the L40S, baseline prefill returned identical text in both jobs of each
+dataset, so the Attuner − Vanilla comparison across jobs carried no engine
+nondeterminism here.
+
+### Answer Format
+
+| Dataset | Answer parsed (baseline / Vanilla / Attuner) | Hit the 256-token cap | Mean completion tokens |
+| --- | ---: | ---: | ---: |
+| HotpotQA | 100% / 94.5% / 100% | 0 / 0 / 0 | 17.5 / 28.6 / 13.7 |
+| MuSiQue | 100% / 88.5% / 100% | 0 / 7 / 0 | 22.9 / 100.4 / 19.5 |
+
+As in the Transformers canary, Attuner keeps baseline prefill's answer format,
+while Vanilla loses the `<final_answer>` block on 5.5% of HotpotQA and 11.5% of
+MuSiQue answers.
+
+### Latency
+
+One request at a time on one L40S, every cache load a cold-attested `layerwise`
+read inside the request's time to first token (TTFT). Each speedup is the job's
+baseline median TTFT divided by the cache arm's median TTFT, with a 95%
+bootstrap interval:
+
+| Dataset | Median TTFT, s (baseline / Vanilla / Attuner) | TTFT speedup, Vanilla | TTFT speedup, Attuner | Median time to completion, s (Vanilla / Attuner) |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA | 0.134 / 0.137 / 0.139 | 0.97× [0.97, 1.00] | 0.97× [0.96, 0.99] | 0.286 / 0.279 |
+| MuSiQue | 0.155 / 0.158 / 0.159 | 0.98× [0.97, 0.99] | 0.98× [0.96, 0.99] | 1.446 / 0.304 |
+
+| Dataset | Vanilla handoff slots | Vanilla injected | Attuner handoff slots | Attuner injected |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA | 2635.8 | 2628.2 | 2635.8 | 2635.8 |
+| MuSiQue | 3050.7 | 3043.3 | 3050.7 | 3050.7 |
+
+- **TTFT:** at these 2.6K–3.1K-token prompts an L40S prefills as fast as it
+  reads a cold payload from local disk, so neither cache method lowers TTFT here,
+  unlike on an L4 ([KV Packet's canary](../kv-packet-vllm-canary/): 3.3×
+  for Vanilla). Attuner's TTFT is within 1% of Vanilla's: it injects the same
+  payload plus the final partial block's few slots.
+- **Time to completion:** on MuSiQue Attuner finishes in 0.304 s against
+  Vanilla's 1.446 s, because Vanilla's answers average 100 tokens against 20.
+
+### Jobs And Cost
+
+| Job | Dataset | Examples | Cache arm | Loads | Gate | Cold-attested requests | Loads covering the whole prefix | Run-hours |
+| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| `smoke-layerwise` | HotpotQA | 20 | attuner | layerwise | passed | 20 | 21/21 | 0.20 |
+| `smoke-serial` | HotpotQA | 20 | attuner | serial | passed | 20 | 21/21 | 0.17 |
+| `vanilla-hotpotqa` | HotpotQA | 200 | vanilla_prefill | layerwise | passed | 200 | 8/201 | 0.47 |
+| `attuner-hotpotqa` | HotpotQA | 200 | attuner | layerwise | passed | 200 | 201/201 | 0.46 |
+| `vanilla-musique` | MuSiQue | 200 | vanilla_prefill | layerwise | passed | 200 | 11/201 | 0.59 |
+| `attuner-musique` | MuSiQue | 200 | attuner | layerwise | passed | 200 | 201/201 | 0.55 |
+
+The six jobs used 2.44 GPU-hours, against the projection's 4, with the merge job's
+0.02. Loads include each job's warmup request. Every job ran on the dedicated
+`g6e.8xlarge` node (NVIDIA L40S, driver 580.196.07) with vLLM 0.30.0+cu129, torch
+2.13.0+cu129, transformers 5.12.1, and the Cachet wheel built from
+`a797d78bfe829a17bb1ca85bb388e4162d035e4a` (SHA-256
+`dbcc212c1c7911f7e8e6824b0556457963861cc9d5cef70e680aed913ddf03be`). Run IDs
+are in the record as supplementary provenance; the raw outputs stay on the
+team's Databricks Volume.

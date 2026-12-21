@@ -9,8 +9,9 @@ Qwen3-4B result with the authors' code in
 whose position ablation chose to train Cachet's adapters on documents at their
 true positions.
 [`benchmarks/appendix/attuner-quality-v2-canary/`](../benchmarks/appendix/attuner-quality-v2-canary/)
-trains adapters for Qwen3-4B-Instruct-2507 on Cachet's Quality v2 prompts. This
-page is the serving contract for vLLM. SGLang support comes later.
+trains adapters for Qwen3-4B-Instruct-2507 on Cachet's Quality v2 prompts; they
+beat Vanilla KV there on HotpotQA and MuSiQue. This page is the serving contract
+for vLLM. SGLang support comes later.
 
 ## What An Attuner Handoff Holds
 
@@ -64,7 +65,13 @@ kind `reader_lora`. Its reuse plan requires complete prefix coverage. With
 Vanilla's block-aligned coverage, vLLM would recompute the last document's
 final partial block through the merged weights with full attention, which is
 not the KV the adapter was trained to read. Its upstream reproduction is
-recorded. Engine validation and the live canary have not run yet.
+recorded, and engine validation and the live canary passed in the
+[vLLM canary](../benchmarks/appendix/attuner-vllm-canary/): on one L40S every
+Attuner load injected its whole cached prefix into the merged checkpoint its
+artifacts name, and Attuner beat Vanilla KV by 0.170 exact match on HotpotQA and
+0.060 on MuSiQue, within 0.005 of the
+[Transformers canary](../benchmarks/appendix/attuner-quality-v2-canary/).
+Publication evidence awaits the final comparison.
 
 ## Generating Artifacts
 
