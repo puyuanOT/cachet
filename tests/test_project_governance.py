@@ -1079,6 +1079,8 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-quality-v2-canary/build_training_data.py",
         "appendix/attuner-quality-v2-canary/campaign-plan.json",
         "appendix/attuner-quality-v2-canary/canary_job.py",
+        "appendix/attuner-vllm-canary/README.md",
+        "appendix/attuner-vllm-canary/campaign-plan.json",
         "verify_sealed_records.py",
     }
     expected_directories = {
@@ -1099,6 +1101,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/kv-packet-vllm-canary",
         "appendix/attuner-upstream-reproduction",
         "appendix/attuner-quality-v2-canary",
+        "appendix/attuner-vllm-canary",
     }
     assert {
         relative_path

@@ -1,0 +1,50 @@
+{
+  "bootstrap": {
+    "interval": "percentile 2.5 and 97.5",
+    "resamples": 10000,
+    "seed": 260936722,
+    "unit": "example, paired across arms"
+  },
+  "budget": {
+    "phase_gpu_hours_cap": 80,
+    "projection_stop_gpu_hours": 20,
+    "workload": "attuner-integration"
+  },
+  "data": {
+    "examples": {"hotpotqa": 200, "musique": 200},
+    "inputs_sha256": {
+      "hotpotqa": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc",
+      "musique": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+    },
+    "smoke_examples": 20
+  },
+  "decisions": {
+    "engine_validation": [
+      "every attuner job passes the release gate",
+      "every attuner load covers its handoff's whole cached prefix",
+      "smoke answers are identical with layerwise and serial loads",
+      "every attuner artifact's adapter names the merged checkpoint its cache arm served"
+    ],
+    "live_canary": {
+      "beats_vanilla": "95% interval of mean(attuner - vanilla) lies above 0",
+      "datasets": ["hotpotqa", "musique"],
+      "transformers_reference": {
+        "arm": "attuner",
+        "max_abs_point_difference": 0.05,
+        "rule": "95% interval of mean(vllm attuner - transformers attuner) contains 0"
+      }
+    },
+    "requires": "the Transformers canary's G1 decision passes"
+  },
+  "engine": {"cold_load_readers": 8, "cold_load_strategy": "layerwise", "hardware_target": "aws-g6e-l40s", "vllm": "0.30.0"},
+  "jobs": [
+    {"cache_method": "attuner", "checkpoint": "hotpotqa", "dataset": "hotpotqa", "examples": 20, "id": "smoke-layerwise", "loads": "layerwise"},
+    {"cache_method": "attuner", "checkpoint": "hotpotqa", "dataset": "hotpotqa", "examples": 20, "id": "smoke-serial", "loads": "serial"},
+    {"cache_method": "vanilla_prefill", "dataset": "hotpotqa", "examples": 200, "id": "vanilla-hotpotqa", "loads": "layerwise"},
+    {"cache_method": "attuner", "checkpoint": "hotpotqa", "dataset": "hotpotqa", "examples": 200, "id": "attuner-hotpotqa", "loads": "layerwise"},
+    {"cache_method": "vanilla_prefill", "dataset": "musique", "examples": 200, "id": "vanilla-musique", "loads": "layerwise"},
+    {"cache_method": "attuner", "checkpoint": "musique", "dataset": "musique", "examples": 200, "id": "attuner-musique", "loads": "layerwise"}
+  ],
+  "model": {"dtype": "bfloat16", "id": "Qwen/Qwen3-4B-Instruct-2507", "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"},
+  "record_type": "cachet.attuner_vllm_canary.campaign_plan.v1"
+}
