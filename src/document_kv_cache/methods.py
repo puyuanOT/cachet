@@ -21,7 +21,12 @@ from importlib import import_module
 from types import MappingProxyType
 from typing import Any
 
-from document_kv_cache.artifact_identity import ArtifactIdentity
+from document_kv_cache.artifact_identity import (
+    ADAPTER_KIND_PROMPT_SLOTS,
+    ADAPTER_KIND_READER_LORA,
+    ADAPTER_KINDS,
+    ArtifactIdentity,
+)
 from document_kv_cache.models import CacheGenerationMethod
 from document_kv_cache.reuse_contract import (
     ENGINE_NATIVE_ARTIFACT_FORMAT,
@@ -355,6 +360,9 @@ class MethodSpec:
             cached slot from the artifact.
         requires_adapter_identity: Artifacts must carry an
             :class:`~document_kv_cache.artifact_identity.AdapterIdentity`.
+        adapter_kind: The kind that adapter must be. A method that requires an
+            adapter and leaves this unset requires ``prompt_slots``, the only kind
+            that existed before kinds were added.
         description: What the method does and what (if anything) is still missing.
     """
 
@@ -380,11 +388,19 @@ class MethodSpec:
     lifecycle: MethodLifecycle | None = None
     prefix_coverage: PrefixCoverage = PrefixCoverage.BLOCK_ALIGNED
     requires_adapter_identity: bool = False
+    adapter_kind: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "prefix_coverage", PrefixCoverage(self.prefix_coverage))
         if type(self.requires_adapter_identity) is not bool:
             raise ValueError("requires_adapter_identity must be a boolean")
+        if self.requires_adapter_identity:
+            adapter_kind = self.adapter_kind or ADAPTER_KIND_PROMPT_SLOTS
+            if adapter_kind not in ADAPTER_KINDS:
+                raise ValueError(f"adapter_kind must be one of {sorted(ADAPTER_KINDS)}")
+            object.__setattr__(self, "adapter_kind", adapter_kind)
+        elif self.adapter_kind is not None:
+            raise ValueError("adapter_kind requires requires_adapter_identity=True")
         method_id = self.method_id
         _validate_identifier("method", method_id)
         _validate_identifier("artifact_version", self.artifact_version)
@@ -767,7 +783,10 @@ def validate_registered_reuse_plan(
             != expected_plan.artifact_format.version
         ):
             identity_mismatches.append("artifact_format_version")
-        if (artifact_identity.adapter is not None) != method.requires_adapter_identity:
+        adapter = artifact_identity.adapter
+        if (adapter is not None) != method.requires_adapter_identity or (
+            adapter is not None and adapter.kind != method.adapter_kind
+        ):
             identity_mismatches.append("adapter")
         if identity_mismatches:
             raise ValueError(
@@ -847,12 +866,38 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         handoff_topology=PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY,
         prefix_coverage=PrefixCoverage.COMPLETE,
         requires_adapter_identity=True,
+        adapter_kind=ADAPTER_KIND_PROMPT_SLOTS,
         description=(
             "Reuse pre-RoPE KV computed alone for the preamble and for each document "
             "wrapped in trained header and trailer vectors. Each adapter slot is one "
             "placeholder token in the served prompt, and the engine must load every "
             "cached slot, so vLLM never embeds a placeholder. vLLM only; SGLang is "
             "not supported yet."
+        ),
+    ),
+    MethodSpec(
+        method=CacheGenerationMethod.ATTUNER,
+        display_name="Attuner",
+        arm_id=DOCUMENT_KV_CACHE_ARM,
+        connector_mode=CACHET_CONNECTOR_MODE,
+        pre_rope=True,
+        selective_recompute=False,
+        implemented=True,
+        lifecycle=MethodLifecycle(
+            code_status=MethodCodeStatus.RUNNABLE,
+            upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
+        ),
+        generator_factory="document_kv_cache.attuner:build_attuner_chunk_generator",
+        handoff_topology=PER_DOCUMENT_HANDOFF_TOPOLOGY,
+        prefix_coverage=PrefixCoverage.COMPLETE,
+        requires_adapter_identity=True,
+        adapter_kind=ADAPTER_KIND_READER_LORA,
+        description=(
+            "Reuse Vanilla KV's pre-RoPE per-document KV, computed by the unmodified "
+            "base model, and serve a checkpoint that merges in a LoRA on the query "
+            "projections trained to read it. The engine must load every cached slot, "
+            "and only the checkpoint whose merged adapter the artifacts name may read "
+            "them. vLLM only; SGLang is not supported yet."
         ),
     ),
     MethodSpec(

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Attuner (arXiv 2609.36722) is a runnable method for vLLM; see
+  `docs/attuner.md`. Its artifacts are Vanilla KV's bytes from the base model,
+  and the cache arm serves a checkpoint with a query-projection LoRA merged in.
+  `ArtifactIdentity.adapter` records gain a kind: `reader_lora` names the
+  adapter, its training config, the base model, and the merged checkpoint's
+  digest, while KV Packet's `prompt_slots` records omit the kind and keep their
+  artifact ids. `MethodSpec.adapter_kind` names the kind a method's artifacts
+  must carry. `python -m cachet.attuner merge` folds an adapter into a base
+  checkpoint and writes `cachet-reader-adapter.json` with every file's digest,
+  and `verify` checks it. The vLLM provider reads that sidecar from the
+  directory vLLM serves and injects only artifacts that name its adapter.
+  `AttunerChunkGenerator` (registered factory `build_attuner_chunk_generator`)
+  generates the artifacts with complete prefix coverage.
 - KV Packet (arXiv 2604.13226) is a runnable method for vLLM; see
   `docs/kv-packet.md`. `KVPacketChunkGenerator` (`cachet.kv_packet`, registered
   factory `build_kv_packet_chunk_generator`) wraps each document segment in

@@ -18,10 +18,14 @@ from types import SimpleNamespace
 from typing import Any, Protocol
 
 from document_kv_cache.artifact_identity import (
+    ADAPTER_KIND_PROMPT_SLOTS,
+    ADAPTER_KIND_READER_LORA,
     AdapterIdentity,
+    ArtifactIdentity,
     RuntimeCompatibilityHandshake,
     RuntimeIdentity,
 )
+from document_kv_cache.attuner import read_reader_adapter_sidecar
 from document_kv_cache.cache import ByteLRU
 from document_kv_cache.engine_protocol import (
     KVKeyPositionEncoding,
@@ -515,11 +519,20 @@ class DocumentKVNativeProvider:
         operation_handlers: RuntimeOperationHandlerRegistry | None = None,
         method_registry: MethodRegistry | None = None,
         kv_load_failure_policy: str | None = None,
+        served_reader_adapter: AdapterIdentity | None = None,
     ) -> None:
         payload_cache_max_bytes = _non_negative_int(
             payload_cache_max_bytes,
             field_name="payload_cache_max_bytes",
         )
+        if served_reader_adapter is not None and (
+            not isinstance(served_reader_adapter, AdapterIdentity)
+            or served_reader_adapter.kind != ADAPTER_KIND_READER_LORA
+        ):
+            raise TypeError("served_reader_adapter must be a reader_lora AdapterIdentity or None")
+        # The reader adapter merged into the checkpoint vLLM serves, from its
+        # sidecar. Only artifacts that name exactly this adapter may be injected.
+        self.served_reader_adapter = served_reader_adapter
         if kv_load_failure_policy not in (None, "fail", "recompute"):
             raise ValueError("kv_load_failure_policy must be 'fail', 'recompute', or None")
         self.kv_load_failure_policy = kv_load_failure_policy
@@ -2076,7 +2089,7 @@ class DocumentKVNativeProvider:
             raise ValueError("complete-prefix document KV loads require token contracts for every segment")
         identity = load.actions.reservation.artifact_identity
         adapter = None if identity is None else identity.adapter
-        if adapter is not None:
+        if adapter is not None and adapter.kind == ADAPTER_KIND_PROMPT_SLOTS:
             token_ids = _request_token_ids(request)
             assert token_ids is not None  # _verify_request_token_contracts requires them.
             _verify_placeholder_positions(load.actions, token_ids, adapter)
@@ -2091,6 +2104,7 @@ class DocumentKVNativeProvider:
             method_registry=self.method_registry,
         )
         artifact_identity = load.actions.reservation.artifact_identity
+        self._verify_served_reader_adapter(artifact_identity)
         if artifact_identity is None:
             return
         if self.runtime_identity is None:
@@ -2103,6 +2117,31 @@ class DocumentKVNativeProvider:
             artifact_identity,
             self.runtime_identity,
         ).require_compatible()
+
+    def _verify_served_reader_adapter(self, identity: ArtifactIdentity | None) -> None:
+        """Inject reader-adapter artifacts only into the checkpoint that merges their adapter."""
+
+        adapter = None if identity is None else identity.adapter
+        wanted = adapter if adapter is not None and adapter.kind == ADAPTER_KIND_READER_LORA else None
+        served = self.served_reader_adapter
+        if wanted == served:
+            return
+        if wanted is None:
+            assert served is not None
+            raise ValueError(
+                f"vLLM serves a checkpoint that merges reader adapter {served.adapter_sha256}; "
+                "only artifacts that name that adapter may be injected"
+            )
+        if served is None:
+            raise ValueError(
+                f"document KV artifacts need the checkpoint that merges reader adapter "
+                f"{wanted.adapter_sha256} (merged checkpoint {wanted.merged_checkpoint_sha256}), "
+                "but vLLM serves a checkpoint without a reader adapter"
+            )
+        raise ValueError(
+            f"document KV artifacts name merged checkpoint {wanted.merged_checkpoint_sha256}, "
+            f"but vLLM serves merged checkpoint {served.merged_checkpoint_sha256}"
+        )
 
 
 class _MutableHandoffSource:
@@ -2265,6 +2304,7 @@ def build_document_kv_provider(
     telemetry_jsonl = _telemetry_jsonl_from_config(extra_config)
     runtime_identity = _runtime_identity_from_config(extra_config)
     require_runtime_handshake = _require_runtime_handshake_from_config(extra_config)
+    served_reader_adapter = _served_reader_adapter(vllm_config)
     if source_factory is None:
         return DocumentKVNativeProvider(
             payload_cache_max_bytes=payload_cache_max_bytes,
@@ -2275,6 +2315,7 @@ def build_document_kv_provider(
             operation_handlers=operation_handlers,
             method_registry=method_registry,
             kv_load_failure_policy=kv_load_failure_policy,
+            served_reader_adapter=served_reader_adapter,
         )
     if not isinstance(source_factory, str) or not source_factory.strip():
         raise ValueError(f"{DOCUMENT_KV_HANDOFF_SOURCE_FACTORY_CONFIG_KEY} must be a non-empty module:attribute string")
@@ -2290,7 +2331,17 @@ def build_document_kv_provider(
         operation_handlers=operation_handlers,
         method_registry=method_registry,
         kv_load_failure_policy=kv_load_failure_policy,
+        served_reader_adapter=served_reader_adapter,
     )
+
+
+def _served_reader_adapter(vllm_config: object | None) -> AdapterIdentity | None:
+    """The reader adapter named by the sidecar of the checkpoint directory vLLM serves, if any."""
+
+    model = getattr(getattr(vllm_config, "model_config", None), "model", None)
+    if not isinstance(model, str) or not os.path.isdir(model):
+        return None
+    return read_reader_adapter_sidecar(model)
 
 
 def _kv_load_failure_policy(vllm_config: object | None) -> str | None:

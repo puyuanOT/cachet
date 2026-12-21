@@ -4,7 +4,12 @@ from dataclasses import replace
 
 import pytest
 
-from document_kv_cache.artifact_identity import AdapterIdentity, ArtifactIdentity
+from document_kv_cache.artifact_identity import (
+    ADAPTER_KIND_PROMPT_SLOTS,
+    ADAPTER_KIND_READER_LORA,
+    AdapterIdentity,
+    ArtifactIdentity,
+)
 from document_kv_cache.methods import (
     BASELINE_PREFILL_ARM,
     CACHET_CONNECTOR_MODE,
@@ -95,6 +100,7 @@ def test_builtin_executable_methods_are_registered_as_implemented():
         CacheGenerationMethod.FULL_PREFIX_PREFILL,
         CacheGenerationMethod.VANILLA_PREFILL,
         CacheGenerationMethod.KV_PACKET,
+        CacheGenerationMethod.ATTUNER,
     }
 
 
@@ -177,6 +183,36 @@ def test_kv_packet_is_runnable_with_complete_prefix_coverage_and_an_adapter():
     assert spec.load_generator_factory().__name__ == "build_kv_packet_chunk_generator"
 
 
+def test_attuner_reads_vanilla_payloads_completely_through_a_reader_adapter():
+    spec = method_spec(CacheGenerationMethod.ATTUNER)
+    vanilla = method_spec(CacheGenerationMethod.VANILLA_PREFILL)
+    assert spec.implemented is True
+    assert spec.generator_factory == "document_kv_cache.attuner:build_attuner_chunk_generator"
+    assert spec.handoff_topology == vanilla.handoff_topology == PER_DOCUMENT_HANDOFF_TOPOLOGY
+    assert (spec.pre_rope, spec.position_handling) == (vanilla.pre_rope, vanilla.position_handling)
+    assert spec.requires_adapter_identity is True
+    assert spec.adapter_kind == ADAPTER_KIND_READER_LORA
+    assert method_spec(CacheGenerationMethod.KV_PACKET).adapter_kind == ADAPTER_KIND_PROMPT_SLOTS
+    assert spec.lifecycle == MethodLifecycle(
+        code_status=MethodCodeStatus.RUNNABLE,
+        upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
+    )
+    plan = spec.reuse_plan()
+    assert plan.prefix_coverage == PrefixCoverage.COMPLETE
+    assert plan.token_recompute_policy == TokenRecomputePolicy.NONE
+    assert (plan.payload_decoder, plan.token_selector, plan.token_recomputer) == (None, None, None)
+    assert spec.load_generator_factory().__name__ == "build_attuner_chunk_generator"
+
+
+def test_method_adapter_kind_requires_an_adapter_and_a_known_kind():
+    base = method_spec(CacheGenerationMethod.VANILLA_PREFILL)
+    assert replace(base, method="example.adapted", requires_adapter_identity=True).adapter_kind == ADAPTER_KIND_PROMPT_SLOTS
+    with pytest.raises(ValueError, match="adapter_kind requires"):
+        replace(base, method="example.adapted", adapter_kind=ADAPTER_KIND_READER_LORA)
+    with pytest.raises(ValueError, match="adapter_kind must be one of"):
+        replace(base, method="example.adapted", requires_adapter_identity=True, adapter_kind="other")
+
+
 def test_preamble_topology_counts_one_segment_more_than_documents():
     topology = PREAMBLE_AND_PER_DOCUMENT_HANDOFF_TOPOLOGY
     topology.validate_attested_counts(method_id="kv_packet", document_count=3, segment_count=4)
@@ -225,6 +261,28 @@ def test_registered_plan_requires_the_method_adapter_identity():
         validate_registered_reuse_plan(vanilla.reuse_plan(), artifact_identity=replace(vanilla_identity, adapter=adapter))
     with pytest.raises(ValueError, match="prefix_coverage"):
         validate_registered_reuse_plan(replace(kv_packet.reuse_plan(), prefix_coverage=PrefixCoverage.BLOCK_ALIGNED))
+
+    attuner = method_spec(CacheGenerationMethod.ATTUNER)
+    reader = AdapterIdentity(
+        kind=ADAPTER_KIND_READER_LORA,
+        adapter_sha256="b" * 64,
+        source="test-reader",
+        train_config_sha256="c" * 64,
+        rank=8,
+        alpha=16.0,
+        target_modules=("q_proj",),
+        layers=(0, 1),
+        base_model_id="model",
+        base_model_revision="rev",
+        merged_checkpoint_sha256="d" * 64,
+    )
+    attuner_identity = replace(identity, method_id="attuner", method_version=attuner.artifact_version)
+    validate_registered_reuse_plan(attuner.reuse_plan(), artifact_identity=replace(attuner_identity, adapter=reader))
+    for wrong in (None, adapter):
+        with pytest.raises(ValueError, match="adapter"):
+            validate_registered_reuse_plan(attuner.reuse_plan(), artifact_identity=replace(attuner_identity, adapter=wrong))
+    with pytest.raises(ValueError, match="adapter"):
+        validate_registered_reuse_plan(kv_packet.reuse_plan(), artifact_identity=replace(identity, adapter=reader))
 
 
 def test_application_engine_native_method_registers_without_generator():

@@ -16,6 +16,7 @@ _PUBLIC_SUBMODULES = frozenset(
         "admission",
         "adapter_scaffold",
         "artifact_identity",
+        "attuner",
         "benchmark_plan",
         "benchmark_plan_executor",
         "benchmark_handoff_bundles",
