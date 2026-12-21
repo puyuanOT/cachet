@@ -99,3 +99,82 @@ def test_infoflow_patch_changes_only_the_qwen_head_dim_think_block_and_sink_toke
     assert sum('getattr(config, "head_dim", None)' in line for line in added) == 3
     assert any('os.environ.get("INFOFLOW_NO_SINK") == "1"' in line for line in added)
     assert any('os.environ.get("INFOFLOW_NO_THINK") == "1"' in line for line in added)
+
+
+def _verifier():
+    spec = importlib.util.spec_from_file_location("verify_infoflow_reproduction", EVIDENCE_DIR / "verify_infoflow_reproduction.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _synthetic_record(verifier, *, infoflow_offset: float = 0.0, no_recompute: float = 0.05, narrativeqa_mode: str = "truncated") -> dict:
+    """A record whose InfoFlow KV scores sit at the paper's means plus an offset."""
+
+    plan = _plan()
+    size = plan["data"]["scored_examples"]
+    paper = plan["paper_table3_passage_split"]
+    ids = [f"example-{index}" for index in range(size)]
+
+    def cell(dataset: str) -> dict:
+        return {"ids": ids, "baseline": [0.5] * size, "cacheblend": [0.3] * size, "no_recompute": [no_recompute] * size,
+                "guided_recompute_norm": [paper["guided_recompute_norm"][dataset] + infoflow_offset] * size}
+
+    record = {
+        "record_type": verifier.RECORD_TYPE,
+        "campaign_plan_sha256": hashlib.sha256((EVIDENCE_DIR / "campaign-plan.json").read_bytes()).hexdigest(),
+        "narrativeqa_mode": narrativeqa_mode,
+        "bootstrap": {"resamples": 50, "seed": plan["bootstrap"]["seed"]},
+        "runs": [{"label": "r1", "hours": 1.0}],
+        "diagnostic_hours": 0.5,
+        "scores": {dataset: cell(dataset) for dataset in verifier.DATASETS},
+        "timings": {dataset: {arm: {field: [1.0] * size for field in fields} for arm, fields in verifier.TIMING_FIELDS.items()}
+                    for dataset in verifier.DATASETS},
+        "secondary": {variant: {dataset: cell(dataset) for dataset in verifier.DATASETS} for variant in verifier.SECONDARY_VARIANTS},
+    }
+    return _sealed(verifier, record)
+
+
+def _sealed(verifier, record: dict) -> dict:
+    record["derived"] = verifier.derive(record, _plan(), resamples=record["bootstrap"]["resamples"])
+    record["closed_record_sha256"] = verifier.closed_sha256(record)
+    return record
+
+
+def test_infoflow_verifier_applies_the_decision_rule_and_the_truncation_amendment():
+    verifier = _verifier()
+
+    reproduced = _synthetic_record(verifier)
+    assert verifier.verify(reproduced) == []
+    assert reproduced["derived"]["upstream_reproduction"] == "reproduced"
+    assert reproduced["derived"]["run_hours"] == 1.5
+    assert reproduced["derived"]["criteria"]["counted_datasets"] == ["2wikimqa", "hotpotqa", "musique"]
+    assert reproduced["derived"]["criteria"]["required_within_tolerance"] == 3
+    assert _synthetic_record(verifier, infoflow_offset=-0.04)["derived"]["upstream_reproduction"] == "not_reproduced"
+    assert _synthetic_record(verifier, no_recompute=0.9)["derived"]["upstream_reproduction"] == "not_reproduced"
+
+    size = _plan()["data"]["scored_examples"]
+    for mode, decision in (("untruncated", "reproduced"), ("truncated", "not_reproduced")):
+        one_off = _synthetic_record(verifier, narrativeqa_mode=mode)
+        one_off["scores"]["musique"]["guided_recompute_norm"] = [0.45] * size
+        assert _sealed(verifier, one_off)["derived"]["upstream_reproduction"] == decision, mode
+
+
+def test_infoflow_verifier_rejects_altered_scores_missing_examples_and_unsealed_records():
+    verifier = _verifier()
+
+    altered = _synthetic_record(verifier)
+    altered["scores"]["hotpotqa"]["guided_recompute_norm"][0] = 0.0
+    altered["closed_record_sha256"] = verifier.closed_sha256(altered)
+    assert "derived.means differs from the values recomputed from the scores" in verifier.verify(altered)
+    unsealed = _synthetic_record(verifier)
+    unsealed["diagnostic_hours"] = 0.25
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed)
+    short = json.loads(json.dumps(_synthetic_record(verifier)))
+    for values in short["scores"]["musique"].values():
+        values.pop()
+    assert any(issue.startswith("scores/primary/musique must hold 199") for issue in verifier.verify(short))
+    reordered = json.loads(json.dumps(_synthetic_record(verifier)))
+    reordered["secondary"]["nosink"]["2wikimqa"]["ids"].reverse()
+    assert "2wikimqa: secondary runs must score the primary run's examples in the same order" in verifier.verify(reordered)
