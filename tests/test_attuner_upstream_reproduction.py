@@ -45,7 +45,7 @@ def test_attuner_plan_targets_and_rule_match_the_readme():
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
     targets = plan["paper_targets"]["values"]
 
-    assert "Status: **pre-registered; runs pending.**" in readme
+    assert "Status: **complete; Attuner's Qwen3-4B result reproduced, and the next phase trains on true positions.**" in readme
     for method in ("full", "pic", "attuner"):
         for dataset in ("musique", "personamem_v2", "theoremqa", "champ"):
             assert f"{targets[method][dataset]:.2f}" in readme
@@ -222,6 +222,35 @@ def test_attuner_verifier_rejects_altered_scores_subsets_and_seals():
     unsealed = copy.deepcopy(record)
     unsealed["diagnostic_hours"] = 9.0
     assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap=False)
+
+
+def _record() -> dict:
+    return json.loads((EVIDENCE_DIR / "attuner-upstream-reproduction.json").read_text(encoding="utf-8"))
+
+
+def test_attuner_record_recomputes_its_point_values_and_decision():
+    verifier = _verifier()
+    record = _record()
+
+    assert verifier.verify(record, bootstrap=False) == []
+    assert record["derived"]["upstream_reproduction"] == "reproduced"
+    assert record["derived"]["geometry"] == "true_positions"
+    assert all(record["derived"]["criteria"].values())
+
+
+def test_attuner_record_matches_the_readme_and_keeps_no_text():
+    record = _record()
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    serialized = json.dumps(record)
+
+    assert record["closed_record_sha256"] in readme
+    assert record["pre_registration_commit"] in readme and all(commit in readme for commit in record["amendment_commits"])
+    assert "Decision: `upstream_reproduction`: **reproduced**." in readme
+    assert f"{record['derived']['run_hours']:.2f} of its 100 GPU-hours" in readme
+    assert record["derived"]["run_hours"] <= _plan()["budget"]["gpu_hours_cap"]
+    assert [run["label"] for run in record["runs"]] == ["1a-r1", "1a-r2", "1a-r3", "1a-r4"]
+    for forbidden in ("raw_output", "extracted_answer", "ground_truth", "prompt_token_ids", "messages", "opentable", "1216-052918"):
+        assert forbidden not in serialized
 
 
 def test_attuner_ablation_patch_only_adds_the_pic_pos_student():

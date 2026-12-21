@@ -1,8 +1,12 @@
 # Attuner Upstream Reproduction On Qwen3-4B
 
-Status: **pre-registered; runs pending.** This file fixes the setting, the steps,
-and the decision rules before any GPU run. Results are added below them without
-changing any of them.
+Status: **complete; Attuner's Qwen3-4B result reproduced, and the next phase
+trains on true positions.** The setting, steps, and decision rules below were
+committed in `33a4f800c72ad007a63cac8b71f6cb65eebe4712` before any GPU run and
+amended after the pilot in `0a5d1f39faf7c912a8728669751d919f067891b3` and
+`99fc2867c796aa2501a754ac6e3b60e4bb335bcd`. The verifier was committed in
+`2b6aa137493df1593348626770e068c83f7c1cc0`, before any evaluation result
+existed. The [results](#results) follow them.
 
 [Attuner](https://arxiv.org/abs/2609.36722) trains a rank-8 LoRA on the query
 projections so a model can read documents whose KV was cached alone. Before
@@ -162,3 +166,86 @@ used 1.09 GPU-hours.
   and CHAMP stay complete. The projection falls to about 78 GPU-hours.
   PersonaMem-v2's numbers now carry about ±3 points of sampling noise, and the
   decision rule's PersonaMem-v2 check applies to the subset.
+
+## Run Notes (2026-12-17 to 21)
+
+Nothing else changed. After the pilot, every step succeeded on its first attempt,
+so none was rerun. Full prefill on all 2,417 MuSiQue examples scored 61.04 F1
+against the paper's 61.01: 64.4 on the 2-hop questions, 60.1 on the 3-hop ones,
+and 52.5 on the 4-hop ones. That confirms the pilot gate fired because of its
+subset. Teacher collection took 34.5 hours and training 2.5 hours. Both adapters
+ran 750 updates over all 12,000 requests, and their mean KL to the full-prefill
+teacher over the last 64 requests fell from 0.35 to 0.086 (local positions) and
+0.085 (true positions).
+
+## Results
+
+Decision: `upstream_reproduction`: **reproduced**. Attuner has no `MethodSpec`
+yet. The next phase adds one with this field set from this record. Geometry rule:
+**true positions**. The run used 76.30 of its 100 GPU-hours.
+
+| File | Contents |
+| --- | --- |
+| [`attuner-upstream-reproduction.json`](attuner-upstream-reproduction.json) | Each method's per-example score on every evaluated example (MuSiQue answer F1, otherwise correctness), keyed by public instance id; the environment, dataset revisions, and PersonaMem-v2 subset hashes; each job's run-hours; and every statistic below. `closed_record_sha256` `3f234381056db3c89101761d64faaefc8b1601283f0fe05145d89782eee53d1e` |
+| [`verify_attuner_reproduction.py`](verify_attuner_reproduction.py) | Recomputes every mean, paired interval, run-hour total, the decision, and the geometry rule from the record |
+
+```bash
+python benchmarks/appendix/attuner-upstream-reproduction/verify_attuner_reproduction.py
+```
+
+Scores, with the paper's Table 2 in parentheses (F1 for MuSiQue, accuracy
+elsewhere; PersonaMem-v2 on its fixed random 1,000):
+
+| Method | MuSiQue | PersonaMem-v2 | TheoremQA | CHAMP |
+| --- | ---: | ---: | ---: | ---: |
+| Full prefill | 61.04 (61.01) | 50.80 (53.28) | 71.89 (71.22) | 67.71 (69.06) |
+| PIC | 48.75 (48.69) | 47.70 (50.34) | 68.27 (66.80) | 65.02 (64.13) |
+| Attuner | 59.22 (58.06) | 50.90 (51.86) | 66.80 (68.81) | 68.61 (68.16) |
+| PIC-Pos, no adapter | 49.39 | | | |
+| Attuner trained on PIC-Pos caches | 57.76 | | | 69.06 |
+
+Paired differences, in points, with 95% intervals over examples:
+
+| Dataset | Comparison | Difference | 95% interval | Paper |
+| --- | --- | ---: | ---: | ---: |
+| MuSiQue | Attuner − PIC | +10.48 | [+8.83, +12.12] | +9.37 |
+| MuSiQue | Attuner − full prefill | −1.82 | [−3.40, −0.23] | −2.95 |
+| MuSiQue | PIC-Pos − PIC, no adapter | +0.64 | [−0.32, +1.62] | |
+| MuSiQue | PIC-Pos adapter − PIC adapter | −1.46 | [−2.63, −0.30] | |
+| PersonaMem-v2 | Attuner − PIC | +3.20 | [+0.60, +5.80] | +1.52 |
+| PersonaMem-v2 | Attuner − full prefill | +0.10 | [−2.40, +2.50] | −1.42 |
+| TheoremQA | Attuner − PIC | −1.47 | [−4.28, +1.34] | +2.01 |
+| TheoremQA | Attuner − full prefill | −5.09 | [−7.63, −2.68] | −2.41 |
+| CHAMP | Attuner − PIC | +3.59 | [−1.79, +8.97] | +4.03 |
+| CHAMP | Attuner − full prefill | +0.90 | [−4.04, +5.83] | −0.90 |
+| CHAMP | PIC-Pos adapter − PIC adapter | +0.45 | [−4.04, +5.38] | |
+
+- **The decision.** All three criteria hold:
+  - On MuSiQue, Attuner − PIC is +10.48 F1, with an interval of +8.83 to +12.12.
+  - Attuner's MuSiQue F1 is 1.16 above the paper's.
+  - Full prefill is 0.03 off the paper on MuSiQue and 2.48 off on PersonaMem-v2.
+- **The geometry rule, a narrow call.** The adapter trained on true positions
+  scores 1.46 F1 below the local-position adapter on MuSiQue, just inside the
+  1.5 margin; its interval runs from 0.30 to 2.63 below. On CHAMP it scores 0.45
+  above. So Qwen3-4B-Instruct-2507's adapter trains on true positions, the
+  geometry Cachet's Vanilla KV injects. True positions alone do almost nothing
+  without an adapter: PIC-Pos is 0.64 above PIC, as the paper reports.
+- **TheoremQA falls short of the paper.** It is the one dataset where Attuner
+  misses: 1.47 below PIC where the paper has it 2.01 above, and 5.09 below full
+  prefill. TheoremQA has one skill per request and is outside the training
+  mixture. It does not enter the decision.
+- **PersonaMem-v2 sits low for every method.** All three methods score about 2.5
+  points below the paper, consistent with sampling a fixed 1,000 of its 5,000
+  examples. Attuner − PIC is +3.20 there.
+- **Answers look like full prefill's again.** On MuSiQue, Attuner's answers
+  average 55.8 tokens, against PIC's 23.8 and full prefill's 63.2. Answer exact
+  match is 47.54 for Attuner, 35.29 for PIC, and 49.40 for full prefill.
+
+| Job | Steps | GPU-hours |
+| --- | --- | ---: |
+| `1a-r1` | `setup`, `prepare`, `pilot` | 1.09 |
+| `1a-r2` | `eval_musique_full` | 1.60 |
+| `1a-r3` | `collect`, `train` | 37.02 |
+| `1a-r4` | `eval`, `train_pos`, `eval_pos` | 36.43 |
+| 26 diagnostic jobs | Progress checks on the node | 0.15 |
+| Total | | 76.30 |
