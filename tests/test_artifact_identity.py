@@ -139,6 +139,81 @@ def test_adapter_identity_rejects_malformed_values_and_records():
         ArtifactIdentity.from_record(record)
 
 
+def _reader(**overrides):
+    values = {
+        "kind": "reader_lora",
+        "adapter_sha256": "a" * 64,
+        "source": "attuner-quality-v2-canary:hotpotqa",
+        "train_config_sha256": "b" * 64,
+        "rank": 8,
+        "alpha": 16.0,
+        "target_modules": ("q_proj",),
+        "layers": tuple(range(36)),
+        "base_model_id": "Qwen/Qwen3-4B-Instruct-2507",
+        "base_model_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+        "merged_checkpoint_sha256": "c" * 64,
+    }
+    values.update(overrides)
+    return AdapterIdentity(**values)
+
+
+def test_prompt_slot_adapter_records_keep_their_pre_kind_keys():
+    record = _adapter().to_record()
+
+    assert set(record) == {
+        "record_type",
+        "adapter_sha256",
+        "header_slots",
+        "trailer_slots",
+        "placeholder_token_id",
+        "source",
+        "train_config_sha256",
+    }
+    assert _adapter().kind == "prompt_slots"
+    with pytest.raises(ValueError, match="kind must be 'reader_lora'"):
+        AdapterIdentity.from_record({**record, "kind": "prompt_slots"})
+
+
+def test_reader_lora_adapter_round_trips_and_binds_its_merged_checkpoint():
+    reader = _reader()
+    record = reader.to_record()
+
+    assert record["kind"] == "reader_lora"
+    assert "placeholder_token_id" not in record and "header_slots" not in record
+    assert record["layers"] == list(range(36)) and record["target_modules"] == ["q_proj"]
+    assert AdapterIdentity.from_record(record) == reader
+    assert ArtifactIdentity.from_record(_artifact(adapter=reader).to_record()).adapter == reader
+    assert _reader(alpha=16).to_record() == record
+    assert _artifact(adapter=_reader(merged_checkpoint_sha256="d" * 64)).artifact_id != _artifact(adapter=reader).artifact_id
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    (
+        ({"placeholder_token_id": 7}, "no prompt slots"),
+        ({"header_slots": 1}, "no prompt slots"),
+        ({"train_config_sha256": None}, "train_config_sha256"),
+        ({"rank": 0}, "rank"),
+        ({"alpha": float("nan")}, "alpha"),
+        ({"target_modules": ()}, "target_modules"),
+        ({"target_modules": ("q_proj", "q_proj")}, "repeat"),
+        ({"layers": (1, 0)}, "strictly increasing"),
+        ({"layers": ()}, "layers"),
+        ({"base_model_revision": "unresolved"}, "resolved revision"),
+        ({"merged_checkpoint_sha256": None}, "merged_checkpoint_sha256"),
+        ({"kind": "other"}, "adapter kind"),
+    ),
+)
+def test_reader_lora_adapter_rejects_malformed_values(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        _reader(**overrides)
+
+
+def test_prompt_slot_adapter_rejects_reader_fields():
+    with pytest.raises(ValueError, match="no reader fields"):
+        _adapter(rank=8)
+
+
 def test_method_config_digest_is_key_order_independent():
     assert method_config_digest({"a": 1, "b": False}) == method_config_digest({"b": False, "a": 1})
 

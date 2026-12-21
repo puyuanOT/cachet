@@ -68,6 +68,11 @@ from document_kv_cache.engine_adapters import (
 from document_kv_cache.engine_probe import _validate_local_payload_uri
 from document_kv_cache.engine_protocol import kv_payload_axis_order_from_value
 from document_kv_cache.artifact_identity import method_config_digest as compute_method_config_digest
+from document_kv_cache.attuner import (
+    CACHET_ATTUNER_CHECKPOINT_ENV,
+    CACHET_ATTUNER_CHECKPOINT_SHA256_ENV,
+    verify_reader_adapter_checkpoint,
+)
 from document_kv_cache.kv_packet import (
     CACHET_KV_PACKET_ADAPTER_PATH_ENV,
     CACHET_KV_PACKET_ADAPTER_SHA256_ENV,
@@ -151,9 +156,12 @@ RELEASE_GENERATOR_FACTORY = (
 RELEASE_CACHE_METHOD = "vanilla_prefill"
 RELEASE_KV_PACKET_CACHE_METHOD = "kv_packet"
 RELEASE_KV_PACKET_GENERATOR_FACTORY = "document_kv_cache.kv_packet:build_kv_packet_chunk_generator"
+RELEASE_ATTUNER_CACHE_METHOD = "attuner"
+RELEASE_ATTUNER_GENERATOR_FACTORY = "document_kv_cache.attuner:build_attuner_chunk_generator"
 RELEASE_GENERATOR_FACTORIES = {
     RELEASE_CACHE_METHOD: RELEASE_GENERATOR_FACTORY,
     RELEASE_KV_PACKET_CACHE_METHOD: RELEASE_KV_PACKET_GENERATOR_FACTORY,
+    RELEASE_ATTUNER_CACHE_METHOD: RELEASE_ATTUNER_GENERATOR_FACTORY,
 }
 RELEASE_HANDOFF_DTYPE = "bfloat16"
 RELEASE_MEASUREMENT_SCOPES = ("latency",)
@@ -177,6 +185,7 @@ __all__ = [
     "RELEASE_LIMIT_PER_DATASET",
     "RELEASE_GENERATOR_FACTORY",
     "RELEASE_KV_PACKET_GENERATOR_FACTORY",
+    "RELEASE_ATTUNER_GENERATOR_FACTORY",
     "RELEASE_GENERATOR_FACTORIES",
     "VLLMSmokeBenchmarkConfig",
     "VLLMPreparedHandoffGenerationConfig",
@@ -285,6 +294,9 @@ class VLLMReleaseBenchmarkConfig:
     empty means the method's default (``{}``). The gate requires every artifact to
     carry it, so ``kv_packet``, whose configuration names its adapter, must declare
     it together with the adapter file, the adapter's digest, and its source.
+    ``attuner`` declares it together with ``attuner_checkpoint``, the merged
+    checkpoint directory the cache arm's vLLM server loads, and that checkpoint's
+    ``merged_checkpoint_sha256``. The baseline arm serves the base model.
 
     ``request_parallelism`` lists closed-loop client concurrency levels. With more
     than one level, the handoffs are generated once and each arm runs once per
@@ -314,6 +326,8 @@ class VLLMReleaseBenchmarkConfig:
     kv_packet_adapter_path: str = ""
     kv_packet_adapter_sha256: str = ""
     kv_packet_adapter_source: str = ""
+    attuner_checkpoint: str = ""
+    attuner_checkpoint_sha256: str = ""
     request_parallelism: tuple[int, ...] = (1,)
     force_output_length: bool = False
     input_tokens_target: int | None = None
@@ -371,6 +385,20 @@ class VLLMReleaseBenchmarkConfig:
                 raise ValueError("release kv_packet requires the method_config_digest its adapter produces")
         elif any(getattr(self, field_name) for field_name in adapter_fields):
             raise ValueError(f"release {self.cache_method} takes no KV Packet adapter")
+        checkpoint_fields = ("attuner_checkpoint", "attuner_checkpoint_sha256")
+        if self.cache_method == RELEASE_ATTUNER_CACHE_METHOD:
+            if self.generator_factory != RELEASE_ATTUNER_GENERATOR_FACTORY:
+                raise ValueError(f"release attuner generates with {RELEASE_ATTUNER_GENERATOR_FACTORY}")
+            for field_name in checkpoint_fields:
+                value = getattr(self, field_name)
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"release attuner requires {field_name}")
+            if not _is_sha256_hex(self.attuner_checkpoint_sha256):
+                raise ValueError("release attuner_checkpoint_sha256 must be a SHA-256 hex digest")
+            if not self.method_config_digest:
+                raise ValueError("release attuner requires the method_config_digest its adapter produces")
+        elif any(getattr(self, field_name) for field_name in checkpoint_fields):
+            raise ValueError(f"release {self.cache_method} serves no Attuner checkpoint")
 
     @property
     def cold_load_sidecars(self) -> str | None:
@@ -428,6 +456,11 @@ class VLLMReleaseBenchmarkConfig:
                 "path": self.kv_packet_adapter_path,
                 "sha256": self.kv_packet_adapter_sha256,
                 "source": self.kv_packet_adapter_source,
+            }
+        if self.cache_method == RELEASE_ATTUNER_CACHE_METHOD:
+            metadata["attuner_checkpoint"] = {
+                "path": self.attuner_checkpoint,
+                "merged_checkpoint_sha256": self.attuner_checkpoint_sha256,
             }
         if self.request_parallelism != (1,):
             metadata["request_parallelism"] = list(self.request_parallelism)
@@ -925,7 +958,8 @@ def release_cache_arm(release: VLLMReleaseBenchmarkConfig) -> BenchmarkArm:
 
 
 def release_generator_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
-    """Pin the Transformers generator to the revision vLLM serves, and KV Packet to its adapter."""
+    """Pin the Transformers generator to the revision vLLM serves, KV Packet to its adapter,
+    and Attuner to its merged checkpoint."""
 
     release = _required_release(config)
     env = {
@@ -942,6 +976,13 @@ def release_generator_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
                 CACHET_KV_PACKET_ADAPTER_PATH_ENV: _cluster_file_path(release.kv_packet_adapter_path),
                 CACHET_KV_PACKET_ADAPTER_SHA256_ENV: release.kv_packet_adapter_sha256,
                 CACHET_KV_PACKET_ADAPTER_SOURCE_ENV: release.kv_packet_adapter_source,
+            }
+        )
+    if release.cache_method == RELEASE_ATTUNER_CACHE_METHOD:
+        env.update(
+            {
+                CACHET_ATTUNER_CHECKPOINT_ENV: _cluster_file_path(release.attuner_checkpoint),
+                CACHET_ATTUNER_CHECKPOINT_SHA256_ENV: release.attuner_checkpoint_sha256,
             }
         )
     return env
@@ -991,7 +1032,19 @@ def release_command_context(config: VLLMSmokeBenchmarkConfig, *, suffix: str = "
         telemetry_path = config.release_telemetry_path(arm_id, suffix)
         telemetry_path.unlink(missing_ok=True)
         wait_for_port_release(config)
-        server = start_vllm_server(config, config.venv_python, log_path, telemetry_jsonl=telemetry_path)
+        served_checkpoint = release_served_checkpoint(config, arm_id)
+        if served_checkpoint is not None:
+            verify_reader_adapter_checkpoint(
+                served_checkpoint,
+                expected_sha256=_required_release(config).attuner_checkpoint_sha256,
+            )
+        server = start_vllm_server(
+            config,
+            config.venv_python,
+            log_path,
+            telemetry_jsonl=telemetry_path,
+            served_checkpoint=served_checkpoint,
+        )
         try:
             wait_for_server(server, log_path, config, timeout_seconds=config.server_start_timeout_seconds)
             yield
@@ -1001,6 +1054,15 @@ def release_command_context(config: VLLMSmokeBenchmarkConfig, *, suffix: str = "
             copy_file_if_exists(telemetry_path, config.output_dir / telemetry_path.name)
 
     return command_context
+
+
+def release_served_checkpoint(config: VLLMSmokeBenchmarkConfig, arm_id: str) -> str | None:
+    """The merged checkpoint directory an Attuner release serves for its cache arm, else None."""
+
+    release = config.release_benchmark
+    if release is None or release.cache_method != RELEASE_ATTUNER_CACHE_METHOD or arm_id != CACHE_REUSE_ARM:
+        return None
+    return _cluster_file_path(release.attuner_checkpoint)
 
 
 def gpu_hardware_fingerprint() -> str:
@@ -2104,14 +2166,17 @@ def build_vllm_server_args(
     python_executable: Path,
     *,
     telemetry_jsonl: Path | None = None,
+    served_checkpoint: str | None = None,
 ) -> list[str]:
+    """vLLM server command; ``served_checkpoint`` serves a local merged checkpoint instead of the hub model."""
+
     args = [
         str(python_executable),
         "-u",
         "-m",
         "vllm.entrypoints.openai.api_server",
         "--model",
-        HF_MODEL_ID,
+        HF_MODEL_ID if served_checkpoint is None else served_checkpoint,
         "--served-model-name",
         SERVED_MODEL_NAME,
         "--host",
@@ -2136,16 +2201,18 @@ def build_vllm_server_args(
     ]
     if config.release_benchmark is not None:
         layout = layout_for_model(SERVED_MODEL_NAME, dtype=RELEASE_HANDOFF_DTYPE)
-        args.extend(
-            [
-                "--revision",
-                config.release_benchmark.model_revision,
-                "--tokenizer-revision",
-                config.release_benchmark.model_revision,
-                "--block-size",
-                str(layout.block_size),
-            ]
-        )
+        if served_checkpoint is None:
+            args.extend(
+                [
+                    "--revision",
+                    config.release_benchmark.model_revision,
+                    "--tokenizer-revision",
+                    config.release_benchmark.model_revision,
+                ]
+            )
+        args.extend(["--block-size", str(layout.block_size)])
+    elif served_checkpoint is not None:
+        raise ValueError("only release benchmarks serve a merged checkpoint")
     return args
 
 
@@ -2155,9 +2222,15 @@ def start_vllm_server(
     log_path: Path,
     *,
     telemetry_jsonl: Path | None = None,
+    served_checkpoint: str | None = None,
 ) -> subprocess.Popen[str]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    argv = build_vllm_server_args(config, python_executable, telemetry_jsonl=telemetry_jsonl)
+    argv = build_vllm_server_args(
+        config,
+        python_executable,
+        telemetry_jsonl=telemetry_jsonl,
+        served_checkpoint=served_checkpoint,
+    )
     env = server_env(config)
     if config.release_benchmark is not None:
         env.update(release_server_env(config.release_benchmark))
@@ -2588,7 +2661,8 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         default=RELEASE_CACHE_METHOD,
         help=(
             f"Cache arm method (default {RELEASE_CACHE_METHOD}). kv_packet also needs "
-            "--release-method-config-digest and the --release-kv-packet-adapter-* options."
+            "--release-method-config-digest and the --release-kv-packet-adapter-* options; "
+            "attuner needs --release-method-config-digest and the --release-attuner-checkpoint* options."
         ),
     )
     parser.add_argument(
@@ -2610,6 +2684,16 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         "--release-kv-packet-adapter-source",
         default="",
         help="Adapter provenance for its identity record, such as repository@commit:path.",
+    )
+    parser.add_argument(
+        "--release-attuner-checkpoint",
+        default="",
+        help="Merged Attuner checkpoint directory the cache arm's vLLM server loads.",
+    )
+    parser.add_argument(
+        "--release-attuner-checkpoint-sha256",
+        default="",
+        help="Expected merged_checkpoint_sha256 of that checkpoint, from its sidecar.",
     )
     parser.add_argument(
         "--release-cold-load-strategy",
@@ -2686,6 +2770,8 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         kv_packet_adapter_path=args.release_kv_packet_adapter_path,
         kv_packet_adapter_sha256=args.release_kv_packet_adapter_sha256,
         kv_packet_adapter_source=args.release_kv_packet_adapter_source,
+        attuner_checkpoint=args.release_attuner_checkpoint,
+        attuner_checkpoint_sha256=args.release_attuner_checkpoint_sha256,
         request_parallelism=args.release_request_parallelism,
         force_output_length=args.release_force_output_length,
         input_tokens_target=args.release_input_tokens_target,

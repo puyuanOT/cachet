@@ -26,6 +26,11 @@ records, and CLI targets.
   backend-specific vLLM/SGLang adapter packages.
 - `artifact_identity.py` defines immutable artifact, tokenizer, and runtime
   compatibility identities.
+- `attuner.py` merges a trained Attuner adapter into a base checkpoint with a
+  sidecar naming the adapter and the merged files (`python -m cachet.attuner`),
+  verifies merged checkpoints, and generates Attuner artifacts: the base model's
+  Vanilla KV under a `reader_lora` adapter identity (`AttunerChunkGenerator`); see
+  `docs/attuner.md`.
 - `benchmark_plan.py` emits reproducible V1 dataset, benchmark, storage,
   native engine-probe, release-readiness sidecar, and release-evidence command
   plans. Its local and Databricks command-plan path is deliberately closed to

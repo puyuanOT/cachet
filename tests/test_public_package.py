@@ -533,6 +533,7 @@ EXPECTED_PUBLIC_SUBMODULES = frozenset(
     'adapter_scaffold',
     'admission',
     'artifact_identity',
+    'attuner',
     'benchmark_gates',
     'benchmark_handoff_bundles',
     'benchmark_handoffs',

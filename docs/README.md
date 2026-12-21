@@ -12,6 +12,7 @@ release-operation material.
 - `adding-a-kv-method.md` is the method-author path for scaffolding, contracts,
   serving integration, tests, and benchmark publication gates.
 - `kv-packet.md` is the KV Packet artifact and vLLM serving contract.
+- `attuner.md` is the Attuner merged-checkpoint and vLLM serving contract.
 - `production.md` explains the vLLM, SGLang, and managed-cloud deployment path.
 - `release-ops/` keeps maintainer-only release machinery and governance records
   away from the first-touch user path.

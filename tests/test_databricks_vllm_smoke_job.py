@@ -17,6 +17,7 @@ from document_kv_cache.databricks_vllm_smoke_job import (
     write_databricks_vllm_smoke_runner_script,
 )
 from document_kv_cache.vllm_smoke import (
+    RELEASE_ATTUNER_GENERATOR_FACTORY,
     RELEASE_KV_PACKET_GENERATOR_FACTORY,
     RELEASE_MAX_MODEL_LEN,
     VLLMReleaseBenchmarkConfig,
@@ -343,6 +344,51 @@ def test_main_kv_packet_release_parameters_round_trip_through_the_smoke_runner(t
         limit_per_dataset=200,
         method_config_digest="c" * 64,
         **adapter,
+    )
+
+
+def test_main_attuner_release_parameters_round_trip_through_the_smoke_runner(tmp_path):
+    payload_path = tmp_path / "payload.json"
+    (musique,) = (spec for spec in DATASET_SPECS if spec.startswith("musique="))
+    checkpoint = {"attuner_checkpoint": "/local_disk0/attuner/merged-musique", "attuner_checkpoint_sha256": "e" * 64}
+
+    exit_code = main(
+        [
+            "--benchmark-id",
+            "attuner-release-001",
+            "--output-dir",
+            "/Volumes/catalog/schema/volume/attuner-release",
+            "--runner-python-file",
+            "dbfs:/benchmarks/run_vllm_smoke.py",
+            "--single-user-name",
+            SINGLE_USER_NAME,
+            "--wheel-uri",
+            WHEEL_URI,
+            "--release-raw-dataset",
+            musique,
+            "--release-cache-method",
+            "attuner",
+            "--release-method-config-digest",
+            "c" * 64,
+            *(
+                item
+                for field_name, value in checkpoint.items()
+                for item in (f"--release-{field_name.replace('_', '-')}", value)
+            ),
+            "--output-json",
+            str(payload_path),
+        ]
+    )
+
+    assert exit_code == 0
+    parameters = json.loads(payload_path.read_text(encoding="utf-8"))["tasks"][0]["spark_python_task"]["parameters"]
+    smoke_config = parse_args(parameters[: parameters.index("--package-wheel-uri")])
+    assert smoke_config.release_benchmark == VLLMReleaseBenchmarkConfig(
+        raw_dataset_specs=(musique,),
+        cache_method="attuner",
+        generator_factory=RELEASE_ATTUNER_GENERATOR_FACTORY,
+        method_config_digest="c" * 64,
+        **checkpoint,
     )
 
 

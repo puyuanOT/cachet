@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Attuner (arXiv 2609.36722) is a runnable method for vLLM; see
+  `docs/attuner.md`. Its artifacts are Vanilla KV's bytes from the base model,
+  and the cache arm serves a checkpoint with a query-projection LoRA merged in.
+  `ArtifactIdentity.adapter` records gain a kind: `reader_lora` names the
+  adapter, its training config, the base model, and the merged checkpoint's
+  digest, while KV Packet's `prompt_slots` records omit the kind and keep their
+  artifact ids. `MethodSpec.adapter_kind` names the kind a method's artifacts
+  must carry. `python -m cachet.attuner merge` folds an adapter into a base
+  checkpoint and writes `cachet-reader-adapter.json` with every file's digest,
+  and `verify` checks it. The vLLM provider reads that sidecar from the
+  directory vLLM serves and injects only artifacts that name its adapter.
+  `AttunerChunkGenerator` (registered factory `build_attuner_chunk_generator`)
+  generates the artifacts with complete prefix coverage.
+- vLLM release benchmark: `--release-cache-method attuner` with
+  `--release-attuner-checkpoint`, `--release-attuner-checkpoint-sha256`, and
+  `--release-method-config-digest` serves the merged checkpoint to the cache
+  arm, after checking every file against its sidecar, and the base model to the
+  baseline arm.
+- Attuner adapters for Qwen3-4B-Instruct-2507, trained on Quality v2 prompts and
+  Vanilla KV's geometry in `benchmarks/appendix/attuner-quality-v2-canary/`, beat
+  Vanilla KV in Transformers by 0.160 exact match on HotpotQA and 0.055 on
+  MuSiQue. Attuner's `engine_validation` and `live_canary` are `passed`, from the
+  pre-registered vLLM canary in `benchmarks/appendix/attuner-vllm-canary/` (one
+  L40S): every Attuner load injected its whole cached prefix into the merged
+  checkpoint its artifacts name, and Attuner beat Vanilla KV by 0.170 and 0.060,
+  within 0.005 of the Transformers canary.
 - KV Packet (arXiv 2604.13226) is a runnable method for vLLM; see
   `docs/kv-packet.md`. `KVPacketChunkGenerator` (`cachet.kv_packet`, registered
   factory `build_kv_packet_chunk_generator`) wraps each document segment in
