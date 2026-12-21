@@ -281,6 +281,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def run_generation(model, examples: list[Example], arm: str, modules, eos_ids: set[int], output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
     done = {row["example_id"] for row in read_jsonl(output)}
     for example in examples:
         if example.example_id in done:
