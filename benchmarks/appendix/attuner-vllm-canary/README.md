@@ -117,6 +117,24 @@ harness rather than the method.
 - the cached slots each Attuner and Vanilla load injected, and each job's
   run-hours.
 
+## Amendment 1: Merged Checkpoints (Before Any vLLM Run)
+
+The [Transformers canary](../attuner-quality-v2-canary/) passed G1, so this
+canary runs. Both merged checkpoints were built on the node as described above,
+by the Cachet wheel built at `a797d78bfe829a17bb1ca85bb388e4162d035e4a`
+(SHA-256 `dbcc212c1c7911f7e8e6824b0556457963861cc9d5cef70e680aed913ddf03be`),
+from the base snapshot's 12 files. `python -m cachet.attuner verify` passed for
+both:
+
+| Dataset | Adapter SHA-256 | Training-config digest | `merged_checkpoint_sha256` | Method config digest |
+| --- | --- | --- | --- | --- |
+| HotpotQA | `7cb2a6523303dff36c33ebc792a99dce442a7a43c574a12318bb61a9c7629881` | `b464e621ac3817db9f71ab02fc132b7312197f6d0a9b47a164c30645db4f4068` | `d46bb5040bfe6fb0753478fb6436c2f91ce222fdc009c64fdbd5c973682830aa` | `f4ccdeb0bd0772f43b3d1e155f6fbe74c9a5f785fae01d4ca48c16229d406511` |
+| MuSiQue | `54afa1c8ba950e8d9179df36f102c626173e367ac0e80e0c3efa6c694f5c6963` | `4172f8406dd6898fa0bb8af7d2dc63ccc595897c57e68bb9e056a6a633e91ecf` | `5e7209ba3cdcb0486943e1f70d0f05dc621153adfe42641e9e958254959a74f3` | `718c704479127d598db8158e7fdcf7260188f0b12d00e5a249f326bb94b5eebe` |
+
+The adapter and training-config digests are the Transformers canary's. Each
+Attuner job declares its checkpoint's `merged_checkpoint_sha256` and method
+config digest. The merge job took 0.02 run-hours.
+
 ## Budget
 
 These jobs count against Phase 1B's 80 GPU-hour cap, shared with the
