@@ -101,6 +101,14 @@
   TTFT at 16K prompts is 3.05, 2.13, and 1.46 times lower than full prefill's at
   concurrency 1, 2, and 4. Read from the same node's local disk, it is 2.06 times
   higher at concurrency 4, as in the L40S latency run.
+- Attuner (arXiv 2609.36722) upstream reproduction, pre-registered in
+  `benchmarks/appendix/attuner-upstream-reproduction/`: the authors' code,
+  teachers, and training on Qwen3-4B reproduce the paper's result. On MuSiQue,
+  Attuner scores 59.22 F1 (paper 58.06) against 48.75 for documents cached alone
+  without an adapter and 61.04 for full prefill. An adapter trained on documents
+  at their true positions scores 1.46 lower, inside the pre-registered margin, so
+  the adapter for Qwen3-4B-Instruct-2507 trains on the positions Vanilla KV
+  injects.
 - Benchmark runner: `--warm-page-cache-before-requests` (plan:
   `warm_page_cache_before_requests`) keeps the file each cache request loads
   resident in the OS page cache, outside latency timings. A run whose cache arms

@@ -1,0 +1,110 @@
+{
+  "ablation_patch": {
+    "adds_method": "pic_pos_attuner",
+    "file": "pic_pos_attuner.patch",
+    "sha256": "85216f354f76c3adf5748ba9df90a349ccbb533a889f41a07805d10668727ad5",
+    "training_config": "configs/qwen3_4b_pic_pos.yaml"
+  },
+  "bootstrap": {
+    "interval": "percentile 2.5 and 97.5",
+    "resamples": 10000,
+    "seed": 260936722,
+    "unit": "example, paired across methods"
+  },
+  "budget": {
+    "gpu_hours_cap": 100,
+    "projection_stop_gpu_hours": 90,
+    "workload": "attuner-reproduction"
+  },
+  "datasets": {
+    "musique": {
+      "fallback": "dgslibisey/MuSiQue@c8f4f8c9465fb69d31a8eae894c3fd509c4ca321",
+      "sha256": {
+        "dev": "15fa63794d18a94ce12411aca6e2327e65b6e83b0b1490efab3f1962e48abf3b",
+        "train": "83a75b1e11e4e9bb8f8308e72ac40ca617ae4431b3a0d955b61cab259248490a"
+      },
+      "source": "official Google Drive archive, through upstream's prepare step"
+    },
+    "personamem_v2": {
+      "huggingface": "bowen-upenn/PersonaMem-v2",
+      "inference_py_github_commit_seen": "d29d91d016add354e459dfeb0d24af08bc402e2a",
+      "inference_py_sha256_seen": "d78b15cb58ad4e9219b90a0ff7713dc3bff997e69df8664889a6cc7fc323484f",
+      "revision_seen": "ed956dea41521fc4499acbc63f966e0fd3c053ba"
+    },
+    "sra_bench": {
+      "huggingface": "WeihangSu/SRA-Bench",
+      "revision_seen": "6143f2634eb284955ce312213bac24b582d039f3"
+    },
+    "training_split_sha256": "32ddac650cb8809ba3ef78c0288ceb086e95cc3eeb8334bb32e689d2d48cdafe"
+  },
+  "decision": {
+    "attuner_musique_f1_max_distance_from_paper": 3.0,
+    "full_prefill_max_distance_from_paper": {
+      "musique": 3.0,
+      "personamem_v2": 3.0
+    },
+    "musique_attuner_minus_pic_interval_low_above": 0.0
+  },
+  "environment": {
+    "hardware": "dedicated single-node g6e.8xlarge (one NVIDIA L40S), Databricks Runtime 18.x",
+    "python": "3.11, uv-managed",
+    "tensorflow_cpu": "2.20.0",
+    "torch": "2.8.0",
+    "transformers": "4.57.1",
+    "uv": "0.13.14"
+  },
+  "evaluation": {
+    "datasets": {
+      "champ": 223,
+      "musique": 2417,
+      "personamem_v2": 1000,
+      "theoremqa": 747
+    },
+    "personamem_v2_subset": {
+      "rule": "random.Random(seed).sample(sorted(instance_ids), size), kept in file order",
+      "seed": 260936722,
+      "size": 1000,
+      "source_examples": 5000
+    },
+    "excluded": {
+      "bigcodebench": "its scorer executes model-written code without a sandbox",
+      "logicbench": "outside the paper's main table",
+      "medcalcbench": "outside the paper's main table"
+    },
+    "methods": ["full", "pic", "pic_attuner"],
+    "position_oracle_datasets": ["musique"]
+  },
+  "geometry_rule": {
+    "ablation_datasets": ["musique", "champ"],
+    "pic_pos_adapter_musique_f1_at_least_pic_adapter_minus": 1.5
+  },
+  "model": {
+    "enable_thinking": false,
+    "id": "Qwen/Qwen3-4B",
+    "revision": "1cfa9a7208912126459214e8b04321603b3df60c"
+  },
+  "paper_targets": {
+    "source": "arXiv 2609.36722 v2, Table 2, Qwen3-4B",
+    "values": {
+      "attuner": {"champ": 68.16, "musique": 58.06, "personamem_v2": 51.86, "theoremqa": 68.81},
+      "full": {"champ": 69.06, "musique": 61.01, "personamem_v2": 53.28, "theoremqa": 71.22},
+      "pic": {"champ": 64.13, "musique": 48.69, "personamem_v2": 50.34, "theoremqa": 66.80}
+    }
+  },
+  "pilot": {
+    "full_prefill_musique_f1_max_distance_from_paper": 5.0,
+    "musique_examples": 500,
+    "timing_examples": 50,
+    "timing_datasets": ["theoremqa", "champ", "personamem_v2"]
+  },
+  "record_type": "cachet.attuner_upstream_reproduction.campaign_plan.v1",
+  "steps": ["setup", "prepare", "pilot", "eval_musique_full", "collect", "train", "eval", "train_pos", "eval_pos"],
+  "upstream": {
+    "archive_sha256": "7c06d29508d7b92b1eb4dd73650a6aeea7b7e15add9ff4fd79d605da3bccd608",
+    "commit": "249045b4c91f7b275f61b4fb4c0e6ca5e015578b",
+    "config": "configs/qwen3_4b.yaml",
+    "config_sha256": "e69db63a93bd7e67b829989eccccdcc97150471b7449cdf9e5500c4e6a4e022c",
+    "license": "Apache-2.0",
+    "repository": "https://github.com/EIT-NLP/Agentic-Context-KV-Reuse"
+  }
+}
