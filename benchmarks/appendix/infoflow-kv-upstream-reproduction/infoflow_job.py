@@ -54,7 +54,7 @@ FLASH_ATTN_WHEEL = (
 )
 REQUIREMENTS = (
     "torch==2.4.0", "transformers==4.53.0", "accelerate==1.10.0", "numpy==1.26.4", "pyyaml==6.0.2",
-    "tqdm==4.67.1", "rouge-score==0.1.2", "nltk==3.9.1",
+    "tqdm==4.67.1", "rouge-score==0.1.2", "nltk==3.9.1", "einops==0.8.1",
 )
 DATASETS = ("2wikimqa", "hotpotqa", "musique", "narrativeqa")
 LONGBENCH_SHA256 = {
@@ -225,7 +225,8 @@ def setup(job: Job) -> None:
     marker = job.local / "staged.json"
     staged = json.loads(marker.read_text()) if marker.exists() else {}
     wanted = {"upstream_archive_sha256": args.upstream_archive_sha256, "patch_sha256": args.patch_sha256,
-              "longbench_zip_sha256": args.longbench_zip_sha256, "models": MODELS, "python": PYTHON_VERSION}
+              "longbench_zip_sha256": args.longbench_zip_sha256, "models": MODELS, "python": PYTHON_VERSION,
+              "requirements": list(REQUIREMENTS)}
     if staged.get("sources") != wanted:
         sources = {}
         for name, source, digest in (("upstream.tar", args.upstream_archive, args.upstream_archive_sha256),
@@ -265,6 +266,8 @@ def setup(job: Job) -> None:
         job.require([*pip, "--no-deps", FLASH_ATTN_WHEEL], log=log, env=env)
         job.require([*pip, "--no-deps", "--extra-index-url", FLASHINFER_INDEX, "flashinfer==0.2.0.post1"], log=log, env=env)
         job.status["pip_check_returncode"] = job.sh([str(job.python), "-m", "pip", "check"], log=log, env=env)
+        if job.status["pip_check_returncode"]:
+            raise SystemExit("pip check found unmet requirements (see setup.log)")
         script = ("import sys\nfrom huggingface_hub import snapshot_download\n"
                   "print(snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3]))\n")
         for name, (model_id, revision) in MODELS.items():
