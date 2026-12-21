@@ -363,6 +363,8 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
             ("--release-kv-packet-adapter-path", release.kv_packet_adapter_path),
             ("--release-kv-packet-adapter-sha256", release.kv_packet_adapter_sha256),
             ("--release-kv-packet-adapter-source", release.kv_packet_adapter_source),
+            ("--release-attuner-checkpoint", release.attuner_checkpoint),
+            ("--release-attuner-checkpoint-sha256", release.attuner_checkpoint_sha256),
         ):
             if value:
                 parameters.extend([flag, value])

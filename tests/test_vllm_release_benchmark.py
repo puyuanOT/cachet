@@ -331,9 +331,10 @@ def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True, **re
     servers: list[tuple[str, StubVLLMServer]] = []
     budget_checks: list[dict[str, Path]] = []
 
-    def start_stub(config, python_executable, log_path, *, telemetry_jsonl=None):
+    def start_stub(config, python_executable, log_path, *, telemetry_jsonl=None, served_checkpoint=None):
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(" ".join(build_vllm_server_args(config, python_executable)), encoding="utf-8")
+        argv = build_vllm_server_args(config, python_executable, served_checkpoint=served_checkpoint)
+        log_path.write_text(" ".join(argv), encoding="utf-8")
         server = StubVLLMServer(
             config.server_port,
             telemetry_jsonl,
@@ -1028,10 +1029,111 @@ def test_kv_packet_release_requires_its_adapter_and_method_config(tmp_path, over
         _kv_packet_release(specs, **overrides)
 
 
+ATTUNER_CHECKPOINT = {
+    "attuner_checkpoint": "/local_disk0/attuner/merged-hotpotqa",
+    "attuner_checkpoint_sha256": "e" * 64,
+}
+
+
+def _attuner_release(raw_dataset_specs: tuple[str, ...], **overrides) -> VLLMReleaseBenchmarkConfig:
+    options = {
+        "cache_method": "attuner",
+        "generator_factory": vllm_smoke.RELEASE_ATTUNER_GENERATOR_FACTORY,
+        "method_config_digest": KV_PACKET_METHOD_CONFIG_DIGEST,
+        **ATTUNER_CHECKPOINT,
+        **overrides,
+    }
+    return VLLMReleaseBenchmarkConfig(raw_dataset_specs=raw_dataset_specs, **options)
+
+
+def test_attuner_release_serves_its_merged_checkpoint_to_the_cache_arm_only(tmp_path):
+    (hotpotqa,) = (spec for spec in _write_raw_datasets(tmp_path / "raw") if spec.startswith("hotpotqa="))
+    config = VLLMSmokeBenchmarkConfig(
+        benchmark_id="release-attuner",
+        output_dir=tmp_path / "output",
+        local_root=tmp_path / "local",
+        max_model_len=vllm_smoke.RELEASE_MAX_MODEL_LEN,
+        release_benchmark=_attuner_release((hotpotqa,)),
+    )
+
+    env = release_generator_env(config)
+    assert env["CACHET_ATTUNER_CHECKPOINT"] == ATTUNER_CHECKPOINT["attuner_checkpoint"]
+    assert env["CACHET_ATTUNER_CHECKPOINT_SHA256"] == ATTUNER_CHECKPOINT["attuner_checkpoint_sha256"]
+    assert env["CACHET_TRANSFORMERS_MODEL_ID"] == vllm_smoke.HF_MODEL_ID
+    assert config.release_benchmark.to_metadata()["attuner_checkpoint"] == {
+        "path": ATTUNER_CHECKPOINT["attuner_checkpoint"],
+        "merged_checkpoint_sha256": ATTUNER_CHECKPOINT["attuner_checkpoint_sha256"],
+    }
+    served = vllm_smoke.release_served_checkpoint(config, CACHE_REUSE_ARM)
+    assert served == ATTUNER_CHECKPOINT["attuner_checkpoint"]
+    assert vllm_smoke.release_served_checkpoint(config, BASELINE_PREFILL_ARM) is None
+    assert vllm_smoke.release_served_checkpoint(_release_config(tmp_path / "vanilla"), CACHE_REUSE_ARM) is None
+
+    cache_args = build_vllm_server_args(config, config.venv_python, served_checkpoint=served)
+    baseline_args = build_vllm_server_args(config, config.venv_python)
+    assert cache_args[cache_args.index("--model") + 1] == served
+    assert "--revision" not in cache_args and "--tokenizer-revision" not in cache_args
+    assert cache_args[cache_args.index("--served-model-name") + 1] == vllm_smoke.SERVED_MODEL_NAME
+    assert cache_args[cache_args.index("--block-size") + 1] == "16"
+    assert baseline_args[baseline_args.index("--model") + 1] == vllm_smoke.HF_MODEL_ID
+    assert baseline_args[baseline_args.index("--revision") + 1] == vllm_smoke.QWEN3_4B_INSTRUCT_HF_REVISION
+
+
+def test_attuner_release_verifies_the_checkpoint_before_its_cache_server_starts(tmp_path, monkeypatch):
+    (hotpotqa,) = (spec for spec in _write_raw_datasets(tmp_path / "raw") if spec.startswith("hotpotqa="))
+    config = VLLMSmokeBenchmarkConfig(
+        benchmark_id="release-attuner",
+        output_dir=tmp_path / "output",
+        local_root=tmp_path / "local",
+        max_model_len=vllm_smoke.RELEASE_MAX_MODEL_LEN,
+        release_benchmark=_attuner_release((hotpotqa,)),
+    )
+    verified, started = [], []
+    monkeypatch.setattr(vllm_smoke, "wait_for_port_release", lambda config: None)
+    monkeypatch.setattr(
+        vllm_smoke,
+        "verify_reader_adapter_checkpoint",
+        lambda path, *, expected_sha256: verified.append((path, expected_sha256)),
+    )
+    monkeypatch.setattr(
+        vllm_smoke,
+        "start_vllm_server",
+        lambda config, python, log_path, *, telemetry_jsonl=None, served_checkpoint=None: started.append(served_checkpoint),
+    )
+    monkeypatch.setattr(vllm_smoke, "wait_for_server", lambda *args, **kwargs: None)
+    monkeypatch.setattr(vllm_smoke, "terminate_process", lambda server: None)
+    context = vllm_smoke.release_command_context(config)
+
+    for arm in (BASELINE_PREFILL_ARM, CACHE_REUSE_ARM):
+        with context(f"{ISOLATED_ARM_COMMAND_PREFIX}{arm}"):
+            pass
+
+    assert started == [None, ATTUNER_CHECKPOINT["attuner_checkpoint"]]
+    assert verified == [(ATTUNER_CHECKPOINT["attuner_checkpoint"], ATTUNER_CHECKPOINT["attuner_checkpoint_sha256"])]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    (
+        ({"method_config_digest": ""}, "attuner requires the method_config_digest"),
+        ({"generator_factory": vllm_smoke.RELEASE_GENERATOR_FACTORY}, "attuner generates with"),
+        ({"attuner_checkpoint": ""}, "attuner requires attuner_checkpoint"),
+        ({"attuner_checkpoint_sha256": "E" * 64}, "attuner_checkpoint_sha256 must be a SHA-256 hex digest"),
+        ({**KV_PACKET_ADAPTER}, "attuner takes no KV Packet adapter"),
+    ),
+)
+def test_attuner_release_requires_its_checkpoint_and_method_config(tmp_path, overrides, message):
+    specs = _write_raw_datasets(tmp_path / "raw")
+    with pytest.raises(ValueError, match=message):
+        _attuner_release(specs, **overrides)
+
+
 def test_vanilla_release_takes_no_kv_packet_adapter_and_any_subset_of_datasets(tmp_path):
     specs = _write_raw_datasets(tmp_path / "raw")
     with pytest.raises(ValueError, match="vanilla_prefill takes no KV Packet adapter"):
         VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, **KV_PACKET_ADAPTER)
+    with pytest.raises(ValueError, match="vanilla_prefill serves no Attuner checkpoint"):
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs, **ATTUNER_CHECKPOINT)
     assert VLLMReleaseBenchmarkConfig(raw_dataset_specs=specs[1:2]).raw_dataset_specs == specs[1:2]
     with pytest.raises(ValueError, match="at least one V1 dataset"):
         VLLMReleaseBenchmarkConfig(raw_dataset_specs=())
@@ -1267,7 +1369,7 @@ def test_release_command_context_stops_the_server_when_startup_or_the_arm_fails(
     config = _release_config(tmp_path, port=_free_port())
     events: list[tuple[str, ...]] = []
 
-    def start(config, python_executable, log_path, *, telemetry_jsonl=None):
+    def start(config, python_executable, log_path, *, telemetry_jsonl=None, served_checkpoint=None):
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text("server log", encoding="utf-8")
         events.append(("start", log_path.name))
