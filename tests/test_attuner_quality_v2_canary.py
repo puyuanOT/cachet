@@ -28,7 +28,6 @@ def test_attuner_canary_plan_matches_the_readme_and_license():
     plan = _plan()
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
 
-    assert "Status: **pre-registered; runs pending.**" in readme
     assert plan["model"]["revision"] in readme
     assert plan["geometry"] == "true_positions"
     assert set(plan["training_data"]["untrained"]) == {"niah", "biography"}
@@ -148,3 +147,48 @@ def test_attuner_vllm_canary_plan_matches_its_readme_and_the_transformers_canary
     assert plan["decisions"]["live_canary"]["transformers_reference"]["max_abs_point_difference"] == 0.05
     assert "the point difference is within ±0.05" in readme
     assert plan["budget"]["phase_gpu_hours_cap"] == canary["budget"]["phase_gpu_hours_cap"] == 80
+
+
+def _record() -> dict:
+    return json.loads((EVIDENCE_DIR / "attuner-quality-v2-canary.json").read_text(encoding="utf-8"))
+
+
+def test_attuner_canary_record_recomputes_exactly_and_the_readme_cites_it():
+    verifier, record = _load("verify_attuner_canary"), _record()
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+
+    assert verifier.verify(record) == []
+    assert record["decision"] == "attuner_beats_vanilla" and record["criteria"]["attuner_beats_vanilla"]["passed"] is True
+    assert "Status: **complete; G1 passed.**" in readme
+    assert f"`{record['closed_record_sha256']}`" in readme
+    assert record["pre_registration_commit"] in readme
+    assert record["bootstrap"]["seed"] == _plan()["bootstrap"]["seed"]
+    for dataset in ("hotpotqa", "musique"):
+        difference = record["datasets"][dataset]["primary"]["differences"]["attuner_minus_vanilla"]
+        assert f"+{difference['point']:.3f} [+{difference['ci95'][0]:.3f}, +{difference['ci95'][1]:.3f}]" in readme
+
+
+def test_attuner_canary_record_keeps_no_text():
+    record = _record()
+    allowed = {"example_id", "documents", "prompt_tokens", "prompt_sha256_16", "scores", "exploratory_scores", "parser",
+               "completion_tokens", "finish", "output_sha256_16"}
+    for dataset, cell in record["datasets"].items():
+        for example in cell["examples"]:
+            assert set(example) <= allowed, dataset
+            assert all(len(value) == 16 for value in example["output_sha256_16"].values())
+
+
+def test_attuner_canary_verifier_rejects_altered_scores_decisions_and_seals():
+    verifier, record = _load("verify_attuner_canary"), _record()
+
+    altered = json.loads(json.dumps(record))
+    example = altered["datasets"]["musique"]["examples"][0]
+    example["scores"]["attuner"] = 1.0 - example["scores"]["attuner"]
+    assert "musique/primary/attuner: mean or interval differs from the examples" in verifier.verify(altered, bootstrap_intervals=False)
+    flipped = {**record, "decision": "attuner_does_not_beat_vanilla"}
+    assert any(issue.startswith("decision must be") for issue in verifier.verify(flipped, bootstrap_intervals=False))
+    unsealed = {**record, "run_hours": record["run_hours"] + 1}
+    assert "closed_record_sha256 does not match the record" in verifier.verify(unsealed, bootstrap_intervals=False)
+    truncated = json.loads(json.dumps(record))
+    truncated["datasets"]["niah"]["examples"] = truncated["datasets"]["niah"]["examples"][:-1]
+    assert "niah: record must hold 54 distinct examples" in verifier.verify(truncated, bootstrap_intervals=False)

@@ -1,8 +1,8 @@
 # Attuner Adapters For Qwen3-4B-Instruct-2507: Training And Transformers Canary
 
-Status: **pre-registered; runs pending.** This file fixes the training data, the
-recipe, and the decision rule before any GPU run. Results are added below them
-without changing any of them.
+Status: **complete; G1 passed.** The training data, recipe, and decision rule
+below were committed in `ff8587471a2a36a84b6b7e2b95cb4a128b8f840e` before any
+GPU run and are unchanged; the [results](#results) follow them.
 
 The [Attuner reproduction](../attuner-upstream-reproduction/) reproduced the
 paper's Qwen3-4B result with the authors' code. Its geometry rule chose true
@@ -103,3 +103,98 @@ time is recorded, failed jobs included, under the workload `attuner-integration`
 This run should take about 8: teacher answers for 8,000 examples about 3, the three
 adapters about 3, and the canary about 1. If its projection passes 25, it stops and
 the user is asked.
+
+## Results
+
+Decision: G1 **passed** (`attuner_beats_vanilla`). Attuner beat Vanilla KV by
+0.16 exact match on HotpotQA and by 0.055 answer exact match on MuSiQue, and
+both intervals lie above zero. The evidence record is
+[`attuner-quality-v2-canary.json`](attuner-quality-v2-canary.json)
+(`closed_record_sha256`
+`bf4eb120fa5407dc48b8a88e45b88ebab1b4c99271568e3fd5bfb20de4c6b31d`). For each
+example and arm it keeps the primary score, F1 for HotpotQA and MuSiQue, the
+parser status, the completion length and finish reason, and the first 16 hex
+characters of the SHA-256 of the prompt's token ids and of the output text. It
+has no prompts, documents, answers, or model output.
+[`verify_attuner_canary.py`](verify_attuner_canary.py) recomputes every
+statistic, the criterion, and the decision from those rows:
+
+```bash
+python benchmarks/appendix/attuner-quality-v2-canary/verify_attuner_canary.py
+```
+
+### Answer Quality
+
+Mean primary metric with 95% bootstrap intervals:
+
+| Dataset | Metric | Full prefill | Vanilla KV | Attuner | Attuner, mixed adapter |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HotpotQA | Exact match | 0.510 [0.440, 0.580] | 0.210 [0.155, 0.270] | 0.370 [0.305, 0.440] | 0.370 [0.305, 0.435] |
+| MuSiQue | Answer exact match | 0.225 [0.170, 0.285] | 0.010 [0.000, 0.025] | 0.065 [0.035, 0.100] | 0.095 [0.055, 0.140] |
+| Biography | Exact match | 0.040 [0.015, 0.070] | 0.045 [0.020, 0.075] | | |
+| NIAH | Accuracy | 1.000 [1.000, 1.000] | 1.000 [1.000, 1.000] | | |
+
+Paired differences:
+
+| Dataset | Attuner − Vanilla | Attuner − full prefill | Vanilla − full prefill | Mixed − Vanilla | Mixed − Attuner |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | +0.160 [+0.090, +0.230] | −0.140 [−0.215, −0.065] | −0.300 [−0.370, −0.225] | +0.160 [+0.090, +0.230] | +0.000 [−0.045, +0.045] |
+| MuSiQue | +0.055 [+0.025, +0.090] | −0.160 [−0.220, −0.100] | −0.215 [−0.275, −0.155] | +0.085 [+0.045, +0.130] | +0.030 [−0.005, +0.065] |
+| Biography | | | +0.005 [+0.000, +0.015] | | |
+| NIAH | | | +0.000 [+0.000, +0.000] | | |
+
+- **Attuner against Vanilla KV:** it won 44 HotpotQA examples and lost 12, and
+  won 11 MuSiQue examples and lost none.
+- **Against full prefill:** Attuner closes 53% of Vanilla's gap on HotpotQA
+  (0.16 of 0.30) and 26% on MuSiQue (0.055 of 0.215). On the same examples, KV
+  Packet's [Transformers canary](../kv-packet-quality-v2-canary/) measured 0.36
+  and 0.07 for KV Packet with upstream's adapters.
+- **The mixed adapter** matches the HotpotQA adapter on HotpotQA and is 0.03
+  ahead of the MuSiQue adapter on MuSiQue, an interval that includes zero.
+- **F1** gives the same ordering. Attuner − Vanilla is +0.216 [+0.143, +0.288]
+  on HotpotQA and +0.078 [+0.044, +0.114] on MuSiQue.
+- **One-document prompts.** On Biography and NIAH, Vanilla KV's single segment is
+  full prefill's prefix, computed in a separate forward pass. Their answers are
+  identical on 188 of 200 Biography and all 54 NIAH examples. The other 12
+  Biography answers differ because the two passes add up floating-point values
+  in a different order, and one of them changes its score.
+
+This harness's full prefill and Vanilla KV give the same per-example score as KV
+Packet's Transformers canary, which ran the same model on the same examples with
+its own code, on 198 to 200 of the 200 examples of every dataset (all 54 for
+NIAH).
+
+### Answer Format
+
+| Dataset | Answer parsed (full / Vanilla / Attuner / mixed) | Hit the 256-token cap | Mean completion tokens |
+| --- | ---: | ---: | ---: |
+| HotpotQA | 100% / 94.0% / 100% / 100% | 0% / 1.0% / 0% / 0% | 17.5 / 29.2 / 13.7 / 14.0 |
+| MuSiQue | 100% / 86.5% / 100% / 100% | 0% / 4.5% / 0% / 0% | 23.1 / 97.8 / 20.0 / 16.3 |
+
+Attuner keeps full prefill's answer format, while Vanilla loses the
+`<final_answer>` block on up to 13.5% of MuSiQue answers and runs to the token
+cap on 4.5%.
+
+### Training
+
+| Adapter | Examples | Updates | KL, first 10 updates | KL, last 10 updates | Training time | Adapter SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| HotpotQA | 4,000 | 250 | 0.439 | 0.169 | 59 min | `7cb2a6523303dff36c33ebc792a99dce442a7a43c574a12318bb61a9c7629881` |
+| MuSiQue | 4,000 | 250 | 0.833 | 0.237 | 89 min | `54afa1c8ba950e8d9179df36f102c626173e367ac0e80e0c3efa6c694f5c6963` |
+| Mixed | 8,000 | 500 | 0.711 | 0.161 | 144 min | `89ddc58506e477208928ad60edb30995ffa5036f7f0c795fc456bbb1433715d7` |
+
+Teacher answers: 4,000 per training set, none at the 256-token cap, with a
+median of 12 tokens on HotpotQA and 13 on MuSiQue. The 100-example pilot passed
+its rule (none capped).
+
+### Jobs And Cost
+
+| Job | Steps | Result | Run-hours |
+| --- | --- | --- | ---: |
+| `1b-r1` | setup, teacher pilot | failed: the answer file's directory did not exist; fixed in `23414e6` | 0.01 |
+| `1b-r2` | setup, teacher pilot | succeeded | 0.06 |
+| `1b-r3` | teachers, training, canary | succeeded | 7.81 |
+
+The run used 7.88 GPU-hours, plus 0.01 for two diagnostic jobs that read the
+training logs, under the projection's 8. Every job ran on the dedicated
+`g6e.8xlarge` node (NVIDIA L40S) with torch 2.8.0+cu128 and transformers 4.57.1.
