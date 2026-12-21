@@ -196,6 +196,8 @@ def test_attuner_reads_vanilla_payloads_completely_through_a_reader_adapter():
     assert spec.lifecycle == MethodLifecycle(
         code_status=MethodCodeStatus.RUNNABLE,
         upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
+        engine_validation=MethodValidationStatus.PASSED,
+        live_canary=MethodValidationStatus.PASSED,
     )
     plan = spec.reuse_plan()
     assert plan.prefix_coverage == PrefixCoverage.COMPLETE

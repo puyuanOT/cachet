@@ -1082,7 +1082,9 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-quality-v2-canary/canary_job.py",
         "appendix/attuner-quality-v2-canary/verify_attuner_canary.py",
         "appendix/attuner-vllm-canary/README.md",
+        "appendix/attuner-vllm-canary/attuner-vllm-canary.json",
         "appendix/attuner-vllm-canary/campaign-plan.json",
+        "appendix/attuner-vllm-canary/verify_attuner_vllm_canary.py",
         "verify_sealed_records.py",
     }
     expected_directories = {
