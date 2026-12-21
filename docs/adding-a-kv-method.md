@@ -112,11 +112,16 @@ provider then injects every cached slot, including a final partial block, and
 raises instead of leaving any slot to the engine. Only the vLLM adapter spec
 supports complete coverage.
 
-A method that writes trained vectors into reserved prompt slots also sets
-`requires_adapter_identity=True`. Its artifacts must carry an
-`ArtifactIdentity.adapter` record naming the adapter digest, slot counts, and
-placeholder token, and artifacts of every other method must not. See
-[`kv-packet.md`](kv-packet.md) for the KV Packet contract.
+A method whose artifacts depend on a trained adapter sets
+`requires_adapter_identity=True` and the adapter's `adapter_kind`. Its artifacts
+must carry an `ArtifactIdentity.adapter` record of that kind, and artifacts of
+every other method must not. Kind `prompt_slots`, the default, is for trained
+vectors written into reserved prompt slots: the record names the adapter
+digest, slot counts, and placeholder token. See [`kv-packet.md`](kv-packet.md)
+for the KV Packet contract. Kind `reader_lora` is for an adapter merged into the
+served weights that reads unmodified KV: the record names the merged
+checkpoint, and the vLLM provider injects such artifacts only into that
+checkpoint. See [`attuner.md`](attuner.md) for the Attuner contract.
 
 ## Track Lifecycle And Evidence Separately
 

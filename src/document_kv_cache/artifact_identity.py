@@ -12,6 +12,9 @@ from typing import Any
 
 ARTIFACT_IDENTITY_RECORD_TYPE = "document_kv.artifact_identity.v2"
 ADAPTER_IDENTITY_RECORD_TYPE = "document_kv.adapter_identity.v1"
+ADAPTER_KIND_PROMPT_SLOTS = "prompt_slots"
+ADAPTER_KIND_READER_LORA = "reader_lora"
+ADAPTER_KINDS = frozenset({ADAPTER_KIND_PROMPT_SLOTS, ADAPTER_KIND_READER_LORA})
 TOKEN_CONTRACT_RECORD_TYPE = "document_kv.token_contract.v1"
 RUNTIME_IDENTITY_RECORD_TYPE = "document_kv.runtime_identity.v2"
 UNRESOLVED_IDENTITY = "unresolved"
@@ -20,6 +23,9 @@ SHA256_HEX_LENGTH = 64
 __all__ = [
     "ARTIFACT_IDENTITY_RECORD_TYPE",
     "ADAPTER_IDENTITY_RECORD_TYPE",
+    "ADAPTER_KIND_PROMPT_SLOTS",
+    "ADAPTER_KIND_READER_LORA",
+    "ADAPTER_KINDS",
     "TOKEN_CONTRACT_RECORD_TYPE",
     "RUNTIME_IDENTITY_RECORD_TYPE",
     "UNRESOLVED_IDENTITY",
@@ -112,55 +118,142 @@ class TokenContract:
         return cls(**values)
 
 
+_PROMPT_SLOT_ADAPTER_FIELDS = (
+    "adapter_sha256",
+    "header_slots",
+    "trailer_slots",
+    "placeholder_token_id",
+    "source",
+    "train_config_sha256",
+)
+_READER_LORA_ADAPTER_FIELDS = (
+    "kind",
+    "adapter_sha256",
+    "source",
+    "train_config_sha256",
+    "rank",
+    "alpha",
+    "target_modules",
+    "layers",
+    "base_model_id",
+    "base_model_revision",
+    "merged_checkpoint_sha256",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class AdapterIdentity:
-    """Trained vectors a method writes into reserved prompt slots.
+    """A trained adapter a method's artifacts depend on.
 
-    KV Packet wraps each document in ``header_slots`` and ``trailer_slots``
-    adapter vectors. Each slot occupies one prompt position holding
-    ``placeholder_token_id``, and the stored KV for those positions comes from
-    the adapter rather than from the placeholder's embedding.
+    Two kinds exist:
+
+    - ``prompt_slots`` (KV Packet): trained vectors written into reserved prompt
+      slots. Each document is wrapped in ``header_slots`` and ``trailer_slots``
+      adapter vectors; each slot occupies one prompt position holding
+      ``placeholder_token_id``, and the stored KV for those positions comes from
+      the adapter rather than from the placeholder's embedding.
+    - ``reader_lora`` (Attuner): a LoRA on the served model's ``target_modules``
+      in ``layers`` that lets it read KV computed by the unmodified base model.
+      The artifacts hold the base model's KV, and the engine must serve the
+      checkpoint with the adapter merged in, whose file digest is
+      ``merged_checkpoint_sha256``. It uses no prompt slots.
+
+    A ``prompt_slots`` record omits ``kind`` so identities written before kinds
+    existed keep their artifact ids.
     """
 
     adapter_sha256: str
-    header_slots: int
-    trailer_slots: int
-    placeholder_token_id: int
-    source: str
+    header_slots: int = 0
+    trailer_slots: int = 0
+    placeholder_token_id: int | None = None
+    source: str = ""
     train_config_sha256: str | None = None
+    kind: str = ADAPTER_KIND_PROMPT_SLOTS
+    rank: int | None = None
+    alpha: float | None = None
+    target_modules: tuple[str, ...] | None = None
+    layers: tuple[int, ...] | None = None
+    base_model_id: str | None = None
+    base_model_revision: str | None = None
+    merged_checkpoint_sha256: str | None = None
 
     def __post_init__(self) -> None:
         _validate_sha256("adapter_sha256", self.adapter_sha256)
+        _validate_nonempty_string("source", self.source)
+        if self.train_config_sha256 is not None:
+            _validate_sha256("train_config_sha256", self.train_config_sha256)
+        if self.kind == ADAPTER_KIND_PROMPT_SLOTS:
+            self._validate_prompt_slots()
+        elif self.kind == ADAPTER_KIND_READER_LORA:
+            self._validate_reader_lora()
+        else:
+            raise ValueError(f"adapter kind must be one of {sorted(ADAPTER_KINDS)}")
+
+    def _validate_prompt_slots(self) -> None:
         for name in ("header_slots", "trailer_slots", "placeholder_token_id"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
         if self.header_slots + self.trailer_slots == 0:
             raise ValueError("an adapter must have at least one header or trailer slot")
-        _validate_nonempty_string("source", self.source)
-        if self.train_config_sha256 is not None:
-            _validate_sha256("train_config_sha256", self.train_config_sha256)
+        reader_fields = [name for name in _READER_LORA_ADAPTER_FIELDS[4:] if getattr(self, name) is not None]
+        if reader_fields:
+            raise ValueError(f"a prompt_slots adapter takes no reader fields: {reader_fields}")
+
+    def _validate_reader_lora(self) -> None:
+        if self.header_slots or self.trailer_slots or self.placeholder_token_id is not None:
+            raise ValueError("a reader_lora adapter uses no prompt slots or placeholder")
+        if self.train_config_sha256 is None:
+            raise ValueError("a reader_lora adapter requires train_config_sha256")
+        _validate_positive_integer("rank", self.rank)
+        alpha = self.alpha
+        if (
+            not isinstance(alpha, (int, float))
+            or isinstance(alpha, bool)
+            or not math.isfinite(float(alpha))
+            or alpha <= 0
+        ):
+            raise ValueError("alpha must be a positive finite number")
+        if isinstance(alpha, int):
+            # As for rope_theta: 16 and 16.0 must not give one adapter two ids.
+            object.__setattr__(self, "alpha", float(alpha))
+        target_modules = _string_tuple("target_modules", self.target_modules)
+        if len(set(target_modules)) != len(target_modules):
+            raise ValueError("target_modules must not repeat a module")
+        object.__setattr__(self, "target_modules", target_modules)
+        layers = self.layers
+        if isinstance(layers, (str, bytes)) or not isinstance(layers, Sequence) or not layers:
+            raise ValueError("layers must be a non-empty sequence of layer indices")
+        if any(type(layer) is not int or layer < 0 for layer in layers) or list(layers) != sorted(set(layers)):
+            raise ValueError("layers must be strictly increasing non-negative integers")
+        object.__setattr__(self, "layers", tuple(layers))
+        for name in ("base_model_id", "base_model_revision"):
+            _validate_nonempty_string(name, getattr(self, name))
+        if self.base_model_revision == UNRESOLVED_IDENTITY:
+            raise ValueError("base_model_revision must be a resolved revision")
+        _validate_sha256("merged_checkpoint_sha256", self.merged_checkpoint_sha256)
 
     def to_record(self) -> dict[str, Any]:
-        return {
-            "record_type": ADAPTER_IDENTITY_RECORD_TYPE,
-            **asdict(self),
-        }
+        names = _PROMPT_SLOT_ADAPTER_FIELDS if self.kind == ADAPTER_KIND_PROMPT_SLOTS else _READER_LORA_ADAPTER_FIELDS
+        record: dict[str, Any] = {"record_type": ADAPTER_IDENTITY_RECORD_TYPE}
+        for name in names:
+            value = getattr(self, name)
+            record[name] = list(value) if isinstance(value, tuple) else value
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> "AdapterIdentity":
-        values = _closed_record(
-            record,
-            record_type=ADAPTER_IDENTITY_RECORD_TYPE,
-            fields={
-                "adapter_sha256",
-                "header_slots",
-                "trailer_slots",
-                "placeholder_token_id",
-                "source",
-                "train_config_sha256",
-            },
-        )
+        if not isinstance(record, Mapping):
+            raise TypeError("record must be a mapping")
+        if "kind" not in record:
+            return cls(**_closed_record(record, record_type=ADAPTER_IDENTITY_RECORD_TYPE, fields=set(_PROMPT_SLOT_ADAPTER_FIELDS)))
+        if record["kind"] != ADAPTER_KIND_READER_LORA:
+            # A prompt_slots record never names its kind, so each identity has one record.
+            raise ValueError(f"adapter record kind must be {ADAPTER_KIND_READER_LORA!r} when present")
+        values = _closed_record(record, record_type=ADAPTER_IDENTITY_RECORD_TYPE, fields=set(_READER_LORA_ADAPTER_FIELDS))
+        for name in ("target_modules", "layers"):
+            if isinstance(values[name], list):
+                values[name] = tuple(values[name])
         return cls(**values)
 
 
@@ -575,6 +668,14 @@ def _validate_rope_identity(
 def _validate_positive_integer(name: str, value: object) -> None:
     if type(value) is not int or value <= 0:
         raise ValueError(f"{name} must be a positive integer")
+
+
+def _string_tuple(name: str, value: object) -> tuple[str, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or not value:
+        raise ValueError(f"{name} must be a non-empty sequence of strings")
+    for item in value:
+        _validate_nonempty_string(name, item)
+    return tuple(value)
 
 
 def _validate_sha256(name: str, value: object) -> None:
