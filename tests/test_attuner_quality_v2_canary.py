@@ -127,3 +127,24 @@ def test_attuner_harness_student_matches_vanilla_and_full_prefill_where_it_must(
     assert torch.allclose(full, vanilla, atol=1e-5, rtol=0)
     assert float(harness.kl_loss(model, single, modules, [5, 6, 7])) < 1e-6
     assert float(harness.kl_loss(model, multi, modules, [5, 6, 7])) > 0.0
+
+
+def test_attuner_vllm_canary_plan_matches_its_readme_and_the_transformers_canary():
+    vllm_dir = EVIDENCE_DIR.parent / "attuner-vllm-canary"
+    plan = json.loads((vllm_dir / "campaign-plan.json").read_text(encoding="utf-8"))
+    readme = " ".join((vllm_dir / "README.md").read_text(encoding="utf-8").split())
+    canary = _plan()
+
+    assert "Status: **pre-registered; runs pending.**" in readme
+    assert plan["model"] == canary["model"]
+    assert plan["bootstrap"] == canary["bootstrap"]
+    for dataset in ("hotpotqa", "musique"):
+        assert plan["data"]["inputs_sha256"][dataset] == canary["canary"]["inputs_sha256"][dataset]
+        assert plan["data"]["inputs_sha256"][dataset] in readme
+    assert [job["id"] for job in plan["jobs"]] == [
+        "smoke-layerwise", "smoke-serial", "vanilla-hotpotqa", "attuner-hotpotqa", "vanilla-musique", "attuner-musique",
+    ]
+    assert all(job["checkpoint"] == job["dataset"] for job in plan["jobs"] if job["cache_method"] == "attuner")
+    assert plan["decisions"]["live_canary"]["transformers_reference"]["max_abs_point_difference"] == 0.05
+    assert "the point difference is within ±0.05" in readme
+    assert plan["budget"]["phase_gpu_hours_cap"] == canary["budget"]["phase_gpu_hours_cap"] == 80
