@@ -308,8 +308,8 @@ def collect(job: Job, run: dict, cwd: Path) -> None:
             {"run": run["label"], "arm": arm, "dataset": run["dataset"], "model": run["model"], "summary": keep, "rows": rows}, indent=1))
 
 
-def run_step(job: Job, step: str) -> None:
-    for run in step_runs(step):
+def run_step(job: Job, step: str, datasets: tuple[str, ...] = DATASETS) -> None:
+    for run in (run for run in step_runs(step) if run["dataset"] in datasets):
         copy = job.local / run["copy"]
         cwd = prepare_probe(job) if run["cwd"] == "probe" else copy / "llm"
         config = run_config(run["dataset"], str(job.local / "models" / run["model"]), f"results/{run['label']}",
@@ -342,12 +342,16 @@ def main() -> int:
     parser.add_argument("--patch-sha256", required=True)
     parser.add_argument("--longbench-zip", required=True)
     parser.add_argument("--longbench-zip-sha256", required=True)
+    parser.add_argument("--datasets", default=",".join(DATASETS), help="datasets each step runs, comma-separated")
     parser.add_argument("--local-root", default="/local_disk0/infoflow-repro")
     parser.add_argument("--sync-interval-s", type=float, default=600.0)
     args = parser.parse_args()
     steps = args.steps.split(",")
     if not steps or any(step not in STEPS for step in steps):
         raise SystemExit(f"--steps must name steps from {STEPS}")
+    datasets = tuple(args.datasets.split(","))
+    if not datasets or any(dataset not in DATASETS for dataset in datasets):
+        raise SystemExit(f"--datasets must name datasets from {DATASETS}")
     job = Job(args)
 
     def periodic_sync() -> None:
@@ -362,7 +366,7 @@ def main() -> int:
             if step == "setup":
                 setup(job)
             else:
-                run_step(job, step)
+                run_step(job, step, datasets)
         job.save(phase="complete", finished_at=_now())
         return 0
     except BaseException as error:

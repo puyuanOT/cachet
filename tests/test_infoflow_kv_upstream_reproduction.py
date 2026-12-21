@@ -66,6 +66,7 @@ def test_infoflow_runs_use_the_authors_setting_for_each_step():
     assert all(run["env"] == {"INFOFLOW_NO_THINK": "1", "INFOFLOW_NO_SINK": "1"} for run in nosink)
     with pytest.raises(ValueError):
         job.step_runs("setup")
+    assert {run["dataset"] for run in job.step_runs("eval")} == set(job.DATASETS)
 
 
 def test_infoflow_probe_takes_the_longest_stories_and_scores_drop_all_text():
