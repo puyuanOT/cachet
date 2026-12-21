@@ -46,6 +46,7 @@ def test_infoflow_plan_matches_the_readme_driver_and_patch():
     assert "This phase is capped at 40 GPU-hours" in readme
     assert "## Amendment 1: NarrativeQA Runs Truncated (Before The Full Runs)" in readme
     assert f"`max_context_tokens` set to {job.TRUNCATED_CONTEXT_TOKENS:,}" in readme
+    assert "## Amendment 3: The Qwen3-4B Patch Was Incomplete (Before Any Qwen3-4B Run)" in readme
     assert "## Amendment 2: More Nodes, Same GPU (Before Any NarrativeQA Or Qwen3-4B Run)" in readme
 
 
@@ -98,6 +99,7 @@ def test_infoflow_patch_changes_only_the_qwen_head_dim_think_block_and_sink_toke
     ]
     added = [line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
     assert sum('getattr(config, "head_dim", None)' in line for line in added) == 3
+    assert sum("self.hidden_size = self.num_heads * self.head_dim" in line for line in added) == 1
     assert any('os.environ.get("INFOFLOW_NO_SINK") == "1"' in line for line in added)
     assert any('os.environ.get("INFOFLOW_NO_THINK") == "1"' in line for line in added)
 

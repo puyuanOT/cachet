@@ -121,6 +121,19 @@ Qwen3-4B. The code, inputs, configs, and decision rule do not change.
   termination, including attempts lost to capacity. The 40 GPU-hour cap is
   unchanged.
 
+## Amendment 3: The Qwen3-4B Patch Was Incomplete (Before Any Qwen3-4B Run)
+
+The patch first committed fixed the head dimension but not the recompute
+stage's output reshape, which uses the model's hidden size. Qwen3-4B's heads
+total 4,096 values against a hidden size of 2,560, so InfoFlow KV and CacheBlend
+would have failed. The patch now reshapes to the heads' total width. For
+Qwen3-14B the two are equal, and its runs use the unpatched code.
+
+This was found by reading the code while the Qwen3-4B jobs were queued, and none
+had started. On CPU, with a tiny random Qwen3 whose heads do not add up to its
+hidden size, the first patch fails in both arms as described, and the new one
+runs all four arms with and without the sink token.
+
 ## Secondary: The Harness On Qwen3-4B-Instruct-2507
 
 The same harness and files run with `Qwen/Qwen3-4B-Instruct-2507` at
@@ -129,7 +142,9 @@ with [`qwen3_4b_instruct.patch`](qwen3_4b_instruct.patch) applied:
 
 - The harness computes the head dimension as the hidden size over the number of
   heads, 80 for this model, whose actual head dimension is 128. The patch reads
-  the model config's `head_dim` when it has one.
+  the model config's `head_dim` when it has one. It also reshapes recomputed
+  attention outputs to the heads' total width instead of the hidden size
+  (Amendment 3).
 - This model's chat template has no think block, so `INFOFLOW_NO_THINK=1` drops
   the empty one the harness appends for Qwen3.
 - `INFOFLOW_NO_SINK=1` removes the sink token the harness prefills ahead of each

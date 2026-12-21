@@ -58,7 +58,7 @@
     "guided_recompute_norm": {"2wikimqa": 0.5019, "hotpotqa": 0.5954, "musique": 0.3386, "narrativeqa": 0.2288},
     "no_recompute": {"2wikimqa": 0.1162, "hotpotqa": 0.3059, "musique": 0.1012, "narrativeqa": 0.2078}
   },
-  "patch": {"file": "qwen3_4b_instruct.patch", "sha256": "ab911f0e22a7598e702a43edf4e3cd79accc7d7b7c3592b63960231dcd84d332"},
+  "patch": {"file": "qwen3_4b_instruct.patch", "sha256": "b5866d5349ca3ace620ea4dfd359ee36ce2e9779acb13a84b53736e76dfbfc12"},
   "pilot_examples": 20,
   "record_type": "cachet.infoflow_kv_upstream_reproduction.campaign_plan.v1",
   "upstream": {
