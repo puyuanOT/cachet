@@ -53,8 +53,10 @@ from document_kv_cache.engine_adapters import (
 )
 from document_kv_cache.reuse_contract import (
     RuntimeOperationHandlerRegistry,
+    apply_engine_operation_handlers,
     apply_runtime_operation_handlers,
 )
+from document_kv_cache.selective_recompute import builtin_operation_handlers, selection_needs_question
 from document_kv_cache.engine_probe import read_engine_adapter_payload
 from vllm_kv_injection.block_mapping import BlockSpan, plan_token_blocks
 from vllm_kv_injection.cold_load import (
@@ -78,6 +80,14 @@ from vllm_kv_injection.paged_kv_copy import (
     slot_mapping_from_blocks,
     validate_triton_packed_kv_cache_layer,
 )
+from vllm_kv_injection.selective_recompute import (
+    DecoderOps,
+    RecomputeContext,
+    TokenSelection,
+    TritonCachedKV,
+    VLLMQwen3Ops,
+)
+from vllm_kv_injection.vllm_model_access import loaded_vllm_model
 from vllm_kv_injection.vllm_native_provider_constants import (
     DOCUMENT_KV_BENCHMARK_REQUEST_ID_PARAM,
     DOCUMENT_KV_HANDOFF_JSON_PARAM,
@@ -87,6 +97,7 @@ from vllm_kv_injection.vllm_native_provider_constants import (
     DOCUMENT_KV_PAYLOAD_CACHE_MAX_BYTES_CONFIG_KEY,
     DOCUMENT_KV_PAYLOAD_URI_PARAM,
     DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM,
+    DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM,
     DOCUMENT_KV_REQUIRE_RUNTIME_HANDSHAKE_CONFIG_KEY,
     DOCUMENT_KV_REQUEST_ID_PARAM,
     DOCUMENT_KV_RUNTIME_IDENTITY_CONFIG_KEY,
@@ -106,7 +117,10 @@ from vllm_kv_injection.vllm_layer_mapping import (
 )
 from vllm_kv_injection.vllm_dynamic_connector import DocumentKVConnectorStats, VLLMSupportsHMA
 
+DOCUMENT_KV_RECOMPUTE_RECORD_TYPE = "document_kv.vllm_native_provider_recompute.v1"
+
 __all__ = [
+    "DOCUMENT_KV_RECOMPUTE_RECORD_TYPE",
     "DOCUMENT_KV_BENCHMARK_REQUEST_ID_PARAM",
     "DOCUMENT_KV_HANDOFF_JSON_PARAM",
     "DOCUMENT_KV_HANDOFF_RECORD_PARAM",
@@ -115,6 +129,7 @@ __all__ = [
     "DOCUMENT_KV_PAYLOAD_CACHE_MAX_BYTES_CONFIG_KEY",
     "DOCUMENT_KV_PAYLOAD_URI_PARAM",
     "DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM",
+    "DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM",
     "DOCUMENT_KV_REQUEST_ID_PARAM",
     "DOCUMENT_KV_REQUIRE_RUNTIME_HANDSHAKE_CONFIG_KEY",
     "DOCUMENT_KV_RUNTIME_IDENTITY_CONFIG_KEY",
@@ -192,7 +207,12 @@ class DocumentKVHandoffLoad:
 
 @dataclass(frozen=True, slots=True)
 class DocumentKVLoadRequest:
-    """Worker metadata for one request whose external KV should be loaded."""
+    """Worker metadata for one request whose external KV should be loaded.
+
+    ``context_token_ids`` and ``question_token_ids`` are set only for methods that
+    recompute cached tokens after the load: the loaded tokens' ids, and the
+    question's own if the method's selector reads it.
+    """
 
     request_id: str
     actions_record: Mapping[str, Any]
@@ -202,6 +222,8 @@ class DocumentKVLoadRequest:
     token_count: int
     payload_uri: str | None = None
     payload_chunk_checksum: PayloadChunkChecksum | None = None
+    context_token_ids: tuple[int, ...] = ()
+    question_token_ids: tuple[int, ...] = ()
     _validated_actions: EngineKVConnectorActions | None = field(
         default=None,
         init=False,
@@ -216,6 +238,8 @@ class DocumentKVLoadRequest:
             raise ValueError("source_token_start must be non-negative")
         if self.token_count <= 0:
             raise ValueError("token_count must be positive")
+        if self.context_token_ids and len(self.context_token_ids) != self.token_count:
+            raise ValueError("context_token_ids must name every loaded token")
         object.__setattr__(self, "actions_record", actions_record)
 
     def validate_method_contract(
@@ -256,6 +280,8 @@ class DocumentKVLoadRequest:
                 self.token_count,
                 self.payload_uri,
                 self.payload_chunk_checksum,
+                self.context_token_ids,
+                self.question_token_ids,
             ),
         )
 
@@ -401,6 +427,8 @@ class KVTransferParamsDocumentKVSource:
     - ``document_kv.handoff_json``: path to a Cachet engine adapter handoff JSON.
     - ``document_kv.handoff_record``: already-decoded handoff record mapping.
     - ``document_kv.payload_uri``: optional payload URI override.
+    - ``document_kv.question_token_ids``: the question's token ids, which methods that
+      choose tokens by the question (InfoFlow KV) require.
     """
 
     def __init__(
@@ -416,7 +444,7 @@ class KVTransferParamsDocumentKVSource:
         if self.adapter_spec.backend != ServingBackend.VLLM:
             raise ValueError("vLLM handoff sources require a vllm adapter spec")
         self.operation_handlers = (
-            RuntimeOperationHandlerRegistry()
+            builtin_operation_handlers()
             if operation_handlers is None
             else operation_handlers
         )
@@ -520,6 +548,7 @@ class DocumentKVNativeProvider:
         method_registry: MethodRegistry | None = None,
         kv_load_failure_policy: str | None = None,
         served_reader_adapter: AdapterIdentity | None = None,
+        decoder_ops: DecoderOps | None = None,
     ) -> None:
         payload_cache_max_bytes = _non_negative_int(
             payload_cache_max_bytes,
@@ -533,6 +562,9 @@ class DocumentKVNativeProvider:
         # The reader adapter merged into the checkpoint vLLM serves, from its
         # sidecar. Only artifacts that name exactly this adapter may be injected.
         self.served_reader_adapter = served_reader_adapter
+        # The loaded model's layers, for methods that recompute cached tokens. Found
+        # when the first such request loads, so other methods never need it.
+        self._decoder_ops = decoder_ops
         if kv_load_failure_policy not in (None, "fail", "recompute"):
             raise ValueError("kv_load_failure_policy must be 'fail', 'recompute', or None")
         self.kv_load_failure_policy = kv_load_failure_policy
@@ -550,7 +582,7 @@ class DocumentKVNativeProvider:
         if self.adapter_spec.backend != ServingBackend.VLLM:
             raise ValueError("DocumentKVNativeProvider requires a vllm adapter spec")
         self.operation_handlers = (
-            RuntimeOperationHandlerRegistry()
+            builtin_operation_handlers()
             if operation_handlers is None
             else operation_handlers
         )
@@ -577,6 +609,9 @@ class DocumentKVNativeProvider:
         # adds synchronization overhead, so it is off by default and only used for
         # dedicated profiling runs.
         self._profile_stages = _env_truthy("DOCUMENT_KV_PROFILE_STAGES")
+        # Adds each request's recomputed positions to its recompute telemetry, to
+        # compare token choices with a reference implementation.
+        self._record_recomputed_positions = _env_truthy("DOCUMENT_KV_RECORD_RECOMPUTED_POSITIONS")
         # Canonical Cachet segmented bundles are serialized as one flat file in
         # global token order. ``auto`` (the default) takes one owned global
         # snapshot and falls back to the segment re-merge path for third-party
@@ -646,7 +681,7 @@ class DocumentKVNativeProvider:
         self._loads: dict[str, DocumentKVHandoffLoad] = {}
         self._allocated: dict[str, DocumentKVLoadRequest] = {}
         self._active_external_request_ids: set[str] = set()
-        self._complete_prefix_request_ids: set[str] = set()
+        self._reload_after_preemption: set[str] = set()
         self._reset_request_ids: set[str] = set()
         self._loaded_load_identities: dict[str, set[_LoadIdentity]] = {}
         self._metadata = DocumentKVConnectorMetadata()
@@ -677,13 +712,14 @@ class DocumentKVNativeProvider:
         if request_id in self._allocated:
             return 0, False
         if request_id in self._active_external_request_ids:
-            if request_id not in self._complete_prefix_request_ids:
+            if request_id not in self._reload_after_preemption:
                 return 0, False
             # vLLM asks again about a request it already loaded only after
             # preempting it and freeing its blocks. A complete-prefix load cannot
-            # fall back to recomputation, so it is matched and loaded again.
+            # fall back to vLLM's own computation, and a selectively recomputed one
+            # would silently become full prefill, so both are loaded again.
             self._active_external_request_ids.discard(request_id)
-            self._complete_prefix_request_ids.discard(request_id)
+            self._reload_after_preemption.discard(request_id)
             self._reset_request_ids.add(request_id)
         load = self._load_for_request(request)
         if load is None:
@@ -691,6 +727,11 @@ class DocumentKVNativeProvider:
             return 0, False
         block_size = load.actions.reservation.layout.block_size
         available_tokens = _matchable_prefix_tokens(load, request)
+        if num_computed_tokens and _requires_selective_recompute(load):
+            raise ValueError(
+                "selective recomputation needs the whole cached prefix from this load, but vLLM's prefix "
+                f"cache already holds {num_computed_tokens} tokens; send each request its own cache salt"
+            )
         if num_computed_tokens % block_size != 0:
             if _requires_complete_prefix(load):
                 raise ValueError(
@@ -773,6 +814,7 @@ class DocumentKVNativeProvider:
             token_count=num_external_tokens,
             payload_uri=load.payload_uri,
             payload_chunk_checksum=load.payload_chunk_checksum,
+            **_recompute_token_ids(load, request, num_external_tokens),
         )
         allocated.validate_method_contract(self.method_registry)
         self._allocated[request_id] = allocated
@@ -802,6 +844,8 @@ class DocumentKVNativeProvider:
                 token_count=allocated.token_count,
                 payload_uri=allocated.payload_uri,
                 payload_chunk_checksum=allocated.payload_chunk_checksum,
+                context_token_ids=allocated.context_token_ids,
+                question_token_ids=allocated.question_token_ids,
             )
             scheduled_load.validate_method_contract(self.method_registry)
             loads.append(scheduled_load)
@@ -815,8 +859,8 @@ class DocumentKVNativeProvider:
             self._loads.pop(load.request_id, None)
             self._active_external_request_ids.add(load.request_id)
             reuse_plan = load.actions.reuse_plan
-            if reuse_plan is not None and reuse_plan.requires_complete_prefix:
-                self._complete_prefix_request_ids.add(load.request_id)
+            if reuse_plan is not None and (reuse_plan.requires_complete_prefix or reuse_plan.requires_selective_recompute):
+                self._reload_after_preemption.add(load.request_id)
         reset_request_ids = tuple(sorted(self._reset_request_ids))
         self._reset_request_ids.clear()
         return DocumentKVConnectorMetadata(loads=tuple(loads), reset_request_ids=reset_request_ids)
@@ -855,11 +899,17 @@ class DocumentKVNativeProvider:
         if not self._kv_caches:
             raise ValueError("document KV provider has no registered vLLM KV caches")
         self._begin_step_timing(loads)
+        recomputes = tuple(
+            load
+            for load in loads
+            if load.context_token_ids and _load_identity(load) not in self._loaded_load_identities.get(load.request_id, set())
+        )
         if self._cold_load_strategy == "layerwise":
             loads = self._start_layerwise_loads(loads)
-            if _replays_full_cuda_graph(forward_context):
-                # A full-graph replay runs attention inside the graph, so vLLM never
-                # calls wait_for_layer_load; the KV must be in place before it starts.
+            if recomputes or _replays_full_cuda_graph(forward_context):
+                # Recomputation reads and overwrites every layer before the forward
+                # pass. A full-graph replay runs attention inside the graph, so vLLM
+                # never calls wait_for_layer_load. Either way the KV must be in place.
                 self._finish_layerwise_job()
         for index, load in enumerate(loads):
             load_identity = _load_identity(load)
@@ -872,7 +922,89 @@ class DocumentKVNativeProvider:
             self._stats_loads_started += 1
             self._events.append({"event": "document_kv_loaded", "request_id": load.request_id})
             self._metadata = DocumentKVConnectorMetadata(loads=loads[index + 1 :])
+        for load in recomputes:
+            self._recompute_cached_tokens(load)
         self._mark_step_load_done()
+
+    def _recompute_cached_tokens(self, load: DocumentKVLoadRequest) -> None:
+        """Run the method's token selection and recomputation on this request's injected KV."""
+
+        torch = _torch()
+        actions = load.actions
+        assert actions.reuse_plan is not None
+        started_ns = time.perf_counter_ns()
+        selection: TokenSelection | None = None
+        error: Exception | None = None
+        try:
+            pages = {self._layer_indices[name]: page for name, page in self._kv_caches.items()}
+            layout = actions.reservation.layout
+            if sorted(pages) != list(range(layout.num_layers)):
+                raise ValueError("selective recomputation needs one KV cache page per model layer")
+            device = pages[0].device
+            if self._decoder_ops is None:
+                self._decoder_ops = VLLMQwen3Ops(loaded_vllm_model())
+            slots = slot_mapping_from_blocks(load.blocks, block_size=layout.block_size, device=device)
+            context = RecomputeContext(
+                ops=self._decoder_ops,
+                cache=TritonCachedKV([pages[index] for index in range(layout.num_layers)], slots, block_size=layout.block_size),
+                token_ids=torch.tensor(load.context_token_ids, dtype=torch.long, device=device),
+                question_ids=torch.tensor(load.question_token_ids, dtype=torch.long, device=device) if load.question_token_ids else None,
+                first_segment_tokens=min(actions.copies[0].token_end, load.token_count),
+            )
+            with torch.inference_mode():
+                applied = apply_engine_operation_handlers(
+                    actions.reuse_plan, handler_registry=self.operation_handlers, engine_context=context
+                )
+            if not isinstance(applied, TokenSelection):
+                raise TypeError("the token selector did not return a TokenSelection")
+            selection = applied
+            if self._profile_stages:
+                _maybe_cuda_sync(device)
+        except Exception as exc:
+            error = exc
+            self._mark_load_error(load)
+            raise
+        finally:
+            self._write_recompute_telemetry(load, selection, elapsed_ns=time.perf_counter_ns() - started_ns, error=error)
+
+    def _write_recompute_telemetry(
+        self,
+        load: DocumentKVLoadRequest,
+        selection: TokenSelection | None,
+        *,
+        elapsed_ns: int,
+        error: Exception | None,
+    ) -> None:
+        if self.telemetry_jsonl is None:
+            return
+        plan, identity = load.actions.reuse_plan, load.actions.reservation.artifact_identity
+        assert plan is not None and plan.token_selector is not None and plan.token_recomputer is not None
+        positions = [] if selection is None else selection.positions.tolist()
+        record = {
+            "record_type": DOCUMENT_KV_RECOMPUTE_RECORD_TYPE,
+            "request_id": load.request_id,
+            "benchmark_request_id": load.actions.bind.metadata.get(DOCUMENT_KV_BENCHMARK_REQUEST_ID_PARAM),
+            "cache_method": plan.method_id,
+            "artifact_id": None if identity is None else identity.artifact_id,
+            "token_selector": plan.token_selector.to_record(),
+            "token_recomputer": plan.token_recomputer.to_record(),
+            "success": error is None,
+            "context_tokens": load.token_count,
+            "eligible_tokens": None if selection is None else selection.eligible_tokens,
+            "recomputed_tokens": len(positions),
+            "recomputed_positions_sha256": hashlib.sha256(json.dumps(positions, separators=(",", ":")).encode()).hexdigest(),
+            "elapsed_ns": elapsed_ns,
+            # Without profiling, the GPU may still be finishing the last layers' work.
+            "device_synchronized": self._profile_stages,
+            "error_type": None if error is None else type(error).__name__,
+            "error_message": None if error is None else _truncated_error_message(error),
+        }
+        if self._record_recomputed_positions:
+            record["recomputed_positions"] = positions
+        try:
+            _append_jsonl(self.telemetry_jsonl, record)
+        except OSError as exc:  # pragma: no cover - defensive runtime diagnostics path.
+            warnings.warn(f"Could not write document KV recompute telemetry: {exc}", RuntimeWarning, stacklevel=2)
 
     def wait_for_layer_load(self, layer_name: str) -> None:
         if layer_name not in self._kv_caches:
@@ -1030,7 +1162,7 @@ class DocumentKVNativeProvider:
                     raise TypeError("resolved document KV payload must be one flat buffer")
                 assert load.actions.reuse_plan is not None
                 reuse_plan = load.actions.reuse_plan
-                if reuse_plan.runtime_operations:
+                if self.operation_handlers.needs_payload_operations(reuse_plan):
                     # Method-owned transforms operate on immutable bytes. Only
                     # materialize here when a declared decoder/selector/recomputer
                     # actually needs them; raw KV preserves the resolved global
@@ -1043,6 +1175,7 @@ class DocumentKVNativeProvider:
                         handler_registry=self.operation_handlers,
                         metadata=load.actions.bind.metadata,
                         runtime_context=load,
+                        defer_engine_operations=True,
                     )
                     assert operation_result.payload is not None
                     merged_payload = operation_result.payload
@@ -1501,7 +1634,7 @@ class DocumentKVNativeProvider:
             and _canonical_segmented_global_view_issue(actions) is not None
         ):
             return False
-        if actions.reuse_plan is None or actions.reuse_plan.runtime_operations:
+        if actions.reuse_plan is None or self.operation_handlers.needs_payload_operations(actions.reuse_plan):
             return False
         axis_order = getattr(actions.reservation.layout, "payload_axis_order", None)
         if getattr(axis_order, "value", axis_order) not in (None, "token_major"):
@@ -2045,7 +2178,7 @@ class DocumentKVNativeProvider:
         self._allocated.pop(request_id, None)
         self._matched_token_starts.pop(request_id, None)
         self._active_external_request_ids.discard(request_id)
-        self._complete_prefix_request_ids.discard(request_id)
+        self._reload_after_preemption.discard(request_id)
         self._reset_request_ids.discard(request_id)
         self._loaded_load_identities.pop(request_id, None)
 
@@ -2071,6 +2204,8 @@ class DocumentKVNativeProvider:
         _verify_request_token_contracts(load.actions, request)
         if _requires_complete_prefix(load):
             self._verify_complete_prefix_load(load, request)
+        if _requires_selective_recompute(load):
+            self._verify_selective_recompute_load(load, request)
         self._loads[request_id] = load
         return load
 
@@ -2093,6 +2228,20 @@ class DocumentKVNativeProvider:
             token_ids = _request_token_ids(request)
             assert token_ids is not None  # _verify_request_token_contracts requires them.
             _verify_placeholder_positions(load.actions, token_ids, adapter)
+
+    def _verify_selective_recompute_load(self, load: DocumentKVHandoffLoad, request: object) -> None:
+        """Reject a request whose cached tokens could not be recomputed as its method defines."""
+
+        if self._partial_load_fraction < 1.0:
+            raise ValueError("selective recomputation requires DOCUMENT_KV_PARTIAL_LOAD_FRACTION=1")
+        if _request_token_ids(request) is None:
+            raise ValueError("selective recomputation needs the vLLM request's token ids")
+        assert load.actions.reuse_plan is not None
+        if selection_needs_question(load.actions.reuse_plan) and not _question_token_ids(request):
+            raise ValueError(
+                f"{load.actions.reuse_plan.method_id} chooses tokens by the question; send its token ids "
+                f"as kv_transfer_params[{DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM!r}]"
+            )
 
     def _verify_runtime_compatibility(self, load: DocumentKVHandoffLoad) -> None:
         assert load.actions.reuse_plan is not None
@@ -3531,6 +3680,31 @@ def _matchable_prefix_tokens(load: DocumentKVHandoffLoad, request: object) -> in
 def _requires_complete_prefix(load: DocumentKVHandoffLoad) -> bool:
     reuse_plan = load.actions.reuse_plan
     return reuse_plan is not None and reuse_plan.requires_complete_prefix
+
+
+def _requires_selective_recompute(load: DocumentKVHandoffLoad) -> bool:
+    reuse_plan = load.actions.reuse_plan
+    return reuse_plan is not None and reuse_plan.requires_selective_recompute
+
+
+def _recompute_token_ids(load: DocumentKVHandoffLoad, request: object, loaded_tokens: int) -> dict[str, tuple[int, ...]]:
+    """The token ids a worker needs to recompute part of this load; none for other methods."""
+
+    if not _requires_selective_recompute(load):
+        return {}
+    token_ids = _request_token_ids(request)
+    assert token_ids is not None  # _verify_selective_recompute_load requires them.
+    return {"context_token_ids": token_ids[:loaded_tokens], "question_token_ids": _question_token_ids(request)}
+
+
+def _question_token_ids(request: object) -> tuple[int, ...]:
+    params = getattr(request, "kv_transfer_params", None)
+    value = params.get(DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM) if isinstance(params, Mapping) else None
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)) or not value or any(type(token) is not int or token < 0 for token in value):
+        raise ValueError(f"{DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM} must be a non-empty list of token ids")
+    return tuple(value)
 
 
 def _verify_placeholder_positions(

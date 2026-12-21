@@ -24,20 +24,26 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from document_kv_cache.reuse_contract import EngineOperationRequest
 from document_kv_cache.rope import apply_rope_to_keys, rope_cos_sin
+from document_kv_cache.selective_recompute import CACHEBLEND_SELECTION, INFOFLOW_KV_SELECTION
 
 __all__ = [
     "CachedKV",
     "DecoderOps",
-    "RecomputeOutcome",
+    "RecomputeContext",
+    "TokenSelection",
     "TritonCachedKV",
     "VLLMQwen3Ops",
     "cached_attention",
+    "handle_cacheblend_selection",
+    "handle_infoflow_selection",
+    "handle_recomputation",
     "infoflow_scores",
-    "recompute_cacheblend",
-    "recompute_infoflow",
-    "recompute_selected",
+    "recompute_selection",
+    "select_cacheblend",
     "select_highest",
+    "select_infoflow",
     "selection_count",
 ]
 
@@ -78,10 +84,32 @@ class CachedKV(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class RecomputeOutcome:
-    """Which cached tokens one request recomputed."""
+class RecomputeContext:
+    """What a selector and the recomputer see of one request.
 
-    positions: tuple[int, ...]
+    ``token_ids`` are the cached context's tokens and ``question_ids`` the question's
+    own, or None if the request did not name them. ``first_segment_tokens`` counts the
+    cached tokens of the first segment, which nothing precedes.
+    """
+
+    ops: DecoderOps
+    cache: CachedKV
+    token_ids: Any
+    question_ids: Any | None
+    first_segment_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class TokenSelection:
+    """The cached tokens to recompute, and where their recomputation starts.
+
+    ``positions`` is ascending, and ``hidden`` holds those tokens' input to
+    ``first_layer``.
+    """
+
+    positions: Any
+    hidden: Any
+    first_layer: int
     context_tokens: int
     eligible_tokens: int
 
@@ -148,8 +176,6 @@ def infoflow_scores(ops: DecoderOps, cache: CachedKV, question_ids: Any, scoring
     torch = _torch()
     layers = _validated_scoring_layers(scoring_layers, ops.num_layers)
     context, length = cache.token_count, int(question_ids.numel())
-    if length == 0:
-        raise ValueError("InfoFlow KV needs at least one question token")
     positions = torch.arange(context, context + length, device=question_ids.device)
     hidden = ops.embed(question_ids)
     total = torch.zeros(context, dtype=torch.float32, device=question_ids.device)
@@ -165,78 +191,92 @@ def infoflow_scores(ops: DecoderOps, cache: CachedKV, question_ids: Any, scoring
     return total / len(layers)
 
 
-def recompute_infoflow(
-    ops: DecoderOps,
-    cache: CachedKV,
-    token_ids: Any,
-    question_ids: Any,
-    *,
-    first_segment_tokens: int,
-    ratio: float,
-    scoring_layers: Sequence[int],
-) -> RecomputeOutcome:
-    """Recompute the cached tokens the question attends to most, through every layer.
+def select_infoflow(context: RecomputeContext, *, ratio: float, scoring_layers: Sequence[int]) -> TokenSelection:
+    """Select the cached tokens the question attends to most, to recompute through every layer.
 
-    A context of one segment is left alone: its KV already equals full prefill's.
+    Nothing is selected from a context of one segment: its KV already equals full
+    prefill's.
     """
 
-    context = _validated_context(cache, token_ids)
-    if not 0 < first_segment_tokens <= context:
+    ops, token_ids = context.ops, context.token_ids
+    tokens = _validated_context(context.cache, token_ids)
+    first = context.first_segment_tokens
+    if not 0 < first <= tokens:
         raise ValueError("first_segment_tokens must be within the cached context")
-    eligible = context - first_segment_tokens
-    count = selection_count(context, ratio, eligible_tokens=eligible)
-    if count == 0:
-        return RecomputeOutcome((), context, eligible)
-    scores = infoflow_scores(ops, cache, question_ids, scoring_layers)
-    positions = select_highest(scores, count, first_eligible=first_segment_tokens)
-    recompute_selected(ops, cache, positions, ops.embed(token_ids[positions]))
-    return RecomputeOutcome(tuple(positions.tolist()), context, eligible)
+    if context.question_ids is None or int(context.question_ids.numel()) == 0:
+        raise ValueError("InfoFlow KV needs at least one question token")
+    count = selection_count(tokens, ratio, eligible_tokens=tokens - first)
+    if count:
+        scores = infoflow_scores(ops, context.cache, context.question_ids, scoring_layers)
+        positions = select_highest(scores, count, first_eligible=first)
+    else:
+        positions = token_ids.new_empty(0)
+    return TokenSelection(positions, ops.embed(token_ids[positions]), 0, tokens, tokens - first)
 
 
-def recompute_cacheblend(ops: DecoderOps, cache: CachedKV, token_ids: Any, *, ratio: float) -> RecomputeOutcome:
-    """Recompute the cached tokens whose layer-1 keys full context changes most.
+def select_cacheblend(context: RecomputeContext, *, ratio: float) -> TokenSelection:
+    """Select the cached tokens whose layer-1 keys full context changes most.
 
     Layer 0 runs for every token with full context. Its keys and values depend only on
-    each token itself, so the cached ones are already right and stay. At layer 1 the
-    tokens with the largest squared key change are selected, and only they are
-    recomputed from there on.
+    each token itself, so the cached ones are already right. At layer 1 the tokens with
+    the largest squared key change are selected, and recomputation starts there.
     """
 
     torch = _torch()
-    context = _validated_context(cache, token_ids)
+    ops, cache, token_ids = context.ops, context.cache, context.token_ids
+    tokens = _validated_context(cache, token_ids)
     if ops.num_layers < 2:
         raise ValueError("CacheBlend selects tokens at layer 1")
-    every = torch.arange(context, device=token_ids.device)
+    every = torch.arange(tokens, device=token_ids.device)
     hidden = ops.embed(token_ids)
     query, key, value = _rotated(ops, *_project(ops, 0, hidden), every)
     hidden = _finish(ops, 0, hidden, cached_attention(query, key, value, every))
     del query, key, value
-    query, key, value = _rotated(ops, *_project(ops, 1, hidden), every)
+    _, key, _ = _rotated(ops, *_project(ops, 1, hidden), every)
     cached_key, _ = cache.read(1)
     change = (key.float() - cached_key.float()).square().sum(dim=(1, 2))
-    positions = select_highest(change, selection_count(context, ratio, eligible_tokens=context))
-    cache.write(1, positions, key[positions], value[positions])
-    query, hidden = query[positions], hidden[positions]
-    del key, value
-    if ops.num_layers > 2:
-        hidden = _finish(ops, 1, hidden, cached_attention(query, *cache.read(1), positions))
-        recompute_selected(ops, cache, positions, hidden, first_layer=2)
-    return RecomputeOutcome(tuple(positions.tolist()), context, context)
+    positions = select_highest(change, selection_count(tokens, ratio, eligible_tokens=tokens))
+    return TokenSelection(positions, hidden[positions], 1, tokens, tokens)
 
 
-def recompute_selected(ops: DecoderOps, cache: CachedKV, positions: Any, hidden: Any, *, first_layer: int = 0) -> None:
-    """Run the tokens at ``positions`` from ``first_layer`` to the end, overwriting their KV in ``cache``.
+def recompute_selection(ops: DecoderOps, cache: CachedKV, selection: TokenSelection) -> None:
+    """Run the selected tokens to the last layer, overwriting their KV in ``cache``.
 
-    ``hidden`` is their input to ``first_layer``. At each layer their new keys and values
-    are written first, and they then attend to the updated context up to themselves, so
-    a recomputed token sees other recomputed tokens' new KV.
+    At each layer their new keys and values are written first, and they then attend to
+    the updated context up to themselves, so a recomputed token sees other recomputed
+    tokens' new KV.
     """
 
-    for layer in range(first_layer, ops.num_layers):
+    positions, hidden = selection.positions, selection.hidden
+    if int(positions.numel()) == 0:
+        return
+    for layer in range(selection.first_layer, ops.num_layers):
         query, key, value = _rotated(ops, *_project(ops, layer, hidden), positions)
         cache.write(layer, positions, key, value)
         if layer + 1 < ops.num_layers:
             hidden = _finish(ops, layer, hidden, cached_attention(query, *cache.read(layer), positions))
+
+
+def handle_infoflow_selection(request: EngineOperationRequest) -> TokenSelection:
+    """Engine-stage handler for InfoFlow KV's token selector."""
+
+    config = INFOFLOW_KV_SELECTION
+    return select_infoflow(_context(request), ratio=config["ratio"], scoring_layers=config["scoring_layers"])
+
+
+def handle_cacheblend_selection(request: EngineOperationRequest) -> TokenSelection:
+    """Engine-stage handler for CacheBlend's token selector."""
+
+    return select_cacheblend(_context(request), ratio=CACHEBLEND_SELECTION["ratio"])
+
+
+def handle_recomputation(request: EngineOperationRequest) -> None:
+    """Engine-stage handler for both methods' recomputer."""
+
+    context = _context(request)
+    if not isinstance(request.selection, TokenSelection):
+        raise TypeError("recomputation needs a TokenSelection")
+    recompute_selection(context.ops, context.cache, request.selection)
 
 
 class TritonCachedKV:
@@ -298,6 +338,12 @@ class VLLMQwen3Ops:
         output, _ = block.self_attn.o_proj(attention)
         hidden = hidden + output
         return hidden + block.mlp(block.post_attention_layernorm(hidden))
+
+
+def _context(request: EngineOperationRequest) -> RecomputeContext:
+    if not isinstance(request.engine_context, RecomputeContext):
+        raise TypeError("selective recomputation needs a RecomputeContext")
+    return request.engine_context
 
 
 def _rotated(ops: DecoderOps, query: Any, key: Any, value: Any, positions: Any) -> tuple[Any, Any, Any]:
