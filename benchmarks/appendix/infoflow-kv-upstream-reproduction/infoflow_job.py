@@ -308,12 +308,15 @@ def collect(job: Job, run: dict, cwd: Path) -> None:
             {"run": run["label"], "arm": arm, "dataset": run["dataset"], "model": run["model"], "summary": keep, "rows": rows}, indent=1))
 
 
-def run_step(job: Job, step: str, datasets: tuple[str, ...] = DATASETS) -> None:
+def run_step(job: Job, step: str, datasets: tuple[str, ...] = DATASETS, narrativeqa_max_context_tokens: int | None = None) -> None:
     for run in (run for run in step_runs(step) if run["dataset"] in datasets):
         copy = job.local / run["copy"]
         cwd = prepare_probe(job) if run["cwd"] == "probe" else copy / "llm"
+        max_context_tokens = run.get("max_context_tokens")
+        if run["dataset"] == "narrativeqa" and narrativeqa_max_context_tokens is not None:
+            max_context_tokens = narrativeqa_max_context_tokens
         config = run_config(run["dataset"], str(job.local / "models" / run["model"]), f"results/{run['label']}",
-                            num_samples=run["num_samples"], max_context_tokens=run.get("max_context_tokens"))
+                            num_samples=run["num_samples"], max_context_tokens=max_context_tokens)
         config_path = job.out / "env" / f"{run['label']}.yaml"
         config_path.write_text(json.dumps(config, indent=1))
         env = child_env(os.environ, job.local, run["env"])
@@ -343,6 +346,7 @@ def main() -> int:
     parser.add_argument("--longbench-zip", required=True)
     parser.add_argument("--longbench-zip-sha256", required=True)
     parser.add_argument("--datasets", default=",".join(DATASETS), help="datasets each step runs, comma-separated")
+    parser.add_argument("--narrativeqa-max-context-tokens", type=int, help="truncate every NarrativeQA run's stories to this many tokens")
     parser.add_argument("--local-root", default="/local_disk0/infoflow-repro")
     parser.add_argument("--sync-interval-s", type=float, default=600.0)
     args = parser.parse_args()
@@ -366,7 +370,7 @@ def main() -> int:
             if step == "setup":
                 setup(job)
             else:
-                run_step(job, step, datasets)
+                run_step(job, step, datasets, args.narrativeqa_max_context_tokens)
         job.save(phase="complete", finished_at=_now())
         return 0
     except BaseException as error:

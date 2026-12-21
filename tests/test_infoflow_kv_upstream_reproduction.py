@@ -44,6 +44,8 @@ def test_infoflow_plan_matches_the_readme_driver_and_patch():
             assert f"{value:.4f}" in readme, (arm, value)
     assert "InfoFlow KV's mean F1 is within ±0.03 of the paper's on at least three of the four datasets" in readme
     assert "This phase is capped at 40 GPU-hours" in readme
+    assert "## Amendment 1: NarrativeQA Runs Truncated (Before The Full Runs)" in readme
+    assert f"`max_context_tokens` set to {job.TRUNCATED_CONTEXT_TOKENS:,}" in readme
 
 
 def test_infoflow_runs_use_the_authors_setting_for_each_step():

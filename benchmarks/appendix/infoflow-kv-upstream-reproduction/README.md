@@ -73,6 +73,27 @@ harness's own `max_context_tokens` set to 32,768, which keeps each story's first
 toward rule 1, which then requires all three of 2WikiMQA, HotpotQA, and MuSiQue.
 If the truncated run also runs out of memory, the run stops and the user is asked.
 
+## Amendment 1: NarrativeQA Runs Truncated (Before The Full Runs)
+
+The pilots of 2WikiMQA, HotpotQA, and MuSiQue passed, every arm scoring all 19
+examples. The NarrativeQA pilot ran out of GPU memory in the full-prefill arm on
+its fifth story, 36,972 tokens long. The harness's full-prefill path computes
+logits for every prompt position, 10.5 GiB at that length, beside the model's
+27.5 GiB of weights and the KV cache; a 31,395-token story fit with about 1 GiB
+to spare. Every longer story would fail the same way, and the probe's stories are
+65,301 tokens, so the probe was not run: the case its fallback covers has
+occurred. As fixed above:
+
+- NarrativeQA runs with the harness's `max_context_tokens` set to 32,768;
+- its comparison with the paper is reported but does not count toward rule 1,
+  which requires all three of 2WikiMQA, HotpotQA, and MuSiQue;
+- if the truncated run also runs out of memory, the run stops and the user is
+  asked.
+
+The secondary runs use the same truncated NarrativeQA, so both models see the
+same inputs. The driver's `--narrativeqa-max-context-tokens` applies the
+truncation to every NarrativeQA run.
+
 ## Secondary: The Harness On Qwen3-4B-Instruct-2507
 
 The same harness and files run with `Qwen/Qwen3-4B-Instruct-2507` at
