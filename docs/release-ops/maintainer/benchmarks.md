@@ -414,6 +414,13 @@ Each upstream adapter belongs to one dataset, so a KV Packet run names only that
 dataset's `--release-raw-dataset`; release runs accept any subset of the four
 datasets, while strict release bundles still require all four.
 
+`--release-cache-method attuner` runs [Attuner](../../attuner.md). It needs the
+merged checkpoint directory on the node (`--release-attuner-checkpoint`), its
+`merged_checkpoint_sha256` (`--release-attuner-checkpoint-sha256`), and
+`--release-method-config-digest`: the digest of `attuner_method_config(adapter)`.
+The cache arm's vLLM server loads the merged checkpoint, after every file is
+checked against its sidecar, while the baseline arm serves the base model.
+
 Latency runs at several concurrency levels pass
 `--release-request-parallelism 1,2,4`. The handoffs are generated once, then
 each arm runs once per level on a fresh vLLM server, with closed-loop clients

@@ -15,6 +15,11 @@
   directory vLLM serves and injects only artifacts that name its adapter.
   `AttunerChunkGenerator` (registered factory `build_attuner_chunk_generator`)
   generates the artifacts with complete prefix coverage.
+- vLLM release benchmark: `--release-cache-method attuner` with
+  `--release-attuner-checkpoint`, `--release-attuner-checkpoint-sha256`, and
+  `--release-method-config-digest` serves the merged checkpoint to the cache
+  arm, after checking every file against its sidecar, and the base model to the
+  baseline arm.
 - KV Packet (arXiv 2604.13226) is a runnable method for vLLM; see
   `docs/kv-packet.md`. `KVPacketChunkGenerator` (`cachet.kv_packet`, registered
   factory `build_kv_packet_chunk_generator`) wraps each document segment in
