@@ -13,7 +13,12 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from document_kv_cache.artifact_identity import method_config_digest
-from document_kv_cache.benchmark_handoffs import generate_benchmark_handoff_bundles
+from document_kv_cache.benchmark_handoffs import (
+    benchmark_handoff_manifest_from_record,
+    benchmark_handoff_manifest_to_record,
+    enrich_benchmark_records_with_handoffs,
+    generate_benchmark_handoff_bundles,
+)
 from document_kv_cache.benchmark_runner import load_benchmark_jsonl
 from document_kv_cache.benchmarks import build_prefill_prompt
 from document_kv_cache.engine_adapters import ServingBackend, read_engine_adapter_request_json
@@ -41,6 +46,7 @@ from vllm_kv_injection.cold_load import build_cold_load_sidecar
 from vllm_kv_injection.vllm_dynamic_connector import DocumentKVConnector
 from vllm_kv_injection.vllm_native_provider import (
     DOCUMENT_KV_HANDOFF_JSON_PARAM,
+    DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM,
     DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM,
     DOCUMENT_KV_RECOMPUTE_RECORD_TYPE,
     DocumentKVNativeProvider,
@@ -484,7 +490,7 @@ class Served:
             segment_per_document=True, align_bytes=1, method_registry=registry(), payload_chunk_checksums=backend == ServingBackend.VLLM,
         )
         self.identity = result.cache_generation.artifact_identity
-        self.entry = result.manifest.entries[0]
+        self.manifest, self.entry = result.manifest, result.manifest.entries[0]
         handoff = read_engine_adapter_request_json(self.entry.handoff_json, expected_backend=backend, method_registry=registry())
         self.handle, self.payload = handoff["handle"], Path(handoff["payload_source"]["uri"].removeprefix("file://"))
         lengths = [segment["token_count"] for segment in self.handle["segments"]]
@@ -496,7 +502,7 @@ class Served:
         prompt = CharTokenizer().ids(build_prefill_prompt(load_benchmark_jsonl(path)[0]))
         self.request = SimpleNamespace(
             request_id=self.entry.request_id, num_tokens=len(prompt), prompt_token_ids=prompt,
-            kv_transfer_params={DOCUMENT_KV_HANDOFF_JSON_PARAM: self.entry.handoff_json, DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM: self.question_ids},
+            kv_transfer_params={**self.entry.kv_transfer_params(), DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM: "logical"},
         )
         self.block_ids = list(range(first_block, first_block + self.tokens // BLOCK_SIZE))[::-1]
         self.slots = torch.tensor([block * BLOCK_SIZE + offset for block in self.block_ids for offset in range(BLOCK_SIZE)])
@@ -581,6 +587,26 @@ def test_selective_methods_store_vanilla_bytes_under_their_own_identity(tmp_path
         assert served.identity.method_config_digest == method_config_digest(selective_recompute_method_config(method))
         identities.add(served.identity.artifact_id)
     assert len(identities) == 3
+
+
+def test_only_infoflow_handoffs_name_the_question(tmp_path, hf_model):
+    infoflow_kv, blend = (Served(tmp_path / method.value, hf_model, method) for method in SELECTIVE)
+    params = infoflow_kv.entry.kv_transfer_params()
+
+    assert params[DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM] == infoflow_kv.question_ids
+    assert DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM not in blend.entry.kv_transfer_params()
+    record = benchmark_handoff_manifest_to_record(infoflow_kv.manifest)
+    assert benchmark_handoff_manifest_from_record(record) == infoflow_kv.manifest
+    assert "question_token_ids" not in benchmark_handoff_manifest_to_record(blend.manifest)["entries"][0]
+    with pytest.raises(ValueError, match="question_token_ids must be a list of token ids"):
+        replace(infoflow_kv.entry, question_token_ids=(1, -1))
+    row = json.loads((tmp_path / INFOFLOW.value / "hotpot.jsonl").read_text(encoding="utf-8"))
+    (enriched,) = enrich_benchmark_records_with_handoffs([row], infoflow_kv.manifest)
+    assert enriched["kv_transfer_params"][DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM] == infoflow_kv.question_ids
+    enriched["kv_transfer_params"][DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM] = "text"
+    (tmp_path / "bad.jsonl").write_text(json.dumps(enriched), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty list of token ids"):
+        load_benchmark_jsonl(tmp_path / "bad.jsonl")
 
 
 @pytest.mark.parametrize("strategy", ["serial", "parallel", "layerwise"])

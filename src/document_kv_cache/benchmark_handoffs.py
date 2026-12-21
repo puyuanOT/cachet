@@ -29,6 +29,7 @@ from document_kv_cache.benchmarks import (
     DOCUMENT_KV_DOCUMENT_WRAP_PARAM,
     DOCUMENT_KV_PAYLOAD_URI_PARAM,
     DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM,
+    DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM,
     DOCUMENT_KV_REQUEST_ID_PARAM,
     DOCUMENT_KV_RUNTIME_PREFIX_TEXT_PARAM,
     DOCUMENT_KV_SGLANG_HICACHE_PAGE_KEYS_PARAM,
@@ -39,6 +40,7 @@ from document_kv_cache.benchmarks import (
     benchmark_cache_request,
     benchmark_cache_source_document,
     benchmark_served_prompt,
+    is_token_id_sequence,
     validate_v1_dataset,
 )
 from document_kv_cache.engine_protocol import (
@@ -58,6 +60,7 @@ from document_kv_cache.engine_adapters import (
     vllm_adapter_spec,
 )
 from document_kv_cache.reuse_contract import ArtifactEncoding, PrefixCoverage, RuntimeOperationHandlerRegistry
+from document_kv_cache.selective_recompute import selection_needs_question
 from document_kv_cache.engine_probe import _validate_local_payload_uri, write_engine_adapter_handoff_bundle
 from document_kv_cache.manifest import InMemoryManifestStore
 from document_kv_cache.model_profiles import layout_for_model
@@ -115,6 +118,7 @@ _ENTRY_KEYS = frozenset(
         "cache_method",
         "artifact_id",
         "document_wrap",
+        "question_token_ids",
     }
 )
 
@@ -141,7 +145,11 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class BenchmarkHandoffEntry:
-    """One Cachet handoff source keyed to a benchmark example."""
+    """One Cachet handoff source keyed to a benchmark example.
+
+    ``question_token_ids`` is set only for methods whose token selector reads the
+    question (InfoFlow KV): the example's query alone, without its prompt template.
+    """
 
     dataset: str
     example_id: str
@@ -155,6 +163,7 @@ class BenchmarkHandoffEntry:
     cache_method: str = ""
     artifact_id: str = ""
     document_wrap: BenchmarkDocumentWrap | None = None
+    question_token_ids: Sequence[int] = ()
 
     def __post_init__(self) -> None:
         _required_string(self.dataset, field_name="dataset")
@@ -203,6 +212,9 @@ class BenchmarkHandoffEntry:
                 raise TypeError(f"{field_name} must be a string")
         if self.document_wrap is not None and not isinstance(self.document_wrap, BenchmarkDocumentWrap):
             raise TypeError("document_wrap must be a BenchmarkDocumentWrap or None")
+        if self.question_token_ids and not is_token_id_sequence(self.question_token_ids):
+            raise ValueError("question_token_ids must be a list of token ids")
+        object.__setattr__(self, "question_token_ids", tuple(self.question_token_ids))
 
     @property
     def key(self) -> tuple[str, str]:
@@ -230,6 +242,8 @@ class BenchmarkHandoffEntry:
             params[DOCUMENT_KV_ARTIFACT_ID_PARAM] = self.artifact_id
         if self.document_wrap is not None:
             params[DOCUMENT_KV_DOCUMENT_WRAP_PARAM] = self.document_wrap.to_record()
+        if self.question_token_ids:
+            params[DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM] = list(self.question_token_ids)
         return params
 
 
@@ -615,8 +629,10 @@ def generate_benchmark_handoff_bundles(
         raise TypeError("adapter_spec must be an EngineAdapterSpec or None")
     if resolved_adapter_spec.backend != backend:
         raise ValueError("adapter_spec.backend must match backend")
+    reuse_plan = method.reuse_plan()
+    needs_question = selection_needs_question(reuse_plan)
     resolved_adapter_spec.validate_reuse_plan(
-        method.reuse_plan(),
+        reuse_plan,
         layout=layout,
         operation_handlers=operation_handlers,
         method_registry=registry,
@@ -829,6 +845,9 @@ def generate_benchmark_handoff_bundles(
                     else ready.handle.artifact_identity.artifact_id
                 ),
                 document_wrap=document_wrap,
+                question_token_ids=(
+                    _token_ids_for_generator(generator, target.example.query) if needs_question else ()
+                ),
             )
         )
         handoff_json_paths.append(target.handoff_json)
@@ -1438,6 +1457,7 @@ def _entry_from_record(record: object, *, index: int) -> BenchmarkHandoffEntry:
             if record.get("document_wrap") is None
             else BenchmarkDocumentWrap.from_record(record["document_wrap"])
         ),
+        question_token_ids=record.get("question_token_ids") or (),
     )
 
 
@@ -1465,6 +1485,8 @@ def _entry_to_record(entry: BenchmarkHandoffEntry) -> dict[str, Any]:
         record["artifact_id"] = entry.artifact_id
     if entry.document_wrap is not None:
         record["document_wrap"] = entry.document_wrap.to_record()
+    if entry.question_token_ids:
+        record["question_token_ids"] = list(entry.question_token_ids)
     return record
 
 

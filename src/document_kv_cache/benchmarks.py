@@ -49,6 +49,7 @@ DOCUMENT_KV_SGLANG_HICACHE_PAGE_KEYS_PARAM = "document_kv.sglang_hicache_page_ke
 DOCUMENT_KV_CACHE_METHOD_PARAM = "document_kv.cache_method"
 DOCUMENT_KV_ARTIFACT_ID_PARAM = "document_kv.artifact_id"
 DOCUMENT_KV_DOCUMENT_WRAP_PARAM = "document_kv.document_wrap"
+DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM = "document_kv.question_token_ids"
 FINAL_ANSWER_PARSER_STATUSES = (
     "ok",
     "missing_block",
@@ -127,6 +128,7 @@ __all__ = [
     "DOCUMENT_KV_CACHE_METHOD_PARAM",
     "DOCUMENT_KV_ARTIFACT_ID_PARAM",
     "DOCUMENT_KV_DOCUMENT_WRAP_PARAM",
+    "DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM",
     "SYSTEM_PROMPT_POSITIONS",
     "DEFAULT_SYSTEM_PROMPT_POSITION",
     "BENCHMARK_ARM_IMPLEMENTATION_KINDS",
@@ -2081,6 +2083,9 @@ def _validate_kv_transfer_params(kv_transfer_params: Mapping[str, Any]) -> None:
             BenchmarkDocumentWrap.from_record(document_wrap)
         except ValueError as exc:
             raise ValueError(f"kv_transfer_params.{DOCUMENT_KV_DOCUMENT_WRAP_PARAM}: {exc}") from exc
+    question_token_ids = kv_transfer_params.get(DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM)
+    if question_token_ids is not None and not is_token_id_sequence(question_token_ids):
+        raise ValueError(f"kv_transfer_params.{DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM} must be a non-empty list of token ids")
     if handoff_record is not None:
         if not isinstance(handoff_record, Mapping):
             raise ValueError(f"kv_transfer_params.{DOCUMENT_KV_HANDOFF_RECORD_PARAM} must be an object")
@@ -2105,6 +2110,10 @@ def _validate_kv_transfer_params(kv_transfer_params: Mapping[str, Any]) -> None:
                     raise ValueError(
                         f"kv_transfer_params.{DOCUMENT_KV_ARTIFACT_ID_PARAM} must match handoff handle"
                     )
+
+
+def is_token_id_sequence(value: object) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and all(type(token) is int and token >= 0 for token in value)
 
 
 def _validate_runtime_payload_uri(value: object, *, field_name: str) -> None:
