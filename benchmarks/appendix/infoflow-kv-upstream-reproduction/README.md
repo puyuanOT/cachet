@@ -237,3 +237,13 @@ None of them enters the decision, and the outcome does not change.
   the harness prefills one chunk at a time. Qwen3-14B therefore needs about 7 hours and
   each Qwen3-4B run about 4.5. The remaining runs should take about 19 GPU-hours, for
   about 25 of the phase's 40.
+
+## Amendment 5: Qwen3-4B Runs Queued With The Superseded Patch
+
+The Qwen3-4B jobs of Amendment 4 were first queued from an old job file that named the
+patch Amendment 3 had replaced. The first to reach InfoFlow KV's recompute stage failed
+there, as Amendment 3 describes, and the other three were cancelled. They saved no
+scores and used 1.32 GPU-hours, which count toward the cap. They restart with the
+patch `campaign-plan.json` pins, which is their one rerun. Every pinned digest is now
+compared with the plan before a job is queued. The Qwen3-14B run is unaffected: it uses
+the authors' unpatched code.
