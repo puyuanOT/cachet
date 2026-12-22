@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from document_kv_cache.methods import UpstreamReproductionStatus, method_spec
+
 EVIDENCE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix" / "infoflow-kv-upstream-reproduction"
 
 
@@ -28,7 +30,7 @@ def test_infoflow_plan_matches_the_readme_driver_and_patch():
     plan, job = _plan(), _job()
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
 
-    assert "Status: **not reproduced under the decision rule; stopped.**" in readme
+    assert "Status: **complete; not reproduced under the decision rule.**" in readme
     assert plan["upstream"]["commit"] == job.UPSTREAM_COMMIT
     assert plan["upstream"]["archive_sha256"] in readme
     assert plan["patch"]["sha256"] == hashlib.sha256((EVIDENCE_DIR / plan["patch"]["file"]).read_bytes()).hexdigest()
@@ -143,6 +145,16 @@ def _sealed(verifier, record: dict) -> dict:
     record["derived"] = verifier.derive(record, _plan(), resamples=record["bootstrap"]["resamples"])
     record["closed_record_sha256"] = verifier.closed_sha256(record)
     return record
+
+
+def test_infoflow_record_recomputes_its_point_values_and_sets_the_lifecycle():
+    record = json.loads((EVIDENCE_DIR / "infoflow-kv-upstream-reproduction.json").read_text(encoding="utf-8"))
+
+    assert _verifier().verify(record, bootstrap=False) == []
+    assert record["derived"]["upstream_reproduction"] == "not_reproduced"
+    assert record["derived"]["criteria"]["within_tolerance"] == {"2wikimqa": True, "hotpotqa": True, "musique": False, "narrativeqa": False}
+    lifecycle = method_spec("infoflow_kv").lifecycle
+    assert lifecycle is not None and lifecycle.upstream_reproduction is UpstreamReproductionStatus.NOT_REPRODUCED
 
 
 def test_infoflow_verifier_applies_the_decision_rule_and_the_truncation_amendment():

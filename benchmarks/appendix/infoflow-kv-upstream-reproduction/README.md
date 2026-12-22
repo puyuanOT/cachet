@@ -1,8 +1,9 @@
 # InfoFlow KV Upstream Reproduction (Qwen3-14B)
 
-Status: **not reproduced under the decision rule; stopped.** InfoFlow KV beat no
+Status: **complete; not reproduced under the decision rule.** InfoFlow KV beat no
 recompute on every counted dataset, but its MuSiQue F1 came out 0.0395 *above* the
-paper's, outside the ±0.03 tolerance. See the [outcome](#outcome-stopped-by-the-decision-rule).
+paper's, outside the ±0.03 tolerance. See the [outcome](#outcome-stopped-by-the-decision-rule)
+and the [remaining results](#remaining-results), which cannot change it.
 The setting, the decision rule, and the stop rules were fixed before any GPU run, and
 the outcome changes none of them.
 
@@ -214,10 +215,8 @@ Paired differences with 95% intervals:
 As the rule requires, the run stopped here. NarrativeQA with Qwen3-14B and the
 unfinished Qwen3-4B runs, none of which could change the decision, were cancelled on
 their nodes. The Qwen3-4B runs with the sink token on 2WikiMQA and HotpotQA had
-finished, and their scores are kept but not reported here. The phase used 5.73 of its
-40 GPU-hours, with no capacity losses. The per-example scores are on the team's
-Volume; the evidence record is not committed yet, because
-`verify_infoflow_reproduction.py` expects every planned run.
+finished. At the stop the phase had used 5.73 of its 40 GPU-hours, with no capacity
+losses.
 
 ## Amendment 4: The Stopped Runs Finish (After The Decision, Before They Restart)
 
@@ -247,3 +246,85 @@ scores and used 1.32 GPU-hours, which count toward the cap. They restart with th
 patch `campaign-plan.json` pins, which is their one rerun. Every pinned digest is now
 compared with the plan before a job is queued. The Qwen3-14B run is unaffected: it uses
 the authors' unpatched code.
+
+## Remaining Results
+
+Every run finished. The evidence record is
+[`infoflow-kv-upstream-reproduction.json`](infoflow-kv-upstream-reproduction.json)
+(`closed_record_sha256`
+`d0ee724af1c6d6e99f792eec0662735aca313cdba238dff54eb7e1f03431a9fc`). It holds each
+example's LongBench id, F1, and timings, and no text.
+[`verify_infoflow_reproduction.py`](verify_infoflow_reproduction.py) recomputes every mean,
+interval, median, and the decision from it:
+
+```bash
+python benchmarks/appendix/infoflow-kv-upstream-reproduction/verify_infoflow_reproduction.py
+```
+
+### NarrativeQA, Truncated (Qwen3-14B)
+
+Reported only. These runs keep each story's first 32,768 tokens (Amendment 1), so the
+comparison with the paper is loose.
+
+| Arm | F1 | Paper |
+| --- | ---: | ---: |
+| Full prefill | 0.3044 | 0.1654 |
+| No recompute | 0.0200 | 0.2078 |
+| InfoFlow KV | 0.1513 | 0.2288 |
+| CacheBlend | 0.0775 | 0.2197 |
+
+InfoFlow KV − no recompute is +0.1313 [+0.0978, +0.1671], and
+InfoFlow KV − full prefill is −0.1531 [−0.1997, −0.1083].
+The order of the arms differs from the paper's, where reuse without recomputation beats full
+prefill.
+
+### The Harness On Qwen3-4B-Instruct-2507
+
+Reported only. Mean F1; the reuse arms are given with / without the sink token, which full
+prefill does not use:
+
+| Arm | 2WikiMQA | HotpotQA | MuSiQue | NarrativeQA, truncated |
+| --- | ---: | ---: | ---: | ---: |
+| Full prefill | 0.4369 | 0.5608 | 0.2434 | 0.2452 |
+| No recompute | 0.1954 / 0.1837 | 0.2655 / 0.2867 | 0.0796 / 0.0864 | 0.0349 / 0.0256 |
+| InfoFlow KV | 0.4298 / 0.4125 | 0.4982 / 0.5304 | 0.2272 / 0.2363 | 0.1205 / 0.1220 |
+| CacheBlend | 0.3028 / 0.3429 | 0.4140 / 0.5137 | 0.1767 / 0.2060 | 0.1132 / 0.1229 |
+
+Gains over no recompute without the sink token, as in Cachet's Vanilla KV:
+
+| Difference | 2WikiMQA | HotpotQA | MuSiQue | NarrativeQA, truncated |
+| --- | ---: | ---: | ---: | ---: |
+| InfoFlow KV − no recompute | +0.2288 [+0.1709, +0.2877] | +0.2437 [+0.1812, +0.3078] | +0.1499 [+0.0978, +0.2020] | +0.0965 [+0.0678, +0.1290] |
+| CacheBlend − no recompute | +0.1591 [+0.1012, +0.2168] | +0.2270 [+0.1622, +0.2922] | +0.1196 [+0.0714, +0.1714] | +0.0973 [+0.0694, +0.1273] |
+
+Removing the sink token (without − with):
+
+| Arm | 2WikiMQA | HotpotQA | MuSiQue | NarrativeQA, truncated |
+| --- | ---: | ---: | ---: | ---: |
+| No recompute | −0.0117 [−0.0361, +0.0110] | +0.0212 [+0.0000, +0.0462] | +0.0068 [−0.0007, +0.0160] | −0.0093 [−0.0173, −0.0019] |
+| InfoFlow KV | −0.0174 [−0.0519, +0.0156] | +0.0322 [+0.0046, +0.0610] | +0.0091 [−0.0127, +0.0319] | +0.0015 [−0.0126, +0.0160] |
+| CacheBlend | +0.0400 [−0.0058, +0.0859] | +0.0997 [+0.0534, +0.1489] | +0.0293 [−0.0103, +0.0707] | +0.0097 [−0.0061, +0.0263] |
+
+- **InfoFlow KV carries over to this model.** It beats no recompute on all four datasets,
+  with and without the sink token.
+- **The sink token matters little to InfoFlow KV.** Removing it changes F1 by at most 0.032,
+  and only HotpotQA's interval excludes 0, in favor of removing it. CacheBlend gains 0.0997
+  on HotpotQA without it.
+
+### Timings (Qwen3-14B)
+
+Median time to first token in seconds, as the harness measures it. It prefills the chunks
+inside the request, one at a time, so these are not the times of a system that stores them.
+
+| Dataset | Full prefill | No recompute | InfoFlow KV | CacheBlend | InfoFlow KV's scoring / recompute | Tokens recomputed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2WikiMQA | 1.30 | 1.52 | 1.76 | 1.76 | 0.04 / 0.20 | 991 |
+| HotpotQA | 3.26 | 2.99 | 3.53 | 3.61 | 0.05 / 0.52 | 2,247 |
+| MuSiQue | 3.78 | 3.46 | 4.08 | 4.12 | 0.05 / 0.59 | 2,509 |
+| NarrativeQA | 8.04 | 24.32 | 25.82 | 25.96 | 0.06 / 1.46 | 4,690 |
+
+### Cost
+
+The phase used 24.32 of its 40 GPU-hours: 5.73 before the stop, 1.32 on the jobs
+queued with the superseded patch (Amendment 5), and 17.27 on the runs that
+finished afterwards. There were no capacity losses.
