@@ -1088,6 +1088,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/final-method-comparison/README.md",
         "appendix/final-method-comparison/campaign-plan.json",
         "appendix/final-method-comparison/comparison_runner.py",
+        "appendix/final-method-comparison/verify_final_comparison.py",
         "appendix/infoflow-kv-vllm-canary/README.md",
         "appendix/infoflow-kv-vllm-canary/campaign-plan.json",
         "appendix/infoflow-kv-vllm-canary/engine_validation.py",
