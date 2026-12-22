@@ -23,6 +23,11 @@
   recomputation handlers can run on KV the engine already holds
   (`apply_engine_operation_handlers`) instead of on payload bytes. The provider
   and the adapters now bind Cachet's own handlers unless given a registry.
+- vLLM release benchmark: one job can serve several cache methods
+  (`--release-further-arm-json`), each gated on its own against one shared
+  full-prefill arm. `cachet.benchmark_handoff_derivation` derives Attuner's, InfoFlow
+  KV's, and CacheBlend's handoffs from Vanilla KV's over the same payload files, so
+  such a job generates them once.
 - vLLM release benchmark: `--release-cache-method infoflow_kv` and `cacheblend`,
   which also fail unless every cache request recomputed its tokens once per load.
 - Attuner (arXiv 2609.36722) is a runnable method for vLLM; see

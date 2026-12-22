@@ -40,9 +40,11 @@ from document_kv_cache.vllm_smoke import (
     SERVER_PORT,
     VLLMReleaseBenchmarkConfig,
     _add_release_benchmark_arguments,
+    _further_releases_from_args,
     _release_benchmark_config_from_args,
     parse_dataset_specs,
     resolve_release_sized_defaults,
+    validate_further_releases,
 )
 
 
@@ -131,6 +133,7 @@ class DatabricksVLLMSmokeJobConfig:
     benchmark_handoff_dtype: str = "bfloat16"
     benchmark_handoff_align_bytes: int = 4096
     release_benchmark: VLLMReleaseBenchmarkConfig | None = None
+    further_releases: tuple[VLLMReleaseBenchmarkConfig, ...] = ()
     availability: str = "ON_DEMAND"
     zone_id: str = "auto"
     custom_tags: Mapping[str, str] = field(default_factory=dict)
@@ -216,6 +219,9 @@ class DatabricksVLLMSmokeJobConfig:
                 raise ValueError("release_benchmark requires the payload cache to be disabled for cold reads")
             if self.max_num_seqs < max(self.release_benchmark.request_parallelism):
                 raise ValueError("max_num_seqs must cover the highest release request_parallelism level")
+        object.__setattr__(self, "further_releases", tuple(self.further_releases))
+        if self.further_releases:
+            validate_further_releases(self.release_benchmark, self.further_releases)
         object.__setattr__(self, "spark_env_vars", _validated_spark_env_vars(self.spark_env_vars))
         _DEFAULT_CLUSTER_CONFIG_FROM_VLLM_SMOKE_JOB(self)
 
@@ -378,6 +384,8 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
             parameters.extend(["--release-input-tokens-target", str(release.input_tokens_target)])
         if release.payload_residency != "cold":
             parameters.extend(["--release-payload-residency", release.payload_residency])
+        for further in config.further_releases:
+            parameters.extend(["--release-further-arm-json", json.dumps(further.arm_record(), sort_keys=True)])
     return parameters
 
 
@@ -522,6 +530,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             benchmark_handoff_dtype=args.benchmark_handoff_dtype,
             benchmark_handoff_align_bytes=args.benchmark_handoff_align_bytes,
             release_benchmark=release_benchmark,
+            further_releases=_further_releases_from_args(args, release_benchmark),
             spark_env_vars=_spark_env_vars_from_cli(args.spark_env_var or ()),
         )
         if args.runner_script_output:

@@ -427,6 +427,18 @@ each has one fixed configuration, whose digest the release fills in. Besides the
 publication gate, the run fails unless every cache request recomputed its tokens
 once for each load, as the provider's telemetry records.
 
+One job can serve several cache methods on the same node. Each
+`--release-further-arm-json` names another method and that method's own fields, such
+as `{"cache_method": "infoflow_kv"}`. The full-prefill arm runs once per concurrency
+level, in the first method's pass, and every method's record is merged with it and
+gated on its own, in files that carry the method's name
+(`v1-benchmark-infoflow_kv.json`). Attuner, InfoFlow KV, and CacheBlend store Vanilla
+KV's bytes, so their handoffs are derived from Vanilla KV's over the same payload
+files (`python -m cachet.benchmark_handoff_derivation`): Vanilla KV must come first
+and they directly after it. A method with its own payloads, such as KV Packet,
+generates them after the earlier ones are deleted, so the node holds one set at a
+time. The job stops at the first method that fails.
+
 Latency runs at several concurrency levels pass
 `--release-request-parallelism 1,2,4`. The handoffs are generated once, then
 each arm runs once per level on a fresh vLLM server, with closed-loop clients
