@@ -918,6 +918,8 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         lifecycle=MethodLifecycle(
             code_status=MethodCodeStatus.RUNNABLE,
             upstream_reproduction=UpstreamReproductionStatus.NOT_REPRODUCED,
+            engine_validation=MethodValidationStatus.PASSED,
+            live_canary=MethodValidationStatus.FAILED,
         ),
         generator_factory="document_kv_cache.selective_recompute:build_cacheblend_chunk_generator",
         token_selector=CACHEBLEND_TOKEN_SELECTOR,
@@ -941,6 +943,8 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         lifecycle=MethodLifecycle(
             code_status=MethodCodeStatus.RUNNABLE,
             upstream_reproduction=UpstreamReproductionStatus.NOT_REPRODUCED,
+            engine_validation=MethodValidationStatus.PASSED,
+            live_canary=MethodValidationStatus.PASSED,
         ),
         generator_factory="document_kv_cache.selective_recompute:build_infoflow_kv_chunk_generator",
         token_selector=INFOFLOW_KV_TOKEN_SELECTOR,

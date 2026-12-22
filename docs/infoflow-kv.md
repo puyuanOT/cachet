@@ -13,9 +13,24 @@ as a reference for InfoFlow KV. This page is the serving contract for vLLM.
 registered tolerance. With the authors' code on Qwen3-14B, InfoFlow KV beat plain reuse
 on 2WikiMQA, HotpotQA, and MuSiQue, but its MuSiQue F1 came out 0.0395 above the paper's,
 against a tolerance of 0.03, so `upstream_reproduction` is `not_reproduced`. CacheBlend's
-published result was not tested. The
-[vLLM canary](../benchmarks/appendix/infoflow-kv-vllm-canary/) decides both methods'
-engine validation.
+published result was not tested.
+
+In Cachet's [vLLM canary](../benchmarks/appendix/infoflow-kv-vllm-canary/), both methods'
+recomputed KV matches what vLLM computes itself, and `engine_validation` is `passed` for
+both. InfoFlow KV's pass rests on one condition that was changed after its results were
+seen: it missed the registered one, the authors' code's answer on 90 of 100 examples, and
+passes the replacement, the same scores.
+
+| Mean score, 200 examples | Full prefill | Vanilla KV | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA | 0.520 | 0.205 | 0.380 | 0.220 |
+| MuSiQue | 0.225 | 0.005 | 0.095 | 0.015 |
+
+InfoFlow KV beat Vanilla KV on both datasets (`live_canary` is `passed`); CacheBlend beat
+it on neither (`failed`). Recomputation costs most of the time that reuse saves on fast
+GPUs: at 16K tokens on an L40S, InfoFlow KV's median time to first token was 1.05× faster
+than full prefill's, against 1.84× for Vanilla KV. On an L4 at about 2.6K tokens it was
+1.37× against 3.37×.
 
 ## What Runs, And When
 

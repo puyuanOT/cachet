@@ -13,6 +13,7 @@ import pytest
 
 from document_kv_cache.benchmark_runner import load_benchmark_jsonl
 from document_kv_cache.benchmarks import benchmark_cache_prefix_segments, build_prefill_prompt
+from document_kv_cache.methods import MethodValidationStatus, UpstreamReproductionStatus, method_spec
 from document_kv_cache.quality_v2 import quality_v2_scorer_registry
 
 EVIDENCE_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix" / "infoflow-kv-vllm-canary"
@@ -63,6 +64,7 @@ def synthetic(verifier) -> dict:
     ]
     record = {
         "record_type": verifier.RECORD_TYPE,
+        "campaign_plan_sha256": hashlib.sha256((EVIDENCE_DIR / "campaign-plan.json").read_bytes()).hexdigest(),
         "datasets": datasets,
         "emulation": {"rows": emulation},
         "upstream_reference": {
@@ -100,6 +102,30 @@ def test_a_record_that_meets_every_condition_passes_both_decisions(verifier, syn
     assert "closed_record_sha256 does not match the record" in verifier.verify(record, bootstrap=False)
     record["closed_record_sha256"] = verifier.closed_sha256(record)
     assert verifier.verify(record, bootstrap=False) == ["datasets differs from the values derived from the rows"]
+
+
+def _record() -> dict:
+    return json.loads((EVIDENCE_DIR / "infoflow-kv-vllm-canary.json").read_text(encoding="utf-8"))
+
+
+def test_the_evidence_record_recomputes_its_point_values(verifier):
+    assert verifier.verify(_record(), bootstrap=False) == []
+
+
+def test_lifecycles_follow_the_canary_decisions(verifier):
+    decisions = _record()["derived"]["decisions"]
+    assert decisions == {
+        "infoflow_kv": {"engine_validation": "passed", "live_canary": "passed"},
+        "cacheblend": {"engine_validation": "passed", "live_canary": "failed"},
+    }
+    for method, decision in decisions.items():
+        lifecycle = method_spec(method).lifecycle
+        assert lifecycle.engine_validation is MethodValidationStatus(decision["engine_validation"])
+        assert lifecycle.live_canary is MethodValidationStatus(decision["live_canary"])
+        assert lifecycle.upstream_reproduction is UpstreamReproductionStatus.NOT_REPRODUCED
+    assert _record()["derived"]["engine_validation"]["infoflow_kv"]["replaced_answers_condition"] is False
+    for path in ("docs/infoflow-kv.md", "CHANGELOG.md"):
+        assert "changed after its results were seen" in " ".join((EVIDENCE_DIR.parents[2] / path).read_text(encoding="utf-8").split())
 
 
 @pytest.mark.parametrize(

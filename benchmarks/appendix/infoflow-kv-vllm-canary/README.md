@@ -1,10 +1,11 @@
 # InfoFlow KV And CacheBlend vLLM Canary (Qwen3-4B-Instruct-2507)
 
-Status: **resumed after review; four jobs pending.** The run stopped under its rules when
-InfoFlow KV missed one engine condition and CacheBlend did not beat Vanilla KV; see the
-[outcome at the stop](#outcome-at-the-stop). The user then replaced InfoFlow KV's missed
-condition, **after its results were seen**, and kept CacheBlend for the full evaluation
-([Amendment 2](#amendment-2-after-the-stop-one-changed-condition)).
+Status: **complete.** InfoFlow KV: `engine_validation` **passed**, `live_canary`
+**passed**. CacheBlend: `engine_validation` **passed**, `live_canary` **failed**. InfoFlow
+KV's engine pass rests on one condition that was **changed after its results were seen**:
+it missed the registered one ([outcome at the stop](#outcome-at-the-stop)), and the user
+replaced it ([Amendment 2](#amendment-2-after-the-stop-one-changed-condition)). See the
+[results](#results).
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)). The
@@ -204,8 +205,8 @@ same in all three jobs of each dataset.
 | InfoFlow KV − CacheBlend | +0.160 [+0.110, +0.215] | +0.080 [+0.040, +0.125] |
 | InfoFlow KV − full prefill | −0.140 [−0.205, −0.080] | −0.130 [−0.185, −0.075] |
 
-These intervals are preliminary: they use the registered resamples and seed, but not yet
-the verifier's own draws.
+These intervals were computed at the stop. The verifier's own draws, under
+[results](#results), replace them.
 
 ### Why Engine Condition 4 Failed
 
@@ -239,9 +240,8 @@ On the L4, with cold loads and one request at a time, the median time to first t
 HotpotQA was 0.468 s for full prefill, 0.139 s for Vanilla KV, 0.340 s for InfoFlow KV, and
 0.313 s for CacheBlend. On MuSiQue it was 0.529 s, 0.162 s, 0.386 s, and 0.357 s.
 
-The phase has used 7.18 of its 50 GPU-hours. Two NIAH jobs were refused a node by the AWS
-account's vCPU quota and count as capacity losses, 0.01 GPU-hours. The evidence record is
-not committed, because the verifier expects the NIAH jobs and the latency smoke.
+At the stop the phase had used 7.18 of its 50 GPU-hours. Two NIAH jobs had been refused a
+node by the AWS account's vCPU quota and count as capacity losses, 0.01 GPU-hours.
 
 ## Amendment 2: After The Stop, One Changed Condition
 
@@ -264,3 +264,94 @@ and the latency smoke. The user decided:
   latency smoke.
 
 Every other condition and threshold is unchanged.
+
+## Results
+
+All twelve live canary jobs and the latency smoke finished. The evidence record is
+[`infoflow-kv-vllm-canary.json`](infoflow-kv-vllm-canary.json) (`closed_record_sha256`
+`a060b80996908c0eea5ec688ee349cabfa27282768492c3d60a222abd96435fa`). It holds scores, parser statuses, lengths, timings, token
+counts, squared KV distances, and 16-character output digests, and no prompts, documents,
+answers, or model output. [`verify_infoflow_vllm_canary.py`](verify_infoflow_vllm_canary.py)
+recomputes every condition, interval, and decision from it:
+
+```bash
+python benchmarks/appendix/infoflow-kv-vllm-canary/verify_infoflow_vllm_canary.py
+```
+
+### Decisions
+
+| Condition | InfoFlow KV | CacheBlend |
+| --- | --- | --- |
+| Engine 1, gate and one recomputation per load, all four datasets | Passed | Passed |
+| Engine 2, KV against vLLM's own | Passed | Passed |
+| Engine 3, token choice | Passed | Passed |
+| Engine 4 as registered, same answers | **Failed** (89 and 77 of 100; needed 90) | Does not apply |
+| Engine 4 as amended, same scores | Passed (+0.020 [+0.000, +0.050] and +0.000 [−0.030, +0.030]) | Does not apply |
+| `engine_validation` | **passed**, resting on the amended condition | **passed** |
+| Beats Vanilla KV on HotpotQA and MuSiQue | Yes, both | No, neither |
+| `live_canary` | **passed** | **failed** |
+
+The engine-check measurements are those listed at the stop. A method whose live canary
+failed cannot have passing publication evidence, so CacheBlend's full evaluation in the
+final comparison will be reported without that field.
+
+### Answer Quality
+
+Mean primary metric with 95% intervals. Full prefill is the Vanilla KV job's; it scored the
+same in all three jobs of each dataset.
+
+| Dataset | Metric | Full prefill | Vanilla KV | InfoFlow KV | CacheBlend |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HotpotQA | Exact match | 0.520 [0.450, 0.590] | 0.205 [0.150, 0.260] | 0.380 [0.315, 0.450] | 0.220 [0.165, 0.280] |
+| MuSiQue | Answer exact match | 0.225 [0.170, 0.285] | 0.005 [0.000, 0.015] | 0.095 [0.055, 0.135] | 0.015 [0.000, 0.035] |
+| Biography | Exact match | 0.040 [0.015, 0.070] | 0.040 [0.015, 0.070] | 0.040 [0.015, 0.070] | 0.040 [0.015, 0.070] |
+| NIAH | Accuracy | 1.000 [1.000, 1.000] | 1.000 [1.000, 1.000] | 1.000 [1.000, 1.000] | 1.000 [1.000, 1.000] |
+
+| Difference | HotpotQA | MuSiQue |
+| --- | ---: | ---: |
+| InfoFlow KV − Vanilla KV | +0.175 [+0.110, +0.240] | +0.090 [+0.050, +0.135] |
+| CacheBlend − Vanilla KV | +0.015 [−0.050, +0.080] | +0.010 [−0.010, +0.030] |
+| InfoFlow KV − CacheBlend | +0.160 [+0.110, +0.215] | +0.080 [+0.040, +0.125] |
+| InfoFlow KV − full prefill | −0.140 [−0.205, −0.075] | −0.130 [−0.185, −0.075] |
+| CacheBlend − full prefill | −0.300 [−0.370, −0.230] | −0.210 [−0.265, −0.155] |
+| Vanilla KV − full prefill | −0.315 [−0.385, −0.245] | −0.220 [−0.280, −0.160] |
+
+On NIAH and Biography every arm scores the same, as expected for one-document prompts.
+InfoFlow KV recomputes nothing there and returned Vanilla KV's exact output on all
+200 Biography and all 54 NIAH examples. CacheBlend still
+recomputes 15%, and returned it on 196 and 54.
+
+### Latency
+
+Median time to first token in the live canary, in seconds, on an L4 with cold loads and one
+request at a time. The last column is the recomputation itself; without device
+synchronization it can end before the GPU does.
+
+| Dataset | Full prefill | Vanilla KV | InfoFlow KV | CacheBlend | Recomputation, InfoFlow KV / CacheBlend |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 0.468 | 0.139 | 0.340 | 0.313 | 0.156 / 0.126 |
+| MuSiQue | 0.529 | 0.162 | 0.386 | 0.357 | 0.183 / 0.158 |
+| Biography | 0.093 | 0.082 | 0.085 | 0.140 | 0.000 / 0.056 |
+| NIAH | 3.923 | 0.726 | 0.757 | 2.199 | 0.009 / 1.434 |
+
+The latency smoke: 32 HotpotQA prompts of 16,384 tokens on one L40S, 256 output tokens each.
+Every method is compared with the full prefill of its own pass.
+
+| Method | Full prefill TTFT, s | TTFT, s | Speedup | Full prefill time to completion, s | Time to completion, s | Recomputation, s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vanilla KV | 1.140 | 0.618 | 1.84× | 5.05 | 4.53 |  |
+| InfoFlow KV | 1.129 | 1.074 | 1.05× | 5.04 | 4.98 | 0.416 |
+| CacheBlend | 1.127 | 1.050 | 1.07× | 5.04 | 4.96 | 0.397 |
+
+- **Recomputation takes back most of what reuse saves on an L40S.** At 16K tokens it adds
+  about 0.45 s to a cold load's 0.62 s, against 1.13 s for full prefill.
+- **On an L4 it still helps**, because full prefill is slower there: InfoFlow KV's first
+  token comes 1.37× sooner than full prefill's on HotpotQA, against 3.37× for Vanilla KV.
+- **CacheBlend is slowest where it cannot help.** On NIAH it runs layer 0 for every token
+  and recomputes 15% of a prompt whose KV was already exact.
+
+### Cost
+
+The phase used 11.83 of its 50 GPU-hours, including the attempts cancelled at the stop
+and 0.01 lost to the account's quota. The jobs ran vLLM 0.30.0 and the Cachet wheel built
+from `ccf778c5ecb7a3780f4e631716f322c283b297e9`.

@@ -13,6 +13,12 @@
   loaded model. Qwen3 on one GPU only; SGLang rejects their handoffs. InfoFlow KV's
   `upstream_reproduction` is `not_reproduced`: with the authors' code its MuSiQue F1
   was 0.0395 above the paper's, outside the registered 0.03 tolerance.
+- InfoFlow KV and CacheBlend ran the pre-registered vLLM canary in
+  `benchmarks/appendix/infoflow-kv-vllm-canary/`. Both methods' `engine_validation` is
+  `passed`: their recomputed KV matches vLLM's own. InfoFlow KV's pass rests on a
+  condition changed after its results were seen. InfoFlow KV beat Vanilla KV by 0.175
+  exact match on HotpotQA and 0.090 on MuSiQue, so its `live_canary` is `passed`;
+  CacheBlend beat it on neither, so its `live_canary` is `failed`.
 - Runtime operations gain a stage (`RuntimeOperationStage`): token selection and
   recomputation handlers can run on KV the engine already holds
   (`apply_engine_operation_handlers`) instead of on payload bytes. The provider

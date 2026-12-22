@@ -238,6 +238,8 @@ def verify(record: Mapping[str, Any], *, bootstrap: bool = True) -> list[str]:
         issues.append(f"record_type must be {RECORD_TYPE}")
     if record.get("closed_record_sha256") != closed_sha256(record):
         issues.append("closed_record_sha256 does not match the record")
+    if record.get("campaign_plan_sha256") != hashlib.sha256((HERE / "campaign-plan.json").read_bytes()).hexdigest():
+        issues.append("campaign_plan_sha256 does not match campaign-plan.json")
     for dataset, examples in PLAN["data"]["examples"].items():
         rows = record["datasets"][dataset]
         if len({row["example_id"] for row in rows}) != examples or len(rows) != examples or any(set(row["arms"]) != set(ARMS) for row in rows):
