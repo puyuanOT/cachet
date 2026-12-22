@@ -1085,6 +1085,9 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-vllm-canary/attuner-vllm-canary.json",
         "appendix/attuner-vllm-canary/campaign-plan.json",
         "appendix/attuner-vllm-canary/verify_attuner_vllm_canary.py",
+        "appendix/final-method-comparison/README.md",
+        "appendix/final-method-comparison/campaign-plan.json",
+        "appendix/final-method-comparison/comparison_runner.py",
         "appendix/infoflow-kv-vllm-canary/README.md",
         "appendix/infoflow-kv-vllm-canary/campaign-plan.json",
         "appendix/infoflow-kv-vllm-canary/engine_validation.py",
@@ -1114,6 +1117,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-upstream-reproduction",
         "appendix/attuner-quality-v2-canary",
         "appendix/attuner-vllm-canary",
+        "appendix/final-method-comparison",
         "appendix/infoflow-kv-vllm-canary",
     }
     assert {
