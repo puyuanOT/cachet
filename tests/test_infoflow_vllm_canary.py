@@ -46,7 +46,7 @@ def synthetic(verifier) -> dict:
                           "ok", 12, 0.2, 0.3, f"{index:016x}"]
                     for arm in verifier.ARMS
                 },
-                "recomputed": {method: [15, 100] for method in verifier.METHODS},
+                "recomputed": {method: [15, 100, 40.0] for method in verifier.METHODS},
             }
             for index in range(count)
         ]
@@ -67,6 +67,10 @@ def synthetic(verifier) -> dict:
         "emulation": {"rows": emulation},
         "upstream_reference": {
             "datasets": {dataset: [[f"{dataset}-{index}", 100, 95, index >= 10] for index in range(100)] for dataset in plan["upstream_reference"]["datasets"]}
+        },
+        "latency_smoke": {
+            "rows": {arm: [[f"smoke-{index}", 2.0, 5.0, 1.0, 4.0, None if arm == "vanilla_prefill" else 50.0] for index in range(32)]
+                     for arm in plan["latency_smoke"]["passes"]}
         },
         "jobs": [
             {"check": "live_canary", "dataset": dataset, "cache_method": arm, "examples": count, "gate_ok": True,
@@ -89,6 +93,8 @@ def test_a_record_that_meets_every_condition_passes_both_decisions(verifier, syn
     record = _closed(verifier, copy.deepcopy(synthetic))
 
     assert verifier.verify(record) == []
+    assert record["derived"]["latency_smoke"]["cacheblend"]["ttft_speedup"] == 2.0
+    assert "median_recompute_ms" not in record["derived"]["latency_smoke"]["vanilla_prefill"]
     assert record["derived"]["decisions"] == {method: {"engine_validation": "passed", "live_canary": "passed"} for method in verifier.METHODS}
     record["datasets"]["hotpotqa"][0]["arms"]["infoflow_kv"][0] = 0.0
     assert "closed_record_sha256 does not match the record" in verifier.verify(record, bootstrap=False)

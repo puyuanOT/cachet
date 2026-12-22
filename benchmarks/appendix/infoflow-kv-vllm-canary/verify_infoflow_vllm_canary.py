@@ -131,6 +131,8 @@ def differences() -> dict[str, tuple[str, str]]:
     return pairs
 
 
+# A row's "recomputed" entry is [recomputed tokens, cached tokens, milliseconds]; without device
+# synchronization the time can end before the GPU does.
 def dataset_statistics(rows: Sequence[Mapping[str, Any]], *, resamples: int, seed: int) -> dict[str, Any]:
     scores = {arm: [float(row["arms"][arm][SCORE]) for row in rows] for arm in ARMS}
     size, pairs = len(rows), differences()
@@ -146,6 +148,7 @@ def dataset_statistics(rows: Sequence[Mapping[str, Any]], *, resamples: int, see
         "recomputed_share": {
             method: _r(sum(row["recomputed"][method][0] for row in rows) / sum(row["recomputed"][method][1] for row in rows)) for method in METHODS
         },
+        "median_recompute_ms": {method: _r(statistics.median(row["recomputed"][method][2] for row in rows)) for method in METHODS},
     }
     if resamples:
         rng = random.Random(seed)
@@ -164,6 +167,23 @@ def dataset_statistics(rows: Sequence[Mapping[str, Any]], *, resamples: int, see
     return out
 
 
+def latency_statistics(rows: Mapping[str, Sequence[Sequence[Any]]]) -> dict[str, Any]:
+    """Each pass's medians; a row is [example id, full prefill's TTFT and time to completion, the cache arm's, recompute ms]."""
+
+    out = {}
+    for arm, values in rows.items():
+        full_ttft, full_ttc, ttft, ttc = (statistics.median(row[column] for row in values) for column in range(1, 5))
+        out[arm] = {
+            "examples": len(values),
+            "median_ttft_s": {"full_prefill": _r(full_ttft), arm: _r(ttft)},
+            "median_time_to_completion_s": {"full_prefill": _r(full_ttc), arm: _r(ttc)},
+            "ttft_speedup": _r(full_ttft / ttft),
+        }
+        if arm in METHODS:
+            out[arm]["median_recompute_ms"] = _r(statistics.median(row[5] for row in values))
+    return out
+
+
 def derive(record: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
     datasets = {
         dataset: dataset_statistics(record["datasets"][dataset], resamples=resamples, seed=PLAN["bootstrap"]["seed"])
@@ -174,6 +194,7 @@ def derive(record: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
         "upstream_reference": {dataset: reference_statistics(rows) for dataset, rows in record["upstream_reference"]["datasets"].items()},
         "engine_validation": {method: engine_validation(record, method) for method in METHODS},
         "datasets": datasets,
+        "latency_smoke": latency_statistics(record["latency_smoke"]["rows"]),
     }
     if resamples:
         out["decisions"] = {}
@@ -214,6 +235,9 @@ def verify(record: Mapping[str, Any], *, bootstrap: bool = True) -> list[str]:
         expected = canary_ids[dataset][: PLAN["upstream_reference"]["examples_per_dataset"]]
         if [row[0] for row in record["upstream_reference"]["datasets"][dataset]] != expected:
             issues.append(f"{dataset}: the upstream reference must cover the canary's first {len(expected)} examples in order")
+    smoke = record["latency_smoke"]["rows"]
+    if list(smoke) != PLAN["latency_smoke"]["passes"] or any(len({row[0] for row in rows}) != PLAN["latency_smoke"]["examples"] for rows in smoke.values()):
+        issues.append(f"the latency smoke must time all {PLAN['latency_smoke']['examples']} examples in each of its passes")
     if issues:
         return issues
     derived, stored = derive(record, resamples=PLAN["bootstrap"]["resamples"] if bootstrap else 0), record["derived"]
