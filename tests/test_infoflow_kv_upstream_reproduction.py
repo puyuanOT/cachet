@@ -28,7 +28,7 @@ def test_infoflow_plan_matches_the_readme_driver_and_patch():
     plan, job = _plan(), _job()
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
 
-    assert "Status: **pre-registered; runs pending.**" in readme
+    assert "Status: **not reproduced under the decision rule; stopped.**" in readme
     assert plan["upstream"]["commit"] == job.UPSTREAM_COMMIT
     assert plan["upstream"]["archive_sha256"] in readme
     assert plan["patch"]["sha256"] == hashlib.sha256((EVIDENCE_DIR / plan["patch"]["file"]).read_bytes()).hexdigest()

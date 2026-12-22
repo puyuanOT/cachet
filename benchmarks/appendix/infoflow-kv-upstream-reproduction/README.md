@@ -1,8 +1,10 @@
 # InfoFlow KV Upstream Reproduction (Qwen3-14B)
 
-Status: **pre-registered; runs pending.** This file fixes the setting, the decision
-rule, and the stop rules before any GPU run. Results are added below them without
-changing any of them.
+Status: **not reproduced under the decision rule; stopped.** InfoFlow KV beat no
+recompute on every counted dataset, but its MuSiQue F1 came out 0.0395 *above* the
+paper's, outside the ±0.03 tolerance. See the [outcome](#outcome-stopped-by-the-decision-rule).
+The setting, the decision rule, and the stop rules were fixed before any GPU run, and
+the outcome changes none of them.
 
 InfoFlow KV ([arXiv 2603.05353](https://arxiv.org/abs/2603.05353)) reuses
 documents' independently computed KV and, per request, recomputes the 15% of
@@ -173,3 +175,46 @@ job's run time is recorded, failed jobs included. Expected: setup and the pilot
 about 1.5, the memory probe 0.1, the Qwen3-14B runs about 6, and the Qwen3-4B runs
 about 4, about 12 in all. The pilot's timings give a projection; if it passes 40,
 the run stops and the user is asked.
+
+## Outcome: Stopped By The Decision Rule
+
+The Qwen3-14B runs of the three counted datasets finished, each with 199 scored
+examples per arm. `upstream_reproduction` is **`not_reproduced`**:
+
+1. **Within ±0.03 of the paper on all three (Amendment 1): failed.** InfoFlow KV is
+   0.0058 below the paper on 2WikiMQA, 0.0241 above it on HotpotQA, and 0.0395 above
+   it on MuSiQue.
+2. **Better than no recompute: held** on all three, as the last table shows.
+
+Mean F1, and in parentheses the difference from the paper:
+
+| Arm | 2WikiMQA | HotpotQA | MuSiQue |
+| --- | ---: | ---: | ---: |
+| Full prefill | 0.5458 (+0.0297) | 0.6237 (+0.0315) | 0.3921 (+0.0203) |
+| No recompute | 0.2891 (+0.1729) | 0.3780 (+0.0721) | 0.1903 (+0.0891) |
+| InfoFlow KV | 0.4961 (−0.0058) | 0.6195 (+0.0241) | 0.3781 (+0.0395) |
+| CacheBlend | 0.4664 (+0.0334) | 0.5702 (−0.0036) | 0.3462 (+0.0697) |
+
+Paired differences with 95% intervals:
+
+| Difference | 2WikiMQA | HotpotQA | MuSiQue |
+| --- | ---: | ---: | ---: |
+| InfoFlow KV − no recompute | +0.2071 [+0.1341, +0.2773] | +0.2415 [+0.1823, +0.3014] | +0.1878 [+0.1264, +0.2486] |
+| InfoFlow KV − CacheBlend | +0.0297 [−0.0126, +0.0716] | +0.0493 [+0.0177, +0.0834] | +0.0319 [−0.0081, +0.0735] |
+| InfoFlow KV − full prefill | −0.0496 [−0.0886, −0.0130] | −0.0043 [−0.0352, +0.0274] | −0.0140 [−0.0497, +0.0211] |
+
+- **The offset is not specific to InfoFlow KV.** Full prefill, which reuses no cache,
+  is also 0.020 to 0.032 above the paper on all three datasets. That does not rescue
+  the result: measured against full prefill, InfoFlow KV's MuSiQue score would be
+  within 0.03 of the paper's, but its 2WikiMQA score would be 0.035 below it.
+- **No recompute is far above the paper**, by 0.07 to 0.17. The released code gives
+  each reused chunk its true positions in this arm too. The paper does not say whether
+  its own arm did, and this was not tested.
+
+As the rule requires, the run stopped here. NarrativeQA with Qwen3-14B and the
+unfinished Qwen3-4B runs, none of which could change the decision, were cancelled on
+their nodes. The Qwen3-4B runs with the sink token on 2WikiMQA and HotpotQA had
+finished, and their scores are kept but not reported here. The phase used 5.73 of its
+40 GPU-hours, with no capacity losses. The per-example scores are on the team's
+Volume; the evidence record is not committed yet, because
+`verify_infoflow_reproduction.py` expects every planned run.
