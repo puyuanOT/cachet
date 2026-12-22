@@ -1,6 +1,9 @@
 # InfoFlow KV And CacheBlend vLLM Canary (Qwen3-4B-Instruct-2507)
 
-Status: **pre-registered; runs pending.**
+Status: **stopped by its decision rules; under review.** InfoFlow KV beat Vanilla KV on
+both datasets but missed one engine condition, and CacheBlend did not beat Vanilla KV. See
+the [outcome so far](#outcome-so-far). `engine_validation` and `live_canary` are unchanged
+for both methods.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)). The
@@ -159,3 +162,82 @@ checks, 12 for the live canary, and 2 for the latency smoke. A job that fails fo
 reason other than losing its node is rerun once; if the cause is in this folder's
 scripts, the fix is recorded here as an amendment first. If the projection passes 40, the
 remaining jobs wait for the user.
+
+## Outcome So Far
+
+Nine of the twelve live canary jobs finished. Their results show that two registered
+conditions cannot be met, so the NIAH jobs and the latency smoke did not run.
+
+| Condition | InfoFlow KV | CacheBlend |
+| --- | --- | --- |
+| Engine 1, gate | Passed on HotpotQA, MuSiQue, and Biography; NIAH not run | Same |
+| Engine 2, KV against vLLM's own | **Passed** | **Passed** |
+| Engine 3, token choice | **Passed** | **Passed** |
+| Engine 4, same answers as the authors' code | **Failed** | Does not apply |
+| Live canary, beats Vanilla KV | Its condition holds on both datasets, but engine validation must pass first | **Failed** on both datasets |
+
+### Engine Checks
+
+| Measure | InfoFlow KV | CacheBlend | Limit |
+| --- | ---: | ---: | ---: |
+| Largest pooled distance from vLLM's KV over the change, keys / values | 0.040 / 0.068 | 0.036 / 0.056 | 0.25 |
+| Layer-0 distance over the KV's size, keys / values | 0.003 / 0.002 | 0.004 / 0.003 | 0.02 |
+| Unselected KV unchanged | 40 of 40 examples | 40 of 40 examples | all |
+| Median share of chosen tokens that the reference also chose | 0.986 HotpotQA, 0.991 MuSiQue (authors' code) | 0.995 (vLLM's keys) | 0.9; 0.95 |
+| Same answer as the authors' code, of 100 | 89 HotpotQA, 77 MuSiQue | | 90 |
+
+### Answer Quality
+
+Mean primary metric over 200 examples, one L4 job per cache arm. Full prefill scored the
+same in all three jobs of each dataset.
+
+| Dataset | Full prefill | Vanilla KV | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA (exact match) | 0.520 | 0.205 | 0.380 | 0.220 |
+| MuSiQue (answer exact match) | 0.225 | 0.005 | 0.095 | 0.015 |
+
+| Difference, 95% interval | HotpotQA | MuSiQue |
+| --- | ---: | ---: |
+| InfoFlow KV − Vanilla KV | +0.175 [+0.110, +0.240] | +0.090 [+0.050, +0.135] |
+| CacheBlend − Vanilla KV | +0.015 [−0.050, +0.080] | +0.010 [−0.010, +0.030] |
+| InfoFlow KV − CacheBlend | +0.160 [+0.110, +0.215] | +0.080 [+0.040, +0.125] |
+| InfoFlow KV − full prefill | −0.140 [−0.205, −0.080] | −0.130 [−0.185, −0.075] |
+
+These intervals are preliminary: they use the registered resamples and seed, but not yet
+the verifier's own draws.
+
+### Why Engine Condition 4 Failed
+
+The evidence points to the threshold rather than to Cachet, but it was looked at after the
+failure:
+
+- **The authors' code does not agree with itself much more often.** On the same MuSiQue
+  prompts, run on a CPU instead of an L40S, it chose a median 0.990 of the same tokens
+  and gave the same answer on 78 of 100.
+- **Scores agree.** On the 100 reference examples Cachet and the authors' code score 0.410
+  and 0.390 on HotpotQA and 0.100 and 0.100 on MuSiQue. On each dataset only 2 examples
+  score differently.
+- **Exact text is a strict test here.** In the [Attuner canary](../attuner-vllm-canary/),
+  between Transformers and vLLM on the same 100 MuSiQue examples, full prefill gave
+  identical text on 92, Attuner on 93, and Vanilla KV on 29.
+
+### Why CacheBlend Did Not Help
+
+- **It is not an implementation fault that these checks can see.** Its recomputed KV and its
+  token choice both match vLLM's own.
+- **Another selection rule did not rescue it.** The InfoFlow KV authors' own CacheBlend arm
+  compares values and overwrites all of layer 1. Run on CPU on the first 60 HotpotQA
+  examples, it scored 0.333, against 0.317 for Cachet's CacheBlend, 0.283 for Vanilla KV,
+  and 0.467 for InfoFlow KV.
+- **It spends its budget on document openings.** On HotpotQA, 44% of its chosen tokens are
+  among a document's first 20, against 16% for InfoFlow KV.
+
+### Latency And Cost
+
+On the L4, with cold loads and one request at a time, the median time to first token on
+HotpotQA was 0.468 s for full prefill, 0.139 s for Vanilla KV, 0.340 s for InfoFlow KV, and
+0.313 s for CacheBlend. On MuSiQue it was 0.529 s, 0.162 s, 0.386 s, and 0.357 s.
+
+The phase has used 7.18 of its 50 GPU-hours. Two NIAH jobs were refused a node by the AWS
+account's vCPU quota and count as capacity losses, 0.01 GPU-hours. The evidence record is
+not committed, because the verifier expects the NIAH jobs and the latency smoke.
