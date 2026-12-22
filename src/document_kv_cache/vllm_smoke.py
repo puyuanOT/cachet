@@ -805,13 +805,15 @@ def validate_further_releases(
     shared = {field_name: getattr(first, field_name) for field_name in RELEASE_ARM_FIELDS} | {"generator_factory": first.generator_factory}
     if any(replace(release, **shared) != first for release in further):
         raise ValueError("further releases may differ from the first only in their cache method's fields")
-    generating = [index for index, release in enumerate(releases) if not index or release.cache_method not in VANILLA_PAYLOAD_METHODS]
-    deriving = [index for index in range(1, len(releases)) if index not in generating]
-    if deriving and (methods[0] != RELEASE_CACHE_METHOD or deriving != list(range(1, len(deriving) + 1))):
-        raise ValueError(
-            f"{', '.join(methods[index] for index in deriving)} reuse the payloads {RELEASE_CACHE_METHOD} generates, "
-            f"so {RELEASE_CACHE_METHOD} must come first and they must directly follow it"
-        )
+    generated_by = methods[0]
+    for method in methods[1:]:
+        if method not in VANILLA_PAYLOAD_METHODS:
+            generated_by = method
+        elif generated_by != RELEASE_CACHE_METHOD:
+            raise ValueError(
+                f"{method} reuses the payloads {RELEASE_CACHE_METHOD} generates, so it must follow "
+                f"{RELEASE_CACHE_METHOD} before any method with payloads of its own"
+            )
 
 
 def run_vllm_release_benchmark(
@@ -829,7 +831,7 @@ def run_vllm_release_benchmark(
 
     if not config.further_releases:
         return _run_release_pass(config, metadata, first=None)
-    first = config.release_pass_config(localized_release(config, _required_release(config)))
+    first = payloads = config.release_pass_config(localized_release(config, _required_release(config)))
     results = list(_run_release_pass(first, metadata, first=None))
     metadata["release_passes"] = [first.release_pass]
     for release in config.further_releases:
@@ -837,8 +839,9 @@ def run_vllm_release_benchmark(
         if release.cache_method not in VANILLA_PAYLOAD_METHODS:
             for earlier in config.local_dir.glob("handoffs-*"):
                 shutil.rmtree(earlier)
+            payloads = current
         pass_metadata = {key: value for key, value in metadata.items() if not key.startswith("release_")}
-        results.extend(_run_release_pass(current, pass_metadata, first=first))
+        results.extend(_run_release_pass(current, pass_metadata, first=first, payloads=payloads))
         metadata["release_passes"] = [*cast(list[str], metadata["release_passes"]), current.release_pass]
         write_json(config.metadata_path, metadata)
     return tuple(results)
@@ -863,10 +866,12 @@ def _later_pass_plan(
     plan: BenchmarkJobPlan,
     config: VLLMSmokeBenchmarkConfig,
     first: VLLMSmokeBenchmarkConfig,
+    payloads: VLLMSmokeBenchmarkConfig,
     *,
     level_suffix: str,
 ) -> BenchmarkJobPlan:
-    """One further method's plan: no preparation or full-prefill arm of its own, and derived handoffs if it can."""
+    """One further method's plan: no preparation or full-prefill arm of its own, and handoffs
+    derived from the ``payloads`` pass if it stores Vanilla KV's bytes."""
 
     release = _required_release(config)
     derives = release.cache_method in VANILLA_PAYLOAD_METHODS
@@ -875,7 +880,7 @@ def _later_pass_plan(
         dataset = _release_generate_command_dataset(command.name)
         if command.name.startswith("prepare-") or (derives and command.name.endswith("-cold-load-sidecars")):
             continue
-        commands.append(command if dataset is None or not derives else _derive_handoffs_command(config, first, dataset))
+        commands.append(command if dataset is None or not derives else _derive_handoffs_command(config, payloads, dataset))
     baseline = f"v1-benchmark{{}}.{BASELINE_PREFILL_ARM}.json"
     own, shared = (
         str(config.output_dir / baseline.format(f"{pass_config.release_pass_suffix}{level_suffix}")) for pass_config in (config, first)
@@ -893,12 +898,12 @@ def _later_pass_plan(
     )
 
 
-def _derive_handoffs_command(config: VLLMSmokeBenchmarkConfig, first: VLLMSmokeBenchmarkConfig, dataset: str) -> BenchmarkCommand:
+def _derive_handoffs_command(config: VLLMSmokeBenchmarkConfig, payloads: VLLMSmokeBenchmarkConfig, dataset: str) -> BenchmarkCommand:
     options = {
         "--cache-method": _required_release(config).cache_method,
         "--dataset": dataset,
         "--input-jsonl": config.release_prepared_jsonl_path(dataset),
-        "--source-manifest-json": first.release_handoff_dir / f"{dataset}-manifest.json",
+        "--source-manifest-json": payloads.release_handoff_dir / f"{dataset}-manifest.json",
         "--output-dir": config.release_handoff_dir,
         "--output-manifest-json": config.release_handoff_dir / f"{dataset}-manifest.json",
         "--artifact-identity-output-json": config.release_handoff_dir / f"{dataset}-artifact-identity.json",
@@ -912,8 +917,13 @@ def _run_release_pass(
     metadata: dict[str, object],
     *,
     first: VLLMSmokeBenchmarkConfig | None,
+    payloads: VLLMSmokeBenchmarkConfig | None = None,
 ) -> tuple[BenchmarkCommandResult, ...]:
-    """Run one cache method's release; ``first`` is the pass whose inputs and full-prefill records it shares."""
+    """Run one cache method's release.
+
+    ``first`` is the pass whose inputs and full-prefill records it shares, and ``payloads``
+    the one that generated the payload files on the node.
+    """
 
     release = _required_release(config)
     hardware_fingerprint = gpu_hardware_fingerprint()
@@ -954,7 +964,7 @@ def _run_release_pass(
         )
         plan = build_v1_benchmark_plan(plan_config)
         if first is not None:
-            plan = _later_pass_plan(plan, config, first, level_suffix=release.levels[index][1])
+            plan = _later_pass_plan(plan, config, first, payloads or first, level_suffix=release.levels[index][1])
         if index:
             # Later levels serve the handoffs the first level prepared and generated.
             plan = replace(plan, preparation_commands=())

@@ -523,16 +523,38 @@ def test_a_comparison_job_generates_vanilla_payloads_once_and_keeps_one_set(comp
     assert f"--model {config.further_releases[0].attuner_checkpoint}" in attuner
 
 
+def test_a_comparison_job_can_start_with_a_method_that_has_its_own_payloads(tmp_path, monkeypatch):
+    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path)
+    stub = "cachet_release_chunk_generator:create_wrapping_generator"
+    monkeypatch.setattr(vllm_smoke, "RELEASE_KV_PACKET_GENERATOR_FACTORY", stub)
+    monkeypatch.setitem(vllm_smoke.RELEASE_GENERATOR_FACTORIES, "kv_packet", stub)
+    vanilla = config.release_benchmark
+    digest = method_config_digest({"method": "kv_packet", "stub": True})
+    packet = VLLMReleaseBenchmarkConfig.further_arm(vanilla, {"cache_method": "kv_packet", "method_config_digest": digest, **KV_PACKET_ADAPTER})
+    blend = VLLMReleaseBenchmarkConfig.further_arm(vanilla, {"cache_method": "cacheblend"})
+
+    run_vllm_release_benchmark(replace(config, release_benchmark=packet, further_releases=(vanilla, blend)), _metadata())
+
+    assert [name for name, _server in servers] == [
+        f"vllm-server-{BASELINE_PREFILL_ARM}-kv_packet.log",
+        *(f"vllm-server-{CACHE_REUSE_ARM}-{method}.log" for method in ("kv_packet", "vanilla_prefill", "cacheblend")),
+    ]
+    for method in ("kv_packet", "vanilla_prefill", "cacheblend"):
+        assert json.loads((config.output_dir / f"v1-evidence-gate-{method}.json").read_text(encoding="utf-8"))["ok"] is True
+    assert {path.name for path in config.local_dir.glob("handoffs*")} == {"handoffs-vanilla_prefill", "handoffs-cacheblend"}
+
+
 def test_a_comparison_job_rejects_methods_it_cannot_share_payloads_or_settings_with(tmp_path):
     config = _release_config(tmp_path)
     first = config.release_benchmark
     blend, packet = (VLLMReleaseBenchmarkConfig.further_arm(first, arm) for arm in (
         {"cache_method": "cacheblend"}, {"cache_method": "kv_packet", "method_config_digest": KV_PACKET_METHOD_CONFIG_DIGEST, **KV_PACKET_ADAPTER}))
     assert replace(config, further_releases=(blend, packet)).further_releases == (blend, packet)
+    assert replace(config, release_benchmark=packet, further_releases=(first, blend)).further_releases == (first, blend)
     assert blend.arm_record() == {"cache_method": "cacheblend", "method_config_digest": blend.method_config_digest}
     for release, further, message in (
-        (first, (packet, blend), "must directly follow it"),
-        (packet, (blend,), "vanilla_prefill must come first"),
+        (first, (packet, blend), "must follow vanilla_prefill before any method with payloads of its own"),
+        (packet, (blend,), "must follow vanilla_prefill before any method with payloads of its own"),
         (first, (blend, blend), "serves each cache method once"),
         (first, (replace(blend, warmups=2),), "differ from the first only in their cache method's fields"),
         (None, (blend,), "need a release_benchmark"),
