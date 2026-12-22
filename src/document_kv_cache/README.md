@@ -45,6 +45,9 @@ records, and CLI targets.
   handoffs to prepared benchmark JSONL rows.
 - `benchmark_handoff_bundles.py` is the `python -m` entry point for the
   handoff-bundle generation CLI used by reproducible benchmark plans.
+- `benchmark_handoff_derivation.py` derives Attuner's, InfoFlow KV's, and CacheBlend's
+  handoffs from Vanilla KV's over the same payload files, so a job that serves several
+  of them generates the payloads once.
 - `benchmark_gates.py` rejects benchmark publication without method identity,
   paired quality, and mechanically attested cache-state evidence.
 - `benchmark_metrics.py` single-sources canonical latency, quality, and

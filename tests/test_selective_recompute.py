@@ -12,7 +12,9 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from document_kv_cache.artifact_identity import method_config_digest
+from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, AdapterIdentity, method_config_digest
+from document_kv_cache.attuner import AttunerChunkGenerator
+from document_kv_cache.benchmark_handoff_derivation import VANILLA_PAYLOAD_METHODS, derive_benchmark_handoffs
 from document_kv_cache.benchmark_handoffs import (
     benchmark_handoff_manifest_from_record,
     benchmark_handoff_manifest_to_record,
@@ -367,7 +369,7 @@ def test_vllm_ops_refuse_models_they_do_not_support():
 
 
 INFOFLOW, CACHEBLEND = CacheGenerationMethod.INFOFLOW_KV, CacheGenerationMethod.CACHEBLEND
-VANILLA = CacheGenerationMethod.VANILLA_PREFILL
+VANILLA, ATTUNER = CacheGenerationMethod.VANILLA_PREFILL, CacheGenerationMethod.ATTUNER
 SELECTIVE = (INFOFLOW, CACHEBLEND)
 BLOCK_SIZE = 16
 
@@ -444,20 +446,33 @@ class _Blocks:
         return (self.block_ids,)
 
 
+def _reader_adapter() -> AdapterIdentity:
+    return AdapterIdentity(
+        kind=ADAPTER_KIND_READER_LORA, adapter_sha256="a" * 64, source="test-adapter", train_config_sha256="b" * 64, rank=8, alpha=16.0,
+        target_modules=("q_proj",), layers=tuple(range(LAYERS)), base_model_id="tiny-model", base_model_revision="rev", merged_checkpoint_sha256="c" * 64,
+    )
+
+
+def _generator(base, method):
+    if method == VANILLA:
+        return base
+    return AttunerChunkGenerator(base, _reader_adapter()) if method == ATTUNER else SelectiveRecomputeChunkGenerator(base, method)
+
+
 class Served:
     """One three-document request: its generated handoff, its vLLM request, and its KV pages."""
 
-    def __init__(self, tmp_path, hf_model, method, *, query="Which document mentions the engine?", first_block=3, backend=ServingBackend.VLLM):
+    def __init__(self, tmp_path, hf_model, method, *, query="Which document mentions the engine?", first_block=3, backend=ServingBackend.VLLM, example_id=""):
         tmp_path.mkdir(parents=True, exist_ok=True)
         base = TransformersKVChunkGenerator(model=hf_model, tokenizer=CharTokenizer(), layout=_layout(), model_id="tiny-model",
                                             model_revision="rev", pre_rope=True)
         documents = [{"document_id": f"doc-{i}", "title": f"Doc {i}", "text": f"Passage {i} about the engine."} for i in range(3)]
-        record = {"dataset": "hotpotqa", "example_id": f"{method.value}-{first_block}", "query": query, "expected_answer": "Ada", "documents": documents}
+        record = {"dataset": "hotpotqa", "example_id": example_id or f"{method.value}-{first_block}", "query": query, "expected_answer": "Ada", "documents": documents}
         path = tmp_path / "hotpot.jsonl"
         path.write_text(json.dumps(record) + "\n", encoding="utf-8")
         result = generate_benchmark_handoff_bundles(
             path, output_dir=tmp_path / "bundles", layout=_layout(), backend=backend, cache_method=method,
-            generator=base if method == VANILLA else SelectiveRecomputeChunkGenerator(base, method),
+            generator=_generator(base, method),
             segment_per_document=True, align_bytes=1, payload_chunk_checksums=backend == ServingBackend.VLLM,
         )
         self.identity = result.cache_generation.artifact_identity
@@ -558,6 +573,39 @@ def test_selective_methods_store_vanilla_bytes_under_their_own_identity(tmp_path
         assert served.identity.method_config_digest == method_config_digest(selective_recompute_method_config(method))
         identities.add(served.identity.artifact_id)
     assert len(identities) == 3
+
+
+@pytest.mark.parametrize("method", VANILLA_PAYLOAD_METHODS)
+def test_derived_handoffs_equal_the_methods_own(tmp_path, hf_model, method):
+    vanilla, own = (Served(tmp_path / name, hf_model, m, example_id="same") for name, m in (("vanilla", VANILLA), ("own", method)))
+
+    derived, identity = derive_benchmark_handoffs(
+        vanilla.manifest, cache_method=method, output_dir=tmp_path / "derived",
+        adapter_identity=_reader_adapter() if method == ATTUNER else None,
+        question_token_ids=(lambda dataset, example_id: vanilla.question_ids) if method == INFOFLOW else None,
+    )
+
+    (entry,) = derived.entries
+    assert identity == own.identity
+    assert entry == replace(own.entry, handoff_json=entry.handoff_json, payload_uri=vanilla.entry.payload_uri)
+    mine, theirs = (read_engine_adapter_request_json(path) for path in (entry.handoff_json, own.entry.handoff_json))
+    assert mine.pop("payload_source")["uri"] == str(vanilla.payload) and theirs.pop("payload_source")["uri"] == str(own.payload)
+    assert mine == theirs
+    assert vanilla.payload.read_bytes() == own.payload.read_bytes()
+
+
+def test_handoffs_are_derived_only_from_vanilla_and_with_what_the_method_needs(tmp_path, hf_model):
+    vanilla, blend = (Served(tmp_path / m.value, hf_model, m) for m in (VANILLA, CACHEBLEND))
+    for manifest, method, options, message in (
+        (vanilla.manifest, "kv_packet", {}, "does not store Vanilla KV's payloads"),
+        (vanilla.manifest, ATTUNER, {}, "need an adapter identity"),
+        (vanilla.manifest, CACHEBLEND, {"adapter_identity": _reader_adapter()}, "take no adapter identity"),
+        (vanilla.manifest, INFOFLOW, {}, "need each example's question tokens"),
+        (blend.manifest, CACHEBLEND, {}, "is a cacheblend handoff, not Vanilla KV's"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            derive_benchmark_handoffs(manifest, cache_method=method, output_dir=tmp_path / "out", **options)
+    assert not (tmp_path / "out").exists()
 
 
 def test_only_infoflow_handoffs_name_the_question(tmp_path, hf_model):
