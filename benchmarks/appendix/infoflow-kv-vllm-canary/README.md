@@ -140,6 +140,16 @@ reviewed with the user before it changes.
   the latency smoke;
 - parser statuses, completion lengths, and each job's GPU-hours.
 
+## Amendment 1: Which Conditions Gate The Live Canary (Before Any Result)
+
+Recorded while checks 1 and 2 were waiting for nodes. The live canary was to start once
+the checks had passed every condition that does not need its answers. InfoFlow KV's
+token choice cannot be decided before it either: that condition covers 100 examples per
+dataset, the overwrite emulation runs only 20 of them, and Cachet's choices for the rest
+are in the live canary's own telemetry. So the live canary and the latency smoke start
+once the emulation has passed conditions 2 (both methods) and 3 (CacheBlend) and the
+upstream reference has finished. No condition or threshold changes.
+
 ## Budget
 
 Phase 2B is capped at 50 GPU-hours under the workload `selective-recompute`: node-hours
