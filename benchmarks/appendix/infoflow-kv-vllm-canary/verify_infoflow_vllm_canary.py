@@ -86,18 +86,29 @@ def emulation_statistics(rows: Sequence[Mapping[str, Any]], method: str) -> dict
     return out
 
 
-def reference_statistics(rows: Sequence[Sequence[Any]]) -> dict[str, Any]:
-    """Agreement with the authors' code; a row is [example id, chosen tokens, also chosen upstream, same answer]."""
+def reference_statistics(rows: Sequence[Sequence[Any]], *, resamples: int) -> dict[str, Any]:
+    """Agreement with the authors' code.
 
+    A row is [example id, chosen tokens, also chosen upstream, same answer, Cachet's score, the authors' score].
+    """
+
+    differences = [float(row[4]) - float(row[5]) for row in rows]
+    scores: dict[str, Any] = {"point": _r(sum(differences) / len(rows))}
+    if resamples:
+        rng = random.Random(PLAN["bootstrap"]["seed"])
+        scores["ci95"] = _interval([sum(rng.choices(differences, k=len(rows))) / len(rows) for _ in range(resamples)])
     return {
+        "score_difference": scores,
         "examples": len(rows),
-        "median_overlap": _r(statistics.median(common / chosen for _, chosen, common, _ in rows)),
-        "min_overlap": _r(min(common / chosen for _, chosen, common, _ in rows)),
+        "median_overlap": _r(statistics.median(row[2] / row[1] for row in rows)),
+        "min_overlap": _r(min(row[2] / row[1] for row in rows)),
         "equal_answers": sum(1 for row in rows if row[3] is True),
     }
 
 
-def engine_validation(record: Mapping[str, Any], method: str) -> dict[str, Any]:
+def engine_validation(record: Mapping[str, Any], method: str, *, resamples: int) -> dict[str, Any]:
+    """Each condition's outcome. Without resamples InfoFlow KV's score condition, which needs its interval, is None."""
+
     jobs = {(job["dataset"], job["cache_method"]): job for job in record["jobs"] if job["check"] == "live_canary"}
     emulation = emulation_statistics(record["emulation"]["rows"], method)
     out: dict[str, Any] = {
@@ -117,10 +128,15 @@ def engine_validation(record: Mapping[str, Any], method: str) -> dict[str, Any]:
     if method == "cacheblend":
         out["token_choice"] = emulation["median_overlap_with_vllm"] >= RULE["cacheblend_min_median_overlap_with_vllm"]
     else:
-        reference = {dataset: reference_statistics(rows) for dataset, rows in record["upstream_reference"]["datasets"].items()}
+        reference = {dataset: reference_statistics(rows, resamples=resamples) for dataset, rows in record["upstream_reference"]["datasets"].items()}
         out["token_choice"] = all(row["median_overlap"] >= RULE["infoflow_kv_min_median_overlap_with_upstream"] for row in reference.values())
-        out["answers"] = all(row["equal_answers"] >= RULE["infoflow_kv_min_equal_answers"] for row in reference.values())
-    out["passed"] = all(out.values())
+        # Amendment 2 put this condition in place of "answers" after the results were seen.
+        limit = RULE["infoflow_kv_same_scores"]["max_abs_point_difference"]
+        differences = [row["score_difference"] for row in reference.values()]
+        out["scores"] = all(row["ci95"][0] <= 0 <= row["ci95"][1] and abs(row["point"]) <= limit for row in differences) if resamples else None
+    out["passed"] = None if None in out.values() else all(out.values())
+    if method == "infoflow_kv":
+        out["replaced_answers_condition"] = all(row["equal_answers"] >= RULE["infoflow_kv_min_equal_answers"] for row in reference.values())
     return out
 
 
@@ -191,8 +207,8 @@ def derive(record: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
     }
     out: dict[str, Any] = {
         "emulation": {method: emulation_statistics(record["emulation"]["rows"], method) for method in METHODS},
-        "upstream_reference": {dataset: reference_statistics(rows) for dataset, rows in record["upstream_reference"]["datasets"].items()},
-        "engine_validation": {method: engine_validation(record, method) for method in METHODS},
+        "upstream_reference": {dataset: reference_statistics(rows, resamples=resamples) for dataset, rows in record["upstream_reference"]["datasets"].items()},
+        "engine_validation": {method: engine_validation(record, method, resamples=resamples) for method in METHODS},
         "datasets": datasets,
         "latency_smoke": latency_statistics(record["latency_smoke"]["rows"]),
     }
@@ -210,7 +226,9 @@ def derive(record: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
 
 def without_intervals(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {key: without_intervals(item) for key, item in value.items() if key not in ("ci95", "decisions")}
+        # InfoFlow KV's score condition, and so whether it passed, need an interval.
+        skipped = {"ci95", "decisions", *(("scores", "passed") if "scores" in value else ())}
+        return {key: without_intervals(item) for key, item in value.items() if key not in skipped}
     return value
 
 

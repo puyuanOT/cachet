@@ -1,9 +1,10 @@
 # InfoFlow KV And CacheBlend vLLM Canary (Qwen3-4B-Instruct-2507)
 
-Status: **stopped by its decision rules; under review.** InfoFlow KV beat Vanilla KV on
-both datasets but missed one engine condition, and CacheBlend did not beat Vanilla KV. See
-the [outcome so far](#outcome-so-far). `engine_validation` and `live_canary` are unchanged
-for both methods.
+Status: **resumed after review; four jobs pending.** The run stopped under its rules when
+InfoFlow KV missed one engine condition and CacheBlend did not beat Vanilla KV; see the
+[outcome at the stop](#outcome-at-the-stop). The user then replaced InfoFlow KV's missed
+condition, **after its results were seen**, and kept CacheBlend for the full evaluation
+([Amendment 2](#amendment-2-after-the-stop-one-changed-condition)).
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)). The
@@ -163,7 +164,7 @@ reason other than losing its node is rerun once; if the cause is in this folder'
 scripts, the fix is recorded here as an amendment first. If the projection passes 40, the
 remaining jobs wait for the user.
 
-## Outcome So Far
+## Outcome At The Stop
 
 Nine of the twelve live canary jobs finished. Their results show that two registered
 conditions cannot be met, so the NIAH jobs and the latency smoke did not run.
@@ -241,3 +242,25 @@ HotpotQA was 0.468 s for full prefill, 0.139 s for Vanilla KV, 0.340 s for InfoF
 The phase has used 7.18 of its 50 GPU-hours. Two NIAH jobs were refused a node by the AWS
 account's vCPU quota and count as capacity losses, 0.01 GPU-hours. The evidence record is
 not committed, because the verifier expects the NIAH jobs and the latency smoke.
+
+## Amendment 2: After The Stop, One Changed Condition
+
+Recorded on December 21, 2026, after every result above was seen and before the NIAH jobs
+and the latency smoke. The user decided:
+
+- **InfoFlow KV's engine condition 4 is replaced.** It asked for the authors' code's answer
+  on at least 90 of 100 examples, which InfoFlow KV failed. It now asks for the same
+  *scores*: on each of HotpotQA and MuSiQue, over the 100 reference examples, the 95%
+  interval of mean(Cachet − authors' code) of the primary metric contains 0, and the point
+  difference is within ±0.05. This is the form and tolerance the
+  [Attuner canary](../attuner-vllm-canary/) uses against its Transformers reference.
+  **The results above already meet the new condition**, so it was chosen knowing it would
+  pass: +0.020 [+0.000, +0.050] on HotpotQA, where the interval only just reaches 0, and
+  +0.000 [−0.030, +0.030] on MuSiQue. A pass of InfoFlow KV's `engine_validation` rests on it, and every report of that
+  pass must say so. The original condition's result stays in the record as failed.
+- **CacheBlend stays in the final comparison**, as a reference arm, for its full
+  evaluation. Its live canary failed, and nothing here changes that.
+- **The remaining jobs run:** NIAH for Vanilla KV, InfoFlow KV, and CacheBlend, and the 16K
+  latency smoke.
+
+Every other condition and threshold is unchanged.

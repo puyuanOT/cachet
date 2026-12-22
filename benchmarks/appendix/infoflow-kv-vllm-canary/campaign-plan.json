@@ -28,6 +28,11 @@
     "cacheblend_min_median_overlap_with_vllm": 0.95,
     "infoflow_kv_min_equal_answers": 90,
     "infoflow_kv_min_median_overlap_with_upstream": 0.9,
+    "infoflow_kv_same_scores": {
+      "amended_after_results": true,
+      "interval_contains_zero": true,
+      "max_abs_point_difference": 0.05
+    },
     "kv_max_error_over_change": 0.25,
     "layer0_max_relative_error": 0.02,
     "live_canary_datasets": [

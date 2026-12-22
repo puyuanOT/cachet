@@ -66,7 +66,7 @@ def synthetic(verifier) -> dict:
         "datasets": datasets,
         "emulation": {"rows": emulation},
         "upstream_reference": {
-            "datasets": {dataset: [[f"{dataset}-{index}", 100, 95, index >= 10] for index in range(100)] for dataset in plan["upstream_reference"]["datasets"]}
+            "datasets": {dataset: [[f"{dataset}-{index}", 100, 95, index >= 10, float(index % 2), float(index % 2)] for index in range(100)] for dataset in plan["upstream_reference"]["datasets"]}
         },
         "latency_smoke": {
             "rows": {arm: [[f"smoke-{index}", 2.0, 5.0, 1.0, 4.0, None if arm == "vanilla_prefill" else 50.0] for index in range(32)]
@@ -112,17 +112,30 @@ def test_a_record_that_meets_every_condition_passes_both_decisions(verifier, syn
         (lambda r: [row["values"]["squared_error"].__setitem__(0, 0.0005) for row in r["emulation"]["rows"]], "infoflow_kv", "kv"),
         (lambda r: [row.update(selection_overlap_with_vllm=0.94) for row in r["emulation"]["rows"]], "cacheblend", "token_choice"),
         (lambda r: [row.__setitem__(2, 89) for row in r["upstream_reference"]["datasets"]["musique"]], "infoflow_kv", "token_choice"),
-        (lambda r: r["upstream_reference"]["datasets"]["hotpotqa"][50].__setitem__(3, False), "infoflow_kv", "answers"),
+        (lambda r: [row.__setitem__(5, 0.0) for row in r["upstream_reference"]["datasets"]["hotpotqa"][:14]], "infoflow_kv", "scores"),
     ),
 )
 def test_each_engine_condition_fails_on_its_own(verifier, synthetic, edit, method, condition):
     record = json.loads(json.dumps(synthetic))
     edit(record)
 
-    result = verifier.engine_validation(record, method)
+    result = verifier.engine_validation(record, method, resamples=200)
 
     assert result["passed"] is False
     assert [name for name, passed in result.items() if not passed] == [condition, "passed"]
+
+
+def test_the_replaced_answers_condition_is_reported_but_does_not_decide(verifier, synthetic):
+    record = json.loads(json.dumps(synthetic))
+    record["upstream_reference"]["datasets"]["hotpotqa"][50][3] = False
+
+    result = verifier.engine_validation(record, "infoflow_kv", resamples=200)
+
+    assert result["replaced_answers_condition"] is False
+    assert result["scores"] is True and result["passed"] is True
+    assert verifier.engine_validation(record, "infoflow_kv", resamples=0)["passed"] is None
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    assert "it was chosen knowing it would pass" in readme
 
 
 def test_the_plan_pins_every_input_and_the_registered_rules(verifier):
