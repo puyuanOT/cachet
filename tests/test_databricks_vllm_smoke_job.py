@@ -456,7 +456,7 @@ def test_databricks_vllm_smoke_config_rejects_release_with_prepared_inputs_or_pa
     with pytest.raises(ValueError, match="payload cache to be disabled"):
         DatabricksVLLMSmokeJobConfig(**base, payload_cache_max_bytes=1024)
     with pytest.raises(ValueError, match="release cache_method must be one of vanilla_prefill, kv_packet"):
-        VLLMReleaseBenchmarkConfig(raw_dataset_specs=DATASET_SPECS, cache_method="cacheblend")
+        VLLMReleaseBenchmarkConfig(raw_dataset_specs=DATASET_SPECS, cache_method="planned_method")
     assert DatabricksVLLMSmokeJobConfig(**base).run_timeout_seconds == 14_400
     with pytest.raises(ValueError, match="run_timeout_seconds must be an integer"):
         DatabricksVLLMSmokeJobConfig(**base, run_timeout_seconds=0)

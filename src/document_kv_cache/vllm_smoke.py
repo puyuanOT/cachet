@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -85,7 +86,9 @@ from document_kv_cache.model_profiles import (
     QWEN3_4B_ROPE_THETA,
     layout_for_model,
 )
+from document_kv_cache.methods import method_spec
 from document_kv_cache.quality_v2 import QUALITY_V2_MAX_TOKENS
+from document_kv_cache.selective_recompute import selective_recompute_method_config
 from document_kv_cache.storage import local_path
 from document_kv_cache.serving_env import (
     FASTAPI_CONSTRAINT,
@@ -107,6 +110,8 @@ from vllm_kv_injection.cold_load import (
     PARTIAL_LOAD_FRACTION_ENV,
     STREAMED_COLD_LOAD_STRATEGIES,
 )
+from vllm_kv_injection.selective_recompute import selection_count
+from vllm_kv_injection.vllm_native_provider_constants import DOCUMENT_KV_RECOMPUTE_RECORD_TYPE
 from vllm_kv_injection.vllm_transfer_config import (
     document_kv_transfer_config,
     document_kv_transfer_config_json,
@@ -158,10 +163,16 @@ RELEASE_KV_PACKET_CACHE_METHOD = "kv_packet"
 RELEASE_KV_PACKET_GENERATOR_FACTORY = "document_kv_cache.kv_packet:build_kv_packet_chunk_generator"
 RELEASE_ATTUNER_CACHE_METHOD = "attuner"
 RELEASE_ATTUNER_GENERATOR_FACTORY = "document_kv_cache.attuner:build_attuner_chunk_generator"
+# These recompute part of each request's cached tokens; their artifacts always carry
+# the method's own fixed configuration, so the release derives its digest.
+RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES = {
+    method: f"document_kv_cache.selective_recompute:build_{method}_chunk_generator" for method in ("infoflow_kv", "cacheblend")
+}
 RELEASE_GENERATOR_FACTORIES = {
     RELEASE_CACHE_METHOD: RELEASE_GENERATOR_FACTORY,
     RELEASE_KV_PACKET_CACHE_METHOD: RELEASE_KV_PACKET_GENERATOR_FACTORY,
     RELEASE_ATTUNER_CACHE_METHOD: RELEASE_ATTUNER_GENERATOR_FACTORY,
+    **RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES,
 }
 RELEASE_HANDOFF_DTYPE = "bfloat16"
 RELEASE_MEASUREMENT_SCOPES = ("latency",)
@@ -297,6 +308,8 @@ class VLLMReleaseBenchmarkConfig:
     ``attuner`` declares it together with ``attuner_checkpoint``, the merged
     checkpoint directory the cache arm's vLLM server loads, and that checkpoint's
     ``merged_checkpoint_sha256``. The baseline arm serves the base model.
+    ``infoflow_kv`` and ``cacheblend`` have one fixed configuration, so their digest
+    is filled in, and each of their cache loads must have recomputed its tokens.
 
     ``request_parallelism`` lists closed-loop client concurrency levels. With more
     than one level, the handoffs are generated once and each arm runs once per
@@ -399,6 +412,18 @@ class VLLMReleaseBenchmarkConfig:
                 raise ValueError("release attuner requires the method_config_digest its adapter produces")
         elif any(getattr(self, field_name) for field_name in checkpoint_fields):
             raise ValueError(f"release {self.cache_method} serves no Attuner checkpoint")
+        if self.recomputes_selectively:
+            factory = RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES[self.cache_method]
+            if self.generator_factory != factory:
+                raise ValueError(f"release {self.cache_method} generates with {factory}")
+            digest = compute_method_config_digest(selective_recompute_method_config(self.cache_method))
+            if self.method_config_digest not in ("", digest):
+                raise ValueError(f"release {self.cache_method} artifacts carry method_config_digest {digest}")
+            object.__setattr__(self, "method_config_digest", digest)
+
+    @property
+    def recomputes_selectively(self) -> bool:
+        return self.cache_method in RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES
 
     @property
     def cold_load_sidecars(self) -> str | None:
@@ -844,6 +869,12 @@ def _require_release_level_passed(
             f"release benchmark declared the {release.cold_load_strategy} cold-load strategy, but "
             f"{len(strategy_issues)} cache load(s) did not use it: {'; '.join(strategy_issues[:5])}; "
             f"see {telemetry_path}"
+        )
+    recompute_issues = release_recompute_issues(release, telemetry_path)
+    if recompute_issues:
+        raise RuntimeError(
+            f"release benchmark serves {release.cache_method}, but {len(recompute_issues)} cache request(s) did not "
+            f"recompute their tokens as it defines: {'; '.join(recompute_issues[:5])}; see {telemetry_path}"
         )
 
 
@@ -2441,6 +2472,49 @@ def release_cold_load_strategy_issues(
     return issues
 
 
+def release_recompute_issues(release: VLLMReleaseBenchmarkConfig, telemetry_jsonl: Path) -> list[str]:
+    """Name the cache requests whose tokens were not recomputed once for each load, as their method defines.
+
+    A preempted request loads and recomputes again, so its records come in pairs.
+    """
+
+    if not release.recomputes_selectively:
+        return []
+    ratio = selective_recompute_method_config(release.cache_method)["selection"]["ratio"]
+    plan = method_spec(release.cache_method).reuse_plan()
+    assert plan.token_selector is not None and plan.token_recomputer is not None
+    expected = {
+        "cache_method": release.cache_method,
+        "token_selector": plan.token_selector.to_record(),
+        "token_recomputer": plan.token_recomputer.to_record(),
+    }
+    loads: Counter[str] = Counter()
+    recomputes: Counter[str] = Counter()
+    issues = []
+    for line in telemetry_jsonl.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        request_id = str(record.get("request_id"))
+        if record.get("success") is not True:
+            continue
+        if record.get("record_type") == VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE:
+            loads[request_id] += 1
+        elif record.get("record_type") == DOCUMENT_KV_RECOMPUTE_RECORD_TYPE:
+            recomputes[request_id] += 1
+            count = selection_count(record["context_tokens"], ratio, eligible_tokens=record["eligible_tokens"])
+            if record["recomputed_tokens"] != count:
+                issues.append(f"{request_id} recomputed {record['recomputed_tokens']} tokens, not {count}")
+            if any(record.get(field) != value for field, value in expected.items()):
+                issues.append(f"{request_id} recomputed with another method's selection")
+    if not loads:
+        issues.append("no cache request was loaded")
+    issues.extend(
+        f"{request_id} loaded {loads[request_id]} time(s) but recomputed {recomputes[request_id]}"
+        for request_id in sorted(loads | recomputes)
+        if loads[request_id] != recomputes[request_id]
+    )
+    return issues
+
+
 def vllm_server_env_overrides() -> dict[str, str]:
     return {
         "PYTHONUNBUFFERED": "1",
@@ -2662,7 +2736,8 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         help=(
             f"Cache arm method (default {RELEASE_CACHE_METHOD}). kv_packet also needs "
             "--release-method-config-digest and the --release-kv-packet-adapter-* options; "
-            "attuner needs --release-method-config-digest and the --release-attuner-checkpoint* options."
+            "attuner needs --release-method-config-digest and the --release-attuner-checkpoint* options; "
+            "infoflow_kv and cacheblend need nothing more."
         ),
     )
     parser.add_argument(

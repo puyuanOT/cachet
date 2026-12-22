@@ -421,6 +421,12 @@ merged checkpoint directory on the node (`--release-attuner-checkpoint`), its
 The cache arm's vLLM server loads the merged checkpoint, after every file is
 checked against its sidecar, while the baseline arm serves the base model.
 
+`--release-cache-method infoflow_kv` and `cacheblend` run
+[selective recomputation](../../infoflow-kv.md). They need no further options:
+each has one fixed configuration, whose digest the release fills in. Besides the
+publication gate, the run fails unless every cache request recomputed its tokens
+once for each load, as the provider's telemetry records.
+
 Latency runs at several concurrency levels pass
 `--release-request-parallelism 1,2,4`. The handoffs are generated once, then
 each arm runs once per level on a fresh vLLM server, with closed-loop clients
