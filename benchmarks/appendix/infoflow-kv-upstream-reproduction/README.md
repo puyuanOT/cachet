@@ -218,3 +218,22 @@ finished, and their scores are kept but not reported here. The phase used 5.73 o
 40 GPU-hours, with no capacity losses. The per-example scores are on the team's
 Volume; the evidence record is not committed yet, because
 `verify_infoflow_reproduction.py` expects every planned run.
+
+## Amendment 4: The Stopped Runs Finish (After The Decision, Before They Restart)
+
+The user reviewed the outcome above and decided two things: Phase 2B continues with
+`upstream_reproduction` recorded as `not_reproduced`, and the stopped runs finish.
+None of them enters the decision, and the outcome does not change.
+
+- **What runs.** NarrativeQA with Qwen3-14B; Qwen3-4B with and without the sink token on
+  NarrativeQA and MuSiQue; and Qwen3-4B without it on 2WikiMQA and HotpotQA. The code,
+  inputs, and configs are unchanged. The two Qwen3-4B runs that had finished are not
+  repeated. The harness cannot resume a run, so the unfinished ones start over.
+- **Nodes.** Every run may now have its own `g6e.8xlarge` node, including a dataset's two
+  Qwen3-4B runs, which Amendment 2 kept together. They are compared by F1 only; timings
+  are still compared only within a run. Up to two clusters may wait for a node at a
+  time.
+- **Time.** On NarrativeQA the arms that reuse chunks take 26 to 35 s per example, because
+  the harness prefills one chunk at a time. Qwen3-14B therefore needs about 7 hours and
+  each Qwen3-4B run about 4.5. The remaining runs should take about 19 GPU-hours, for
+  about 25 of the phase's 40.
