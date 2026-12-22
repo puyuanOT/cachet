@@ -1503,7 +1503,7 @@ def test_document_kv_hicache_page_provider_validates_handoff_before_warm_page_hi
         provider.batch_exists(["sglang-hash-page-0"], document_kv_request_context=context)
 
 
-def test_sglang_provider_rejects_planned_method_before_payload_io(monkeypatch):
+def test_sglang_provider_rejects_planned_method_before_payload_io(monkeypatch, planned_method):
     ready = sglang_ready_request()
     adapter_request = build_engine_adapter_request(
         ready,
@@ -1511,10 +1511,10 @@ def test_sglang_provider_rejects_planned_method_before_payload_io(monkeypatch):
     )
     record = engine_adapter_request_to_record(adapter_request)
     assert adapter_request.reuse_plan is not None
-    forged_plan = replace(adapter_request.reuse_plan, method_id="infoflow_kv")
+    forged_plan = replace(adapter_request.reuse_plan, method_id=planned_method)
     record["reuse_plan"] = forged_plan.to_record()
-    record["handle"]["cache_method"] = "infoflow_kv"
-    record["metadata"]["document_kv.cache_method"] = "infoflow_kv"
+    record["handle"]["cache_method"] = planned_method
+    record["metadata"]["document_kv.cache_method"] = planned_method
     record["metadata"][
         "document_kv.reuse_capability_id"
     ] = forged_plan.capability_id

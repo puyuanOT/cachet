@@ -23,19 +23,9 @@ from document_kv_cache.benchmark_runner import load_benchmark_jsonl
 from document_kv_cache.benchmarks import build_prefill_prompt
 from document_kv_cache.engine_adapters import ServingBackend, read_engine_adapter_request_json
 from document_kv_cache.engine_protocol import KVKeyPositionEncoding, KVLayout, KVStorageLayout, PayloadChunkChecksum
-from document_kv_cache.methods import (
-    PER_DOCUMENT_HANDOFF_TOPOLOGY,
-    MethodCodeStatus,
-    MethodLifecycle,
-    UpstreamReproductionStatus,
-    default_method_registry,
-)
 from document_kv_cache.models import CacheGenerationMethod
 from document_kv_cache.selective_recompute import (
-    CACHEBLEND_TOKEN_SELECTOR,
-    FULL_CONTEXT_RECOMPUTER,
     INFOFLOW_KV_SELECTION,
-    INFOFLOW_KV_TOKEN_SELECTOR,
     SelectiveRecomputeChunkGenerator,
     selective_recompute_method_config,
 )
@@ -435,25 +425,6 @@ def tiny_scoring_layers(monkeypatch):
     monkeypatch.setattr(sr, "INFOFLOW_KV_SELECTION", {**INFOFLOW_KV_SELECTION, "scoring_layers": SCORING})
 
 
-def registry():
-    """The built-in methods with InfoFlow KV and CacheBlend made runnable."""
-
-    specs = default_method_registry()
-    for method, selector in ((INFOFLOW, INFOFLOW_KV_TOKEN_SELECTOR), (CACHEBLEND, CACHEBLEND_TOKEN_SELECTOR)):
-        runnable = replace(
-            specs.get(method),
-            implemented=True,
-            lifecycle=MethodLifecycle(code_status=MethodCodeStatus.RUNNABLE, upstream_reproduction=UpstreamReproductionStatus.NOT_RECORDED),
-            selective_recompute=True,
-            token_selector=selector,
-            token_recomputer=FULL_CONTEXT_RECOMPUTER,
-            generator_factory=f"document_kv_cache.selective_recompute:build_{method.value}_chunk_generator",
-            handoff_topology=PER_DOCUMENT_HANDOFF_TOPOLOGY,
-        )
-        specs = specs.with_spec(runnable, replace=True)
-    return specs
-
-
 def _layout() -> KVLayout:
     stride = HEAD_DIM * 4
     return KVLayout(
@@ -487,11 +458,11 @@ class Served:
         result = generate_benchmark_handoff_bundles(
             path, output_dir=tmp_path / "bundles", layout=_layout(), backend=backend, cache_method=method,
             generator=base if method == VANILLA else SelectiveRecomputeChunkGenerator(base, method),
-            segment_per_document=True, align_bytes=1, method_registry=registry(), payload_chunk_checksums=backend == ServingBackend.VLLM,
+            segment_per_document=True, align_bytes=1, payload_chunk_checksums=backend == ServingBackend.VLLM,
         )
         self.identity = result.cache_generation.artifact_identity
         self.manifest, self.entry = result.manifest, result.manifest.entries[0]
-        handoff = read_engine_adapter_request_json(self.entry.handoff_json, expected_backend=backend, method_registry=registry())
+        handoff = read_engine_adapter_request_json(self.entry.handoff_json, expected_backend=backend)
         self.handle, self.payload = handoff["handle"], Path(handoff["payload_source"]["uri"].removeprefix("file://"))
         lengths = [segment["token_count"] for segment in self.handle["segments"]]
         self.stored_tokens = sum(lengths)
@@ -538,7 +509,7 @@ def new_pages():
 
 
 def provider_for(decoder, tmp_path, **options) -> DocumentKVNativeProvider:
-    return DocumentKVNativeProvider(method_registry=registry(), decoder_ops=decoder, telemetry_jsonl=str(tmp_path / "telemetry.jsonl"), **options)
+    return DocumentKVNativeProvider(decoder_ops=decoder, telemetry_jsonl=str(tmp_path / "telemetry.jsonl"), **options)
 
 
 def schedule(connector, *requests: Served):
@@ -613,7 +584,6 @@ def test_only_infoflow_handoffs_name_the_question(tmp_path, hf_model):
 @pytest.mark.parametrize("method", SELECTIVE)
 def test_vllm_recomputes_the_selected_tokens_in_its_own_pages(tmp_path, hf_model, served_decoder, monkeypatch, method, strategy):
     monkeypatch.setenv("DOCUMENT_KV_COLD_LOAD_STRATEGY", strategy)
-    monkeypatch.setenv("DOCUMENT_KV_RECORD_RECOMPUTED_POSITIONS", "1")
     served, pages = Served(tmp_path, hf_model, method), new_pages()
     prepare_cold_load(served)
     connector = DocumentKVConnector(provider=provider_for(served_decoder, tmp_path))

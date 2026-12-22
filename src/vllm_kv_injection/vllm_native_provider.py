@@ -98,6 +98,7 @@ from vllm_kv_injection.vllm_native_provider_constants import (
     DOCUMENT_KV_PAYLOAD_URI_PARAM,
     DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM,
     DOCUMENT_KV_QUESTION_TOKEN_IDS_PARAM,
+    DOCUMENT_KV_RECOMPUTE_RECORD_TYPE,
     DOCUMENT_KV_REQUIRE_RUNTIME_HANDSHAKE_CONFIG_KEY,
     DOCUMENT_KV_REQUEST_ID_PARAM,
     DOCUMENT_KV_RUNTIME_IDENTITY_CONFIG_KEY,
@@ -116,8 +117,6 @@ from vllm_kv_injection.vllm_layer_mapping import (
     validate_document_kv_vllm_layer_mapping_record,
 )
 from vllm_kv_injection.vllm_dynamic_connector import DocumentKVConnectorStats, VLLMSupportsHMA
-
-DOCUMENT_KV_RECOMPUTE_RECORD_TYPE = "document_kv.vllm_native_provider_recompute.v1"
 
 __all__ = [
     "DOCUMENT_KV_RECOMPUTE_RECORD_TYPE",
@@ -609,9 +608,6 @@ class DocumentKVNativeProvider:
         # adds synchronization overhead, so it is off by default and only used for
         # dedicated profiling runs.
         self._profile_stages = _env_truthy("DOCUMENT_KV_PROFILE_STAGES")
-        # Adds each request's recomputed positions to its recompute telemetry, to
-        # compare token choices with a reference implementation.
-        self._record_recomputed_positions = _env_truthy("DOCUMENT_KV_RECORD_RECOMPUTED_POSITIONS")
         # Canonical Cachet segmented bundles are serialized as one flat file in
         # global token order. ``auto`` (the default) takes one owned global
         # snapshot and falls back to the segment re-merge path for third-party
@@ -992,15 +988,13 @@ class DocumentKVNativeProvider:
             "context_tokens": load.token_count,
             "eligible_tokens": None if selection is None else selection.eligible_tokens,
             "recomputed_tokens": len(positions),
-            "recomputed_positions_sha256": hashlib.sha256(json.dumps(positions, separators=(",", ":")).encode()).hexdigest(),
+            "recomputed_positions": positions,
             "elapsed_ns": elapsed_ns,
             # Without profiling, the GPU may still be finishing the last layers' work.
             "device_synchronized": self._profile_stages,
             "error_type": None if error is None else type(error).__name__,
             "error_message": None if error is None else _truncated_error_message(error),
         }
-        if self._record_recomputed_positions:
-            record["recomputed_positions"] = positions
         try:
             _append_jsonl(self.telemetry_jsonl, record)
         except OSError as exc:  # pragma: no cover - defensive runtime diagnostics path.

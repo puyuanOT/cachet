@@ -15,6 +15,7 @@ from document_kv_cache.methods import (
     DOCUMENT_KV_CACHE_ARM,
     ENGINE_NATIVE_EXECUTION,
     MethodSpec,
+    default_method_registry,
     method_spec,
 )
 from document_kv_cache.models import CacheGenerationMethod
@@ -81,13 +82,9 @@ def test_vanilla_method_emits_raw_pre_rope_reuse_plan() -> None:
     plan.validate_runtime_layout(layout(pre_rope=True))
 
 
-def test_cacheblend_plan_requires_pre_rope_and_selective_recompute() -> None:
-    method = method_spec(CacheGenerationMethod.CACHEBLEND)
-
-    assert method.pre_rope
-    assert method.selective_recompute
-    with pytest.raises(NotImplementedError, match="cacheblend"):
-        method.reuse_plan()
+def test_planned_methods_emit_no_reuse_plan(planned_method) -> None:
+    with pytest.raises(NotImplementedError, match=planned_method):
+        default_method_registry().get(planned_method).reuse_plan()
 
 
 def test_engine_native_plan_is_fully_engine_native() -> None:

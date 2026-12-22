@@ -39,6 +39,11 @@ from document_kv_cache.reuse_contract import (
     RuntimeOperationDescriptor,
     TokenRecomputePolicy,
 )
+from document_kv_cache.selective_recompute import (
+    CACHEBLEND_TOKEN_SELECTOR,
+    FULL_CONTEXT_RECOMPUTER,
+    INFOFLOW_KV_TOKEN_SELECTOR,
+)
 
 __all__ = [
     "METHOD_LIFECYCLE_RECORD_TYPE",
@@ -909,16 +914,20 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         connector_mode=CACHET_CONNECTOR_MODE,
         pre_rope=True,
         selective_recompute=True,
-        implemented=False,
+        implemented=True,
         lifecycle=MethodLifecycle(
-            code_status=MethodCodeStatus.PLANNED,
+            code_status=MethodCodeStatus.RUNNABLE,
             upstream_reproduction=UpstreamReproductionStatus.NOT_REPRODUCED,
         ),
+        generator_factory="document_kv_cache.selective_recompute:build_cacheblend_chunk_generator",
+        token_selector=CACHEBLEND_TOKEN_SELECTOR,
+        token_recomputer=FULL_CONTEXT_RECOMPUTER,
+        handoff_topology=PER_DOCUMENT_HANDOFF_TOPOLOGY,
         description=(
-            "Planned: store position-independent pre-RoPE keys (foundation implemented; "
-            "re-roped to their true offset at injection) AND recompute a small fraction "
-            "of high-divergence cross-chunk tokens with full context to recover "
-            "multi-document quality. The selective-recompute step is not yet implemented."
+            "Reuse Vanilla KV's pre-RoPE per-document KV and, per request, recompute the "
+            "15% of cached tokens whose layer-1 keys full context changes most (LMCache's "
+            "rule), overwriting their KV after injection. A reference arm for InfoFlow KV. "
+            "vLLM only; SGLang is not supported yet."
         ),
     ),
     MethodSpec(
@@ -927,16 +936,21 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
         arm_id=DOCUMENT_KV_CACHE_ARM,
         connector_mode=CACHET_CONNECTOR_MODE,
         pre_rope=True,
-        selective_recompute=False,
-        implemented=False,
+        selective_recompute=True,
+        implemented=True,
         lifecycle=MethodLifecycle(
-            code_status=MethodCodeStatus.PLANNED,
+            code_status=MethodCodeStatus.RUNNABLE,
             upstream_reproduction=UpstreamReproductionStatus.NOT_REPRODUCED,
         ),
+        generator_factory="document_kv_cache.selective_recompute:build_infoflow_kv_chunk_generator",
+        token_selector=INFOFLOW_KV_TOKEN_SELECTOR,
+        token_recomputer=FULL_CONTEXT_RECOMPUTER,
+        handoff_topology=PER_DOCUMENT_HANDOFF_TOPOLOGY,
         description=(
-            "Planned: recover cross-document information flow over reused KV. Expected to "
-            "build on position-independent pre-RoPE keys; the information-flow recovery "
-            "step is not yet defined."
+            "Reuse Vanilla KV's pre-RoPE per-document KV and, per request, recompute the "
+            "15% of cached tokens the question attends to most, overwriting their KV after "
+            "injection. Requests must name the question's tokens. vLLM only; SGLang is not "
+            "supported yet."
         ),
     ),
 )
