@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from document_kv_cache.artifact_identity import ArtifactIdentity
@@ -22,6 +22,7 @@ from document_kv_cache.reuse_contract import ArtifactEncoding, ReusePlan
 
 __all__ = [
     "EngineReadyRequest",
+    "HashedPayload",
     "ServingEngineConnector",
     "build_handle_from_materialized",
     "build_engine_ready_request",
@@ -29,12 +30,34 @@ __all__ = [
 
 
 @dataclass(frozen=True, slots=True)
+class HashedPayload:
+    """A payload object with the SHA-256 of its bytes.
+
+    ``bytes`` cannot change, so the digest of one object never needs computing twice.
+    """
+
+    payload: bytes | tuple[bytes, ...]
+    sha256: str
+
+    @classmethod
+    def of(cls, payload: bytes | tuple[bytes, ...]) -> HashedPayload:
+        return cls(payload, _payload_checksum(payload))
+
+
+@dataclass(frozen=True, slots=True)
 class EngineReadyRequest:
+    """A handle with its payload bytes.
+
+    ``validate`` hashes a payload object once and keeps the digest in ``hashed_payload``,
+    so writing one handoff does not read gigabytes again at every step.
+    """
+
     handle: KVCacheHandle
     payload: bytes | tuple[bytes, ...]
     estimated_gpu_bytes: int
     segment_tiers: tuple[CacheTier | str, ...] = ()
     reuse_plan: ReusePlan | None = None
+    hashed_payload: HashedPayload | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -70,8 +93,10 @@ class EngineReadyRequest:
                     f"Payload byte length {len(self.payload)} != handle total_bytes {self.handle.total_bytes}"
                 )
         if self.handle.payload_checksum:
-            actual_checksum = _payload_checksum(self.payload)
-            if actual_checksum != self.handle.payload_checksum:
+            if self.hashed_payload is None or self.hashed_payload.payload is not self.payload:
+                object.__setattr__(self, "hashed_payload", HashedPayload.of(self.payload))
+            assert self.hashed_payload is not None
+            if self.hashed_payload.sha256 != self.handle.payload_checksum:
                 raise ValueError("Payload checksum does not match KV handle")
         if self.reuse_plan is not None:
             _validate_reuse_plan_for_handle(self.reuse_plan, self.handle)
@@ -95,6 +120,29 @@ def build_handle_from_materialized(
     adapter_ids: Iterable[str] = (),
     reuse_plan: ReusePlan | None = None,
 ) -> KVCacheHandle:
+    return _build_handle(
+        materialized,
+        HashedPayload.of(_payload(materialized)),
+        layout=layout,
+        handle_uri=handle_uri,
+        metadata=metadata,
+        cache_method=cache_method,
+        adapter_ids=adapter_ids,
+        reuse_plan=reuse_plan,
+    )
+
+
+def _build_handle(
+    materialized: MaterializedKV | SegmentedMaterializedKV,
+    hashed_payload: HashedPayload,
+    *,
+    layout: KVLayout,
+    handle_uri: str | None,
+    metadata: Mapping[str, str] | None,
+    cache_method: CacheGenerationMethod | str | None,
+    adapter_ids: Iterable[str],
+    reuse_plan: ReusePlan | None,
+) -> KVCacheHandle:
     request_id = materialized.plan.request.request_id
     _validate_layout_matches_materialized(
         materialized,
@@ -108,7 +156,6 @@ def build_handle_from_materialized(
         artifact_identity,
         layout=layout,
     )
-    payload = _payload(materialized)
     handle = KVCacheHandle(
         request_id=request_id,
         handle_uri=handle_uri or f"document-kv://{request_id}",
@@ -120,7 +167,7 @@ def build_handle_from_materialized(
         cache_method=resolved_cache_method,
         adapter_ids=adapter_ids,
         artifact_identity=artifact_identity,
-        payload_checksum=_payload_checksum(payload),
+        payload_checksum=hashed_payload.sha256,
     )
     handle.validate()
     if reuse_plan is not None:
@@ -155,8 +202,10 @@ def build_engine_ready_request(
         allow_unregistered_method=allow_unregistered_method,
         method_registry=method_registry,
     )
-    handle = build_handle_from_materialized(
+    hashed_payload = HashedPayload.of(_payload(materialized))
+    handle = _build_handle(
         materialized,
+        hashed_payload,
         layout=layout,
         handle_uri=handle_uri,
         metadata=metadata,
@@ -167,10 +216,11 @@ def build_engine_ready_request(
     runtime_bytes = handle.total_tokens * handle.layout.bytes_per_token
     ready_request = EngineReadyRequest(
         handle=handle,
-        payload=_payload(materialized),
+        payload=hashed_payload.payload,
         estimated_gpu_bytes=_estimate_gpu_bytes(runtime_bytes, gpu_byte_multiplier),
         segment_tiers=materialized.segment_tiers,
         reuse_plan=resolved_reuse_plan,
+        hashed_payload=hashed_payload,
     )
     ready_request.validate()
     return ready_request

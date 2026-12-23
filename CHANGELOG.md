@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Generating benchmark handoffs takes much less time and writes the same bytes. A
+  payload is hashed once per object instead of at every validation step
+  (`EngineReadyRequest.hashed_payload`), the generator computes the next chunk while
+  the last one is written (`DocumentKVWorkflow.generate_cache(generate_ahead=True)`),
+  and handoffs are written on four threads.
 - Cold loads can verify payload chunks with BLAKE3 instead of SHA-256:
   `cachet-benchmark-handoff-bundles --payload-chunk-digest blake3`, or
   `--release-chunk-digest blake3` for the vLLM release benchmark. The handoff's
