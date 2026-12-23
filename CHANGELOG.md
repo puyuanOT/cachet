@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The vLLM provider's check that a benchmark read starts cold (or resident) counts the
+  file's pages on eight threads, which takes a few milliseconds instead of tens.
 - KV payloads can be stored in one byte per number: dtype `int8_scaled`, with one scale
   per layer, key or value, head, and channel. All payloads of a model share a scale
   table (`cachet.kv_scale_table` calibrates one and `CACHET_KV_SCALE_TABLE` names it),

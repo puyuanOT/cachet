@@ -3279,6 +3279,12 @@ def _evict_file_from_page_cache(fileno: int) -> None:
 # so a cold read requires every page of the payload to be gone.
 _COLD_READ_MAX_RESIDENT_PAGES = 0
 _MINCORE_RESIDENT_BIT = bytes(value & 1 for value in range(256))
+_MINCORE_PAGES_PER_CALL = 1 << 15
+
+
+@functools.lru_cache(maxsize=1)
+def _residency_pool() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(8, thread_name_prefix="dockv-mincore")
 
 
 def _page_cache_residency(fileno: int) -> dict[str, object]:
@@ -3323,12 +3329,21 @@ def _page_cache_residency(fileno: int) -> dict[str, object]:
         if address is None or address == ctypes.c_void_p(-1).value:
             return unavailable(f"mmap failed: {os.strerror(ctypes.get_errno())}")
         try:
-            vector = (ctypes.c_ubyte * total_pages)()
-            if libc_mincore(address, size, vector) != 0:
-                return unavailable(
-                    f"mincore failed: {os.strerror(ctypes.get_errno())}"
-                )
-            resident_pages = bytes(vector).translate(_MINCORE_RESIDENT_BIT).count(1)
+
+            def count(first_page: int) -> int:
+                pages = min(_MINCORE_PAGES_PER_CALL, total_pages - first_page)
+                offset = first_page * mmap.PAGESIZE
+                vector = (ctypes.c_ubyte * pages)()
+                if libc_mincore(address + offset, min(pages * mmap.PAGESIZE, size - offset), vector) != 0:
+                    raise OSError(ctypes.get_errno(), "mincore failed")
+                return bytes(vector).translate(_MINCORE_RESIDENT_BIT).count(1)
+
+            # The call takes tens of milliseconds for a 16K-token payload, on the request's path.
+            starts = range(0, total_pages, _MINCORE_PAGES_PER_CALL)
+            try:
+                resident_pages = sum(_residency_pool().map(count, starts) if len(starts) > 1 else map(count, starts))
+            except OSError as exc:
+                return unavailable(f"mincore failed: {os.strerror(exc.errno)}")
         finally:
             libc_munmap(address, size)
     return {
