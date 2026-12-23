@@ -1,0 +1,70 @@
+{
+  "arms": {
+    "baseline": "full prefill",
+    "cacheblend": "CacheBlend",
+    "guided_recompute_norm": "InfoFlow KV",
+    "no_recompute": "no recompute"
+  },
+  "bootstrap": {
+    "interval": "percentile 2.5 and 97.5",
+    "resamples": 10000,
+    "seed": 260305353,
+    "unit": "example, paired across arms"
+  },
+  "budget": {"phase_gpu_hours_cap": 40, "workload": "infoflow-reproduction"},
+  "config": {
+    "batch_size": 1,
+    "default_split": true,
+    "layer_indices": [22, 23, 24, 25],
+    "max_new_tokens": 32,
+    "top_p": 0.15,
+    "warmup_samples": 1
+  },
+  "data": {
+    "examples": 200,
+    "longbench": {
+      "data_zip_sha256": "cb45b11a4133c6bc1d6a44b0f8e701335ff1e543195db1103472e575857f7f64",
+      "repo": "zai-org/LongBench",
+      "revision": "5e628be450b7e67fb7ae6e201bd6d8f7056f7672"
+    },
+    "scored_examples": 199,
+    "sha256": {
+      "2wikimqa": "dda279cf93a99e1e5bfa3291fb199fd55978d10a1feb31822953cf77a1742e37",
+      "hotpotqa": "a0005ab2a1bc2ac3a70352dccbf96cccc4e0aac6bb677f6a55180fa51b92ef6f",
+      "musique": "4ac69b91281c4ec6b21316cb7282e83fb6b4dda04fc68480bb8d8ed1e19ff7bd",
+      "narrativeqa": "0fb8d08ba5cdad4b74244224b0dc2e8b41ee6b850d954a13eb2d282621ce2f71"
+    }
+  },
+  "decision": {
+    "beats_no_recompute_datasets": ["hotpotqa", "musique", "2wikimqa"],
+    "min_datasets_within_tolerance": 3,
+    "tolerance_f1": 0.03
+  },
+  "environment": {
+    "flash_attn_wheel": "flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl",
+    "flashinfer": "0.2.0.post1+cu121torch2.4",
+    "python": "3.10",
+    "torch": "2.4.0+cu121",
+    "transformers": "4.53.0"
+  },
+  "memory_probe": {"stories": 3, "truncated_context_tokens": 32768},
+  "models": {
+    "primary": {"id": "Qwen/Qwen3-14B", "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18"},
+    "secondary": {"id": "Qwen/Qwen3-4B-Instruct-2507", "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"}
+  },
+  "paper_table3_passage_split": {
+    "baseline": {"2wikimqa": 0.5161, "hotpotqa": 0.5922, "musique": 0.3718, "narrativeqa": 0.1654},
+    "cacheblend": {"2wikimqa": 0.4330, "hotpotqa": 0.5738, "musique": 0.2765, "narrativeqa": 0.2197},
+    "guided_recompute_norm": {"2wikimqa": 0.5019, "hotpotqa": 0.5954, "musique": 0.3386, "narrativeqa": 0.2288},
+    "no_recompute": {"2wikimqa": 0.1162, "hotpotqa": 0.3059, "musique": 0.1012, "narrativeqa": 0.2078}
+  },
+  "patch": {"file": "qwen3_4b_instruct.patch", "sha256": "b5866d5349ca3ace620ea4dfd359ee36ce2e9779acb13a84b53736e76dfbfc12"},
+  "pilot_examples": 20,
+  "record_type": "cachet.infoflow_kv_upstream_reproduction.campaign_plan.v1",
+  "upstream": {
+    "archive_sha256": "0f8b04f02e70510e32b7170fa5bf5e279da255ab15437c4863930ca9865bebf7",
+    "commit": "725b75cc44870513c79fa7450944df2fd62f37e5",
+    "license": "MIT",
+    "repository": "https://github.com/tx467/InfoFlow-KV"
+  }
+}

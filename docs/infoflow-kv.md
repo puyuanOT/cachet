@@ -10,7 +10,8 @@ most; CacheBlend asks which tokens full context changes most. CacheBlend is here
 as a reference for InfoFlow KV. This page is the serving contract for vLLM.
 
 **Status.** Cachet did not reproduce InfoFlow KV's published result within its
-registered tolerance. With the authors' code on Qwen3-14B, InfoFlow KV beat plain reuse
+[registered tolerance](../benchmarks/appendix/infoflow-kv-upstream-reproduction/). With
+the authors' code on Qwen3-14B, InfoFlow KV beat plain reuse
 on 2WikiMQA, HotpotQA, and MuSiQue, but its MuSiQue F1 came out 0.0395 above the paper's,
 against a tolerance of 0.03, so `upstream_reproduction` is `not_reproduced`. CacheBlend's
 published result was not tested.
