@@ -99,5 +99,34 @@
   "capacity_retries": 3,
   "capacity_retry_interval_minutes": 15,
   "serving": "as in final-method-comparison: vLLM 0.30.0, layerwise loads with 8 readers, 0.70 GPU memory utilization"
+ },
+ "amended_before_serving_runs": {
+  "date": "2026-12-23",
+  "not_built": [
+   "pinned_memory_cache"
+  ],
+  "quality_node_type": "g6e.8xlarge",
+  "niah_quality_methods": [
+   "vanilla_prefill",
+   "kv_packet"
+  ],
+  "loader_variants": [
+   "today",
+   "blake3",
+   "blake3_int8",
+   "blake3_int8_fast_check"
+  ],
+  "residency": [
+   "cold",
+   "resident"
+  ],
+  "variant_order": {
+   "hotpotqa-16384.jsonl": "forward",
+   "musique-16384.jsonl": "reverse"
+  },
+  "scale_table": {
+   "scope": "one per model",
+   "calibration": "training-split documents outside the development set, Vanilla KV and KV Packet payloads"
+  }
  }
 }

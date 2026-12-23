@@ -1088,6 +1088,8 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/faster-loading/README.md",
         "appendix/faster-loading/campaign-plan.json",
         "appendix/faster-loading/development_inputs.py",
+        "appendix/faster-loading/int8_job.py",
+        "appendix/faster-loading/int8_quality.py",
         "appendix/faster-loading/loader-profile.json",
         "appendix/faster-loading/loader_profile.py",
         "appendix/final-method-comparison/README.md",

@@ -145,3 +145,69 @@ def test_the_profile_record_gives_the_times_the_readme_quotes(profile):
         for checksum, name in (("sha256", "SHA-256 (today)" if dtype == "bfloat16" else "SHA-256"), ("blake3", "BLAKE3")):
             times = [summary["load_job_s"][f"{dtype} {checksum} 8 {condition}"] for condition in ("1 cold", "3 cold", "1 warm", "3 warm")]
             assert f"| {label} | {name} | " + " | ".join(f"{value:.2f}" for value in times) + " |" in readme
+
+
+def test_each_example_is_served_from_both_dtypes_and_its_payloads_deleted(tmp_path):
+    quality = _module("int8_quality", EVIDENCE_DIR / "int8_quality.py")
+    asked = []
+
+    class LLM:
+        def generate(self, requests, transfer, use_tqdm):
+            asked.append((requests[0]["prompt_token_ids"], transfer))
+            text = "<final_answer>Ada</final_answer>" if transfer[1] == "bfloat16" else "no answer block"
+            return [SimpleNamespace(outputs=[SimpleNamespace(text=text, token_ids=[1, 2, 3])])]
+
+    def batches():
+        for number in range(2):
+            directory = tmp_path / f"batch-{number}"
+            directory.mkdir()
+            examples = [SimpleNamespace(example_id=f"e{number}{index}", dataset="hotpotqa", references=("Ada",), metadata={}) for index in range(2)]
+            transfers = {(dtype, method, example.example_id): (method, dtype) for dtype in quality.DTYPES for method in ("vanilla_prefill", "infoflow_kv") for example in examples}
+            yield quality.Batch(directory, examples, {example.example_id: [number] for example in examples}, transfers)
+
+    rows = list(quality.serve(LLM(), batches(), methods=["vanilla_prefill", "infoflow_kv"], sampling=lambda transfer: transfer))
+    assert len(rows) == 2 * 2 * 2 * 2 and [prompt for prompt, _ in asked] == [[0]] * 8 + [[1]] * 8
+    assert {(row["dtype"], row["score"]) for row in rows} == {("bfloat16", 1.0), ("int8_scaled", 0.0)} and "text" not in rows[0]
+    assert [row["dtype"] for row in rows[:8:2]] == ["bfloat16", "bfloat16", "int8_scaled", "int8_scaled"] and not list(tmp_path.iterdir())
+
+
+def test_the_int8_job_runs_each_run_once_and_stops_after_a_failure(tmp_path, monkeypatch):
+    job = _module("int8_job", EVIDENCE_DIR / "int8_job.py")
+    commands = []
+
+    class Node:
+        def __init__(self, wheel, local, label):
+            self.python, self.local, self.log, self.versions, self.gpu = "python", local, local / "job.log", {}, "test"
+            self.log.write_text("log")
+
+        def run(self, command, item):
+            commands.append(command)
+            if item.get("name") == "bad":
+                raise RuntimeError("no memory")
+            if "--output" in command:
+                Path(command[command.index("--output") + 1]).write_bytes(b"rows")
+
+    monkeypatch.setattr(job, "Node", Node)
+    monkeypatch.setattr(job.subprocess, "check_output", lambda *_args, **_options: "5.12.1\n")
+    files = {}
+    for name in ("cachet.whl", "int8_quality.py", "table.f32", "in.jsonl"):
+        (tmp_path / name).write_text(name)
+        files[name] = f"{tmp_path / name}={hashlib.sha256(name.encode()).hexdigest()}"
+    volume = tmp_path / "volume"
+
+    def main(label, *arguments):
+        return job.main(["--run-label", label, "--output-dir", str(volume / label), "--wheel", files["cachet.whl"], "--local-root", str(tmp_path / "node"), *arguments])
+
+    monkeypatch.setattr(job, "calibrate", lambda node, items, out: (out / "table.f32").write_text(items[0]["dataset"]))
+    assert main("table", "--calibrate", json.dumps({"dataset": "hotpotqa"})) == 0 and (volume / "table" / "table.f32").read_text() == "hotpotqa"
+    quality = ("--script", files["int8_quality.py"], "--table", files["table.f32"])
+    runs = {name: ("--run", json.dumps({"name": name, "dataset": "hotpotqa", "input": files["in.jsonl"], "methods": "kv_packet", "end": 5})) for name in ("a", "bad", "later")}
+    assert main("q", *quality, *runs["a"]) == 0
+    assert (volume / "q" / "a" / "rows.jsonl").read_bytes() == b"rows" and commands[-1][-2:] == ["--end", "5"] and "--served-revision" in commands[-1]
+    with pytest.raises(RuntimeError, match="no memory"):
+        main("q", *quality, *runs["a"], *runs["bad"], *runs["later"])
+    assert len(commands) == 2 and not (volume / "q" / "later").exists()
+    with pytest.raises(SystemExit, match="q not started: q failed: RuntimeError: no memory"):
+        main("q", *quality, *runs["later"])
+    with pytest.raises(SystemExit):
+        main("both", *quality, *runs["a"], "--calibrate", "{}")

@@ -107,6 +107,28 @@ L40S with 8 readers. The loader ran alone, without vLLM:
 
 [`loader-profile.json`](loader-profile.json) holds every timed job.
 
+## Amendments Before Any Serving Run (2026-12-23)
+
+The rules are unchanged. The profile and the code settled what steps 2 and 3 run:
+
+- **A pinned-memory cache is not built,** since the profile shows nothing to gain.
+- **int8 uses one scale table for the model,** not one per payload: one scale per layer, key or
+  value, head, and channel. A document's stored bytes then do not depend on its neighbours. On
+  30 held-out documents the table's error was 0.7% of the keys and 1.2% of the values, against
+  0.5% and 0.7% with a table per document. The table covers Vanilla KV's and KV Packet's
+  payloads and is calibrated on training-split documents outside the development set
+  ([`int8_job.py`](int8_job.py)). Its digest is added to the plan before any quality run.
+- **int8's quality check** ([`int8_quality.py`](int8_quality.py)) runs on `g6e.8xlarge` too,
+  because one process holds both the generator's and vLLM's copy of the model. On the
+  one-document NIAH prompts it serves Vanilla KV and KV Packet: InfoFlow KV recomputes nothing
+  there and Attuner has no adapter for them, so both serve Vanilla KV's bytes.
+- **Two jobs compare the loaders,** on the HotpotQA and MuSiQue 16K inputs. Each runs the
+  release benchmark four times from disk and four times from host memory on one node: today's
+  loader, then with BLAKE3, then with BLAKE3 and int8, then also with the faster cold-read
+  check. The second job runs them in the opposite order. A change is compared with the last
+  adopted loader before it.
+- **The faster payload generator** serves every run of this phase. It writes the same bytes.
+
 ## Run Notes
 
 - **The profile's first job (2026-12-23) failed in set-up, before any timing.** It passed the
