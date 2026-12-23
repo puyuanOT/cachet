@@ -78,7 +78,7 @@ published whatever it shows.
   handoff command a generator version of its own, and Cachet refuses to write artifacts whose
   stated version is not the generator's. The script now passes the real version, and was run
   end to end on a CPU with a tiny model before the one rerun the rules allow. That attempt and
-  one automatic retry, which the stop marker ended, used 0.37 GPU-hours.
+  two automatic retries, which the stop marker ended, used 0.41 GPU-hours.
 
 ## Execution
 
