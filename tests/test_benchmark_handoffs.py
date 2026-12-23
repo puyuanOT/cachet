@@ -793,6 +793,14 @@ def test_generate_benchmark_handoff_bundles_records_payload_chunk_checksums_only
             require_artifact_contract=False,
             payload_chunk_checksums=True,
         )
+    with pytest.raises(ValueError, match="payload_chunk_digest requires payload_chunk_checksums"):
+        generate_benchmark_handoff_bundles(
+            input_path,
+            output_dir=tmp_path / "bundles",
+            generator=AlignedGenerator(),
+            layout=toy_one_byte_layout(),
+            payload_chunk_digest="blake3",
+        )
     with pytest.raises(TypeError, match="payload_chunk_checksums must be a boolean"):
         generate_benchmark_handoff_bundles(
             input_path,

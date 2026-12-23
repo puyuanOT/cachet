@@ -1778,6 +1778,7 @@ class DocumentKVNativeProvider:
                     whole_payload=self._partial_load_fraction >= 1.0,
                 )
                 checksum_scans = stats["chunks"]
+                cold_load["chunk_digest"] = sidecar.chunk_digest
             io.join_current_stream()
             read_phase_ns = time.perf_counter_ns() - started_ns
             cold_load.update(stats)
@@ -2071,6 +2072,7 @@ class DocumentKVNativeProvider:
                 cold_load={
                     "strategy": "layerwise",
                     "readers": self._cold_load_readers,
+                    "chunk_digest": item.sidecar.chunk_digest,
                     "page_cache_ns": context.page_cache_ns,
                     **item.stats,
                     **job_telemetry,

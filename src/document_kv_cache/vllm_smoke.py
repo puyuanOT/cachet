@@ -71,7 +71,11 @@ from document_kv_cache.engine_adapters import (
     validate_engine_adapter_request_record,
 )
 from document_kv_cache.engine_probe import _validate_local_payload_uri
-from document_kv_cache.engine_protocol import kv_payload_axis_order_from_value
+from document_kv_cache.engine_protocol import (
+    PAYLOAD_CHUNK_DIGESTS,
+    kv_payload_axis_order_from_value,
+    validate_payload_chunk_digest,
+)
 from document_kv_cache.artifact_identity import method_config_digest as compute_method_config_digest
 from document_kv_cache.attuner import (
     CACHET_ATTUNER_CHECKPOINT_ENV,
@@ -348,6 +352,7 @@ class VLLMReleaseBenchmarkConfig:
     limit_per_dataset: int = RELEASE_LIMIT_PER_DATASET
     warmups: int = 1
     cold_load_strategy: str = RELEASE_COLD_LOAD_STRATEGY
+    chunk_digest: str = "sha256"
     cold_load_readers: int | None = None
     method_config_digest: str = ""
     kv_packet_adapter_path: str = ""
@@ -387,6 +392,9 @@ class VLLMReleaseBenchmarkConfig:
             raise ValueError("release warmups must be a non-negative integer")
         if self.cold_load_strategy not in COLD_LOAD_STRATEGIES:
             raise ValueError(f"release cold_load_strategy must be one of {', '.join(COLD_LOAD_STRATEGIES)}")
+        validate_payload_chunk_digest(self.chunk_digest)
+        if self.chunk_digest != "sha256" and self.cold_load_sidecars is None:
+            raise ValueError("release chunk_digest applies only to the parallel and layerwise strategies")
         if self.cold_load_readers is not None:
             if type(self.cold_load_readers) is not int or self.cold_load_readers <= 0:
                 raise ValueError("release cold_load_readers must be a positive integer")
@@ -524,6 +532,8 @@ class VLLMReleaseBenchmarkConfig:
             metadata["input_tokens_target"] = self.input_tokens_target
         if self.payload_residency != "cold":
             metadata["payload_residency"] = self.payload_residency
+        if self.chunk_digest != "sha256":
+            metadata["chunk_digest"] = self.chunk_digest
         return metadata
 
 
@@ -1150,6 +1160,7 @@ def build_release_benchmark_plan_config(
         benchmark_handoff_cache_method=release.cache_method,
         benchmark_handoff_segment_per_document=True,
         benchmark_handoff_payload_chunk_checksums=True,
+        benchmark_handoff_payload_chunk_digest=release.chunk_digest,
         benchmark_handoff_cold_load_sidecars=release.cold_load_sidecars,
         benchmark_handoff_generator_version=generator_version,
     )
@@ -2651,6 +2662,8 @@ def release_cold_load_strategy_issues(
             issues.append(f"{record.get('request_id')} loaded with {strategy}")
         elif readers is not None and cold_load.get("readers") != readers:
             issues.append(f"{record.get('request_id')} loaded with {cold_load.get('readers')} readers")
+        elif release.cold_load_sidecars is not None and cold_load.get("chunk_digest", "sha256") != release.chunk_digest:
+            issues.append(f"{record.get('request_id')} verified {cold_load.get('chunk_digest', 'sha256')} chunk digests")
     return issues
 
 
@@ -2984,6 +2997,12 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         ),
     )
     parser.add_argument(
+        "--release-chunk-digest",
+        choices=PAYLOAD_CHUNK_DIGESTS,
+        default="sha256",
+        help="Hash that parallel and layerwise loads verify each payload chunk with (default sha256).",
+    )
+    parser.add_argument(
         "--release-request-parallelism",
         type=_parse_request_parallelism,
         default=(1,),
@@ -3047,6 +3066,7 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         warmups=args.release_warmups,
         cold_load_strategy=args.release_cold_load_strategy,
         cold_load_readers=args.release_cold_load_readers,
+        chunk_digest=args.release_chunk_digest,
         method_config_digest=args.release_method_config_digest,
         kv_packet_adapter_path=args.release_kv_packet_adapter_path,
         kv_packet_adapter_sha256=args.release_kv_packet_adapter_sha256,

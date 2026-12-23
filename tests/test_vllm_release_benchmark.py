@@ -25,7 +25,7 @@ from document_kv_cache._benchmark_cli import merge_isolated_main
 from document_kv_cache._hardware_targets import validate_gpu_fingerprint_for_hardware_target
 from document_kv_cache import attuner as attuner_module
 from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, AdapterIdentity, ArtifactIdentity, method_config_digest
-from document_kv_cache.benchmark_plan import ISOLATED_ARM_COMMAND_PREFIX, ISOLATED_ARM_MERGE_COMMAND
+from document_kv_cache.benchmark_plan import ISOLATED_ARM_COMMAND_PREFIX, ISOLATED_ARM_MERGE_COMMAND, build_v1_benchmark_plan
 from document_kv_cache.benchmarks import (
     BASELINE_PREFILL_ARM,
     CACHE_REUSE_ARM,
@@ -1520,6 +1520,27 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
     }
     metadata = release.to_metadata()
     assert (metadata["cold_load_strategy"], metadata["cold_load_readers"]) == (strategy, effective_readers)
+    assert plan_config.benchmark_handoff_payload_chunk_digest == "sha256" and "chunk_digest" not in metadata
+
+
+def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp_path):
+    config = _release_config(tmp_path, chunk_digest="blake3")
+    release = config.release_benchmark
+    plan_config = build_release_benchmark_plan_config(
+        config, engine_version="0.30.0", generator_version="5.24.0", package_revisions=("vllm=0.30.0",), hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run", runtime_version="databricks-runtime-16.4", serving_platform="databricks",
+    )
+    plan = build_v1_benchmark_plan(plan_config)
+    generate = [command for command in plan.commands if command.name.startswith("generate-")]
+    assert generate and all(command.argv[command.argv.index("--payload-chunk-digest") + 1] == "blake3" for command in generate)
+    assert release.to_metadata()["chunk_digest"] == "blake3"
+
+    telemetry = tmp_path / "telemetry.jsonl"
+    telemetry.write_text("".join(
+        json.dumps({"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "success": True, "request_id": name, "cold_load": {"strategy": "layerwise", "readers": 8, **digest}}) + "\n"
+        for name, digest in (("ok", {"chunk_digest": "blake3"}), ("older", {}))
+    ), encoding="utf-8")
+    assert release_cold_load_strategy_issues(release, telemetry) == ["older verified sha256 chunk digests"]
 
 
 @pytest.mark.parametrize(
@@ -1530,6 +1551,8 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
         ({"cold_load_strategy": "split", "cold_load_readers": 8}, "applies only to the pipelined, parallel and"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": 0}, "cold_load_readers must be a positive integer"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": True}, "cold_load_readers must be a positive integer"),
+        ({"chunk_digest": "md5"}, "chunk digest must be one of sha256, blake3"),
+        ({"cold_load_strategy": "serial", "chunk_digest": "blake3"}, "applies only to the parallel and layerwise"),
     ),
 )
 def test_release_config_validates_the_cold_load_strategy(tmp_path, options, message):

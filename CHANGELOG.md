@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Cold loads can verify payload chunks with BLAKE3 instead of SHA-256:
+  `cachet-benchmark-handoff-bundles --payload-chunk-digest blake3`, or
+  `--release-chunk-digest blake3` for the vLLM release benchmark. The handoff's
+  `payload_chunk_checksum` gains `chunk_digest`, and its sidecar uses schema
+  `cachet.cold_load_sidecar.v3`. SHA-256 stays the default, and its handoffs and
+  sidecars are unchanged. BLAKE3 needs the `blake3` package, which vLLM installs.
 - InfoFlow KV (arXiv 2603.05353) and CacheBlend (arXiv 2405.16444) are runnable
   methods for vLLM; see `docs/infoflow-kv.md`. Both store Vanilla KV's bytes and,
   per request, recompute 15% of the cached tokens with full context, overwriting

@@ -44,11 +44,13 @@ from document_kv_cache.benchmarks import (
     validate_v1_dataset,
 )
 from document_kv_cache.engine_protocol import (
+    PAYLOAD_CHUNK_DIGESTS,
     KVKeyPositionEncoding,
     KVLayout,
     KVPayloadAxisOrder,
     KVStorageLayout,
     kv_payload_axis_order_from_value,
+    validate_payload_chunk_digest,
 )
 from document_kv_cache.engine_adapters import (
     EngineAdapterSpec,
@@ -477,6 +479,7 @@ def generate_benchmark_handoff_bundles(
     prefix: str = BENCHMARK_CACHE_ARTIFACT_PREFIX,
     segment_per_document: bool = False,
     payload_chunk_checksums: bool = False,
+    payload_chunk_digest: str = "sha256",
     disk_root: str | Path | None = None,
     uc_volume_root: str | Path | None = None,
     require_artifact_contract: bool = True,
@@ -496,7 +499,8 @@ def generate_benchmark_handoff_bundles(
     single monolithic prefix chunk (single-document examples are unchanged).
 
     With ``payload_chunk_checksums`` each vLLM handoff records the
-    ``payload_chunk_checksum`` that the ``parallel`` and ``layerwise`` cold-load
+    ``payload_chunk_checksum``, over ``payload_chunk_digest`` digests (``sha256`` or
+    ``blake3``), that the ``parallel`` and ``layerwise`` cold-load
     strategies verify their sidecars against.
 
     Each row's cached prefix comes from its scorer's prompt, using the Quality v2
@@ -508,6 +512,9 @@ def generate_benchmark_handoff_bundles(
         raise TypeError("segment_per_document must be a boolean")
     if type(payload_chunk_checksums) is not bool:
         raise TypeError("payload_chunk_checksums must be a boolean")
+    validate_payload_chunk_digest(payload_chunk_digest)
+    if payload_chunk_digest != "sha256" and not payload_chunk_checksums:
+        raise ValueError("payload_chunk_digest requires payload_chunk_checksums")
     if scorer_registry is None:
         scorer_registry = quality_v2_scorer_registry()
     if not isinstance(scorer_registry, DatasetScorerRegistry):
@@ -810,6 +817,7 @@ def generate_benchmark_handoff_bundles(
                         total_tokens=handle.total_tokens,
                         num_layers=handle.layout.num_layers,
                         bytes_per_token=handle.layout.bytes_per_token,
+                        chunk_digest=payload_chunk_digest,
                     ),
                 ),
             )
@@ -1173,6 +1181,12 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
             "layerwise cold-load strategies require to verify their sidecars."
         ),
     )
+    parser.add_argument(
+        "--payload-chunk-digest",
+        choices=PAYLOAD_CHUNK_DIGESTS,
+        default="sha256",
+        help="Hash of each payload chunk. blake3 costs the loader less CPU time and needs the blake3 package.",
+    )
     parser.add_argument("--disk-root", help="Optional disk root for relative kvpack shard URIs.")
     parser.add_argument("--uc-volume-root", help="Optional UC Volume root for relative kvpack shard URIs.")
     parser.add_argument(
@@ -1237,6 +1251,7 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
             prefix=args.prefix,
             segment_per_document=args.segment_per_document,
             payload_chunk_checksums=args.payload_chunk_checksums,
+            payload_chunk_digest=args.payload_chunk_digest,
             disk_root=args.disk_root,
             uc_volume_root=args.uc_volume_root,
             require_artifact_contract=not args.allow_uncontracted_artifact,
