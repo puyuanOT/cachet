@@ -72,6 +72,14 @@ Intervals are 95% percentile intervals from 10,000 paired bootstrap resamples wi
 20261224. Latency intervals resample jobs, then examples within each job. Every result is
 published whatever it shows.
 
+## Run Notes
+
+- **The profile's first job (2026-12-23) failed in set-up, before any timing.** It passed the
+  handoff command a generator version of its own, and Cachet refuses to write artifacts whose
+  stated version is not the generator's. The script now passes the real version, and was run
+  end to end on a CPU with a tiny model before the one rerun the rules allow. That attempt and
+  one automatic retry, which the stop marker ended, used 0.37 GPU-hours.
+
 ## Execution
 
 - **Nodes.** On-demand `g6e.8xlarge` (one L40S) for timing and `g6.8xlarge` (one L4) for quality,

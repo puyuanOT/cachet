@@ -93,9 +93,10 @@ def test_int8_bytes_are_scaled_back_before_injection(profile, small, monkeypatch
 
 
 def test_the_generator_profile_runs_the_release_commands(profile, tmp_path):
-    handoffs, sidecars = profile.generator_commands("python", tmp_path / "in.jsonl", tmp_path, tmp_path / "p.prof")
+    handoffs, sidecars = profile.generator_commands("python", tmp_path / "in.jsonl", tmp_path, tmp_path / "p.prof", generator_version="5.12.1")
     assert handoffs[1:5] == ["-m", "cProfile", "-o", str(tmp_path / "p.prof")] and "document_kv_cache.benchmark_handoff_bundles" in handoffs
     assert {"--segment-per-document", "--payload-chunk-checksums"} <= set(handoffs) and handoffs[handoffs.index("--output-manifest-json") + 1] == sidecars[sidecars.index("--manifest") + 1]
+    assert handoffs[handoffs.index("--generator-version") + 1] == "5.12.1"
     import cProfile
 
     cProfile.runctx("sorted(range(1000))", {}, {}, str(tmp_path / "stats"))

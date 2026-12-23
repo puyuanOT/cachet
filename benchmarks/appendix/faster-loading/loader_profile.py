@@ -25,6 +25,7 @@ import ctypes
 import dataclasses
 import gc
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -277,7 +278,7 @@ def profile_parts(probe: Any, torch: Any, loader: Any, payloads: dict[str, list[
     return {"hashing": hashing, "injection": injection, "cache_state_check": checks}
 
 
-def generator_commands(python: str, source: Path, work: Path, stats: Path | None) -> list[list[str]]:
+def generator_commands(python: str, source: Path, work: Path, stats: Path | None, *, generator_version: str) -> list[list[str]]:
     """The release benchmark's handoff command and sidecar command, the first optionally profiled."""
 
     manifest = work / "manifest.json"
@@ -287,7 +288,7 @@ def generator_commands(python: str, source: Path, work: Path, stats: Path | None
             "--output-dir", str(work), "--shard-uri", str(work / "shard.kvpack"), "--output-manifest-json", str(manifest),
             "--generator-factory", "document_kv_cache.transformers_generator:build_pre_rope_transformers_kv_chunk_generator", "--backend", "vllm", "--model-id", "qwen3:4b-instruct",
             "--artifact-identity-output-json", str(work / "identity.json"), "--model-revision", REVISION, "--tokenizer-id", MODEL, "--tokenizer-revision", REVISION,
-            "--generator-version", "profile", "--cache-method", "vanilla_prefill", "--segment-per-document", "--payload-chunk-checksums", "--dtype", "bfloat16",
+            "--generator-version", generator_version, "--cache-method", "vanilla_prefill", "--segment-per-document", "--payload-chunk-checksums", "--dtype", "bfloat16",
         ],
         [python, "-m", "vllm_kv_injection.cold_load", "--manifest", str(manifest), "--summary-json", str(work / "sidecars.json")],
     ]
@@ -315,13 +316,15 @@ def profile_generator(source: Path, examples: int, work: Path) -> dict[str, Any]
         **os.environ, "CACHET_TRANSFORMERS_MODEL_ID": MODEL, "CACHET_TRANSFORMERS_MODEL_REVISION": REVISION, "CACHET_TRANSFORMERS_TOKENIZER_ID": MODEL,
         "CACHET_TRANSFORMERS_TOKENIZER_REVISION": REVISION, "CACHET_TRANSFORMERS_DEVICE": "cuda", "CACHET_TRANSFORMERS_TORCH_DTYPE": "bfloat16",
     }
+    # The generator refuses to write artifacts under any version but its own, which is Transformers'.
+    version = importlib.metadata.version("transformers")
     out: dict[str, Any] = {"examples": len(lines)}
     # The first run also downloads the model, so its time is not reported.
     for name, stats in (("download", None), ("plain", None), ("profiled", work / "generator.prof")):
         directory = work / name
         directory.mkdir()
         elapsed = []
-        for command in generator_commands(sys.executable, work / "examples.jsonl", directory, stats):
+        for command in generator_commands(sys.executable, work / "examples.jsonl", directory, stats, generator_version=version):
             started = time.perf_counter()
             subprocess.run(command, env=env, check=True)
             elapsed.append(round(time.perf_counter() - started, 3))
