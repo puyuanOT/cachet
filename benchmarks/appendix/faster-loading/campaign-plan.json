@@ -1,0 +1,98 @@
+{
+ "record_type": "cachet.faster_loading.campaign_plan.v1",
+ "budget": {
+  "workload": "faster-loading",
+  "cap_gpu_hours": 45,
+  "projection_stop_gpu_hours": 36,
+  "expected_gpu_hours": 26
+ },
+ "bootstrap": {
+  "resamples": 10000,
+  "seed": 20261224,
+  "interval": "percentile 2.5 and 97.5",
+  "unit": "job, then example within job; example for quality"
+ },
+ "adoption_rule": {
+  "metric": "median TTFT, old loader over new",
+  "min_ttft_ratio": 1.1,
+  "at_concurrency_any_of": [
+   1,
+   4
+  ],
+  "interval_above": 1.0,
+  "max_slowdown": 0.03,
+  "cells_concurrency": [
+   1,
+   2,
+   4
+  ]
+ },
+ "lossless_rule": [
+  "same bytes in GPU memory as the old loader",
+  "any flipped byte is rejected"
+ ],
+ "int8_quality_rule": {
+  "max_drop": 0.02,
+  "judged_by": "lower end of the paired 95% interval",
+  "methods": [
+   "vanilla_prefill",
+   "kv_packet",
+   "attuner",
+   "infoflow_kv"
+  ],
+  "development_examples": {
+   "hotpotqa": 1000,
+   "musique": 1000
+  },
+  "new_niah_prompts": 300
+ },
+ "changes_in_order": [
+  "blake3_chunk_digests",
+  "int8_payloads",
+  "pinned_memory_cache",
+  "cold_read_check_off_request_path"
+ ],
+ "profile": {
+  "script": "loader_profile.py",
+  "probe": "vllm-0300-l40s-cold-load-probe/cold_load_probe.py",
+  "probe_sha256": "9852dbf9d92bc3b7b0a7593eb08917d315de0b815bb155bb74bbad6656dc437e",
+  "generator_input_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc",
+  "generator_examples": 40,
+  "repeats": 6
+ },
+ "latency": {
+  "methods": [
+   "vanilla_prefill",
+   "kv_packet",
+   "attuner",
+   "infoflow_kv"
+  ],
+  "context_tokens": 16384,
+  "concurrency": [
+   1,
+   2,
+   4
+  ],
+  "examples": 32,
+  "repeats": 2,
+  "forced_output_tokens": 256,
+  "inputs_sha256": {
+   "hotpotqa-16384.jsonl": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+   "musique-16384.jsonl": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd",
+   "niah-16384.jsonl": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17",
+   "biography-16384.jsonl": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94"
+  },
+  "change_jobs_inputs": [
+   "hotpotqa-16384.jsonl",
+   "musique-16384.jsonl"
+  ]
+ },
+ "execution": {
+  "latency_node_type": "g6e.8xlarge",
+  "quality_node_type": "g6.8xlarge",
+  "max_on_demand_nodes": 6,
+  "capacity_retries": 3,
+  "capacity_retry_interval_minutes": 15,
+  "serving": "as in final-method-comparison: vLLM 0.30.0, layerwise loads with 8 readers, 0.70 GPU memory utilization"
+ }
+}

@@ -1,0 +1,120 @@
+"""Tests of the loader profile that Phase B's changes are chosen from."""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+APPENDIX = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix"
+EVIDENCE_DIR = APPENDIX / "faster-loading"
+PLAN = json.loads((EVIDENCE_DIR / "campaign-plan.json").read_text(encoding="utf-8"))
+
+
+def _module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def profile():
+    return _module("loader_profile", EVIDENCE_DIR / "loader_profile.py")
+
+
+@pytest.fixture
+def small(profile, tmp_path, monkeypatch):
+    """The probe with a tiny layout on the CPU, and BLAKE3 stubbed because it is not a test dependency."""
+
+    torch = pytest.importorskip("torch")
+    probe = _module("cold_load_probe", APPENDIX / "vllm-0300-l40s-cold-load-probe" / "cold_load_probe.py")
+    monkeypatch.setattr(probe, "Layout", functools.partial(probe.Layout, total_tokens=640, num_layers=3, kv_heads=2, head_dim=8))
+    monkeypatch.setattr(profile, "READERS", (2,))
+    monkeypatch.setitem(sys.modules, "blake3", SimpleNamespace(blake3=hashlib.sha3_256))
+    layout, half = probe.Layout(), probe.Layout(head_dim=4)
+    payloads = {"bfloat16": probe.write_payloads(tmp_path / "bf16", layout, 3), "int8": probe.write_payloads(tmp_path / "int8", half, 3)}
+    return SimpleNamespace(torch=torch, probe=probe, loader=probe.Loader(torch, torch.device("cpu"), layout), payloads=payloads)
+
+
+def test_the_profile_times_every_variant_on_the_same_tokens(profile, small, monkeypatch):
+    # The page cache cannot be controlled on every test host.
+    monkeypatch.setattr(small.probe, "make_cold", lambda paths: None)
+    monkeypatch.setattr(small.probe, "make_warm", lambda paths: None)
+    loads = profile.profile_loads(small.probe, small.torch, small.loader, small.payloads, repeats=2, slot_bytes=1 << 16)
+    assert len(loads) == 2 * 1 * 6 * 4
+    bytes_of = {(job["dtype"], job["loads"]): job["bytes"] for job in loads}
+    assert bytes_of["bfloat16", 1] == small.payloads["bfloat16"][0].sidecar.payload_bytes == 2 * bytes_of["int8", 1]
+    assert bytes_of["bfloat16", 3] == 3 * bytes_of["bfloat16", 1]
+    pinned = profile.profile_pinned(small.probe, small.torch, small.loader, small.payloads, repeats=1)
+    assert [(run["dtype"], run["loads"], run["bytes"]) for run in pinned] == [(dtype, count, bytes_of[dtype, count]) for dtype in profile.DTYPES for count in (1, 3)]
+    parts = profile.profile_parts(small.probe, small.torch, small.loader, small.payloads, repeats=1, hashed_bytes=4 << 20)
+    summary = profile.summarize({"loads": loads, "pinned": pinned, "parts": parts})
+    assert len(summary["load_job_s"]) == 24 and set(summary["injection_s"]) == set(profile.DTYPES)
+
+
+def test_each_checksum_variant_still_rejects_other_bytes(profile, small):
+    from vllm_kv_injection import cold_load
+
+    io = cold_load.ColdLoadIO(device=small.loader.device, readers=2, slot_bytes=1 << 16)
+    injections = profile.make_injections(small.probe, small.torch, small.loader, "bfloat16")
+    payload = small.payloads["bfloat16"][0]
+    other = profile.with_checksum(payload, "blake3")
+    with profile.loader_checksum("blake3"):
+        profile.run_job(small.torch, small.loader, io, [other], injections)
+        with pytest.raises(RuntimeError, match="failed"):
+            profile.run_job(small.torch, small.loader, io, [payload], injections)
+    assert cold_load.hashlib is hashlib
+    data = bytearray(payload.shadow.read_bytes())
+    data[1234] ^= 1
+    payload.shadow.write_bytes(data)
+    for checksum, chosen in (("sha256", payload), ("blake3", other)):
+        with profile.loader_checksum(checksum), pytest.raises(RuntimeError, match="failed"):
+            profile.run_job(small.torch, small.loader, io, [chosen], injections)
+    io.executor.shutdown(wait=True)
+
+
+def test_int8_bytes_are_scaled_back_before_injection(profile, small, monkeypatch):
+    torch, seen = small.torch, []
+    monkeypatch.setattr(small.probe, "make_inject", lambda *_args: lambda layer, layer_bytes: seen.append((layer, layer_bytes)))
+    inject = profile.make_injections(small.probe, torch, small.loader, "int8")[0]
+    values = torch.arange(640 * 2 * 2 * 8, dtype=torch.int64).remainder(200).sub(100).to(torch.int8)
+    inject(1, values.view(torch.uint8))
+    (layer, decoded), = seen
+    assert layer == 1 and torch.allclose(decoded.view(torch.bfloat16).float(), values.float() * 0.01, atol=0.01)
+
+
+def test_the_generator_profile_runs_the_release_commands(profile, tmp_path):
+    handoffs, sidecars = profile.generator_commands("python", tmp_path / "in.jsonl", tmp_path, tmp_path / "p.prof")
+    assert handoffs[1:5] == ["-m", "cProfile", "-o", str(tmp_path / "p.prof")] and "document_kv_cache.benchmark_handoff_bundles" in handoffs
+    assert {"--segment-per-document", "--payload-chunk-checksums"} <= set(handoffs) and handoffs[handoffs.index("--output-manifest-json") + 1] == sidecars[sidecars.index("--manifest") + 1]
+    import cProfile
+
+    cProfile.runctx("sorted(range(1000))", {}, {}, str(tmp_path / "stats"))
+    assert any("sorted" in row["function"] and row["calls"] == 1 for row in profile.functions(tmp_path / "stats"))
+
+
+def test_the_readme_states_the_plans_rules():
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    rule, budget = PLAN["adoption_rule"], PLAN["budget"]
+    assert (rule["min_ttft_ratio"], rule["max_slowdown"]) == (1.10, 0.03) and (budget["cap_gpu_hours"], budget["projection_stop_gpu_hours"]) == (45, 36)
+    for phrase in (
+        "at least 10% faster", "more than 3% slower", "drops by more than 0.02", "capped at 45 GPU-hours", "passes 36", "10,000 paired bootstrap resamples", "seed 20261224",
+        "2,000 development examples", "300 newly built NIAH prompts", "at most six nodes at once",
+    ):
+        assert phrase in readme, phrase
+
+
+def test_the_plan_pins_the_inputs_it_reuses():
+    final = json.loads((APPENDIX / "final-method-comparison" / "campaign-plan.json").read_text(encoding="utf-8"))
+    published = {job["input_file"]: job["input_sha256"] for job in final["latency"]["jobs"]}
+    assert PLAN["latency"]["inputs_sha256"] == {name: published[name] for name in PLAN["latency"]["inputs_sha256"]} and len(PLAN["latency"]["inputs_sha256"]) == 4
+    assert PLAN["profile"]["probe_sha256"] == hashlib.sha256((APPENDIX / "vllm-0300-l40s-cold-load-probe" / "cold_load_probe.py").read_bytes()).hexdigest()
