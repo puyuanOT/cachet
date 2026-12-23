@@ -1523,6 +1523,24 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
     assert plan_config.benchmark_handoff_payload_chunk_digest == "sha256" and "chunk_digest" not in metadata
 
 
+def test_release_scale_table_makes_every_side_use_one_byte_kv(tmp_path):
+    digest = "a" * 64
+    config = _release_config(tmp_path, kv_scale_table="dbfs:/Volumes/c/s/v/table.f32", kv_scale_table_sha256=digest)
+    release = config.release_benchmark
+    plan_config = build_release_benchmark_plan_config(
+        config, engine_version="0.30.0", generator_version="5.24.0", package_revisions=("vllm=0.30.0",), hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run", runtime_version="databricks-runtime-16.4", serving_platform="databricks",
+    )
+    assert (plan_config.model_dtype, plan_config.benchmark_handoff_dtype, plan_config.runtime_kv_dtype) == ("bfloat16", "int8_scaled", "int8_scaled")
+    assert plan_config.layout_version == f"qwen3-v1+int8:{digest}"
+    server, generator = release_server_env(release), vllm_smoke.release_generator_env(config)
+    assert server["CACHET_KV_SCALE_TABLE"] == generator["CACHET_KV_SCALE_TABLE"] == "/dbfs/Volumes/c/s/v/table.f32"
+    assert generator["CACHET_TRANSFORMERS_TORCH_DTYPE"] == "bfloat16"
+    assert release.to_metadata()["kv_scale_table"] == {"path": "dbfs:/Volumes/c/s/v/table.f32", "sha256": digest}
+    further = VLLMReleaseBenchmarkConfig.further_arm(release, {"cache_method": "infoflow_kv"})
+    assert further.handoff_layout == release.handoff_layout and further.handoff_layout.bytes_per_token * 2 == 147456
+
+
 def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp_path):
     config = _release_config(tmp_path, chunk_digest="blake3")
     release = config.release_benchmark
@@ -1552,6 +1570,8 @@ def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp
         ({"cold_load_strategy": "layerwise", "cold_load_readers": 0}, "cold_load_readers must be a positive integer"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": True}, "cold_load_readers must be a positive integer"),
         ({"chunk_digest": "md5"}, "chunk digest must be one of sha256, blake3"),
+        ({"kv_scale_table": "/t.f32"}, "kv_scale_table and kv_scale_table_sha256 go together"),
+        ({"kv_scale_table": "/t.f32", "kv_scale_table_sha256": "x"}, "kv_scale_table_sha256 must be a SHA-256"),
         ({"cold_load_strategy": "serial", "chunk_digest": "blake3"}, "applies only to the parallel and layerwise"),
     ),
 )

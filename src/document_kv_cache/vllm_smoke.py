@@ -73,6 +73,8 @@ from document_kv_cache.engine_adapters import (
 from document_kv_cache.engine_probe import _validate_local_payload_uri
 from document_kv_cache.engine_protocol import (
     PAYLOAD_CHUNK_DIGESTS,
+    SCALED_INT8_DTYPE,
+    KVLayout,
     kv_payload_axis_order_from_value,
     validate_payload_chunk_digest,
 )
@@ -82,6 +84,7 @@ from document_kv_cache.attuner import (
     CACHET_ATTUNER_CHECKPOINT_SHA256_ENV,
     verify_reader_adapter_checkpoint,
 )
+from document_kv_cache.kv_scale_table import KV_SCALE_TABLE_ENV
 from document_kv_cache.kv_packet import (
     CACHET_KV_PACKET_ADAPTER_PATH_ENV,
     CACHET_KV_PACKET_ADAPTER_SHA256_ENV,
@@ -353,6 +356,8 @@ class VLLMReleaseBenchmarkConfig:
     warmups: int = 1
     cold_load_strategy: str = RELEASE_COLD_LOAD_STRATEGY
     chunk_digest: str = "sha256"
+    kv_scale_table: str = ""
+    kv_scale_table_sha256: str = ""
     cold_load_readers: int | None = None
     method_config_digest: str = ""
     kv_packet_adapter_path: str = ""
@@ -395,6 +400,10 @@ class VLLMReleaseBenchmarkConfig:
         validate_payload_chunk_digest(self.chunk_digest)
         if self.chunk_digest != "sha256" and self.cold_load_sidecars is None:
             raise ValueError("release chunk_digest applies only to the parallel and layerwise strategies")
+        if bool(self.kv_scale_table) != bool(self.kv_scale_table_sha256):
+            raise ValueError("release kv_scale_table and kv_scale_table_sha256 go together")
+        if self.kv_scale_table_sha256 and not _is_sha256_hex(self.kv_scale_table_sha256):
+            raise ValueError("release kv_scale_table_sha256 must be a SHA-256 hex digest")
         if self.cold_load_readers is not None:
             if type(self.cold_load_readers) is not int or self.cold_load_readers <= 0:
                 raise ValueError("release cold_load_readers must be a positive integer")
@@ -461,6 +470,23 @@ class VLLMReleaseBenchmarkConfig:
     @property
     def recomputes_selectively(self) -> bool:
         return self.cache_method in RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES
+
+    @property
+    def handoff_layout(self) -> KVLayout:
+        """The layout of generated payloads: bf16, or one byte per number with a scale table."""
+
+        layout = layout_for_model(SERVED_MODEL_NAME, dtype=RELEASE_HANDOFF_DTYPE)
+        if not self.kv_scale_table:
+            return layout
+        return layout_for_model(
+            SERVED_MODEL_NAME,
+            dtype=SCALED_INT8_DTYPE,
+            layout_version=f"{layout.layout_version}+int8:{self.kv_scale_table_sha256}",
+        )
+
+    @property
+    def scale_table_env(self) -> dict[str, str]:
+        return {KV_SCALE_TABLE_ENV: _cluster_file_path(self.kv_scale_table)} if self.kv_scale_table else {}
 
     @property
     def cold_load_sidecars(self) -> str | None:
@@ -534,6 +560,8 @@ class VLLMReleaseBenchmarkConfig:
             metadata["payload_residency"] = self.payload_residency
         if self.chunk_digest != "sha256":
             metadata["chunk_digest"] = self.chunk_digest
+        if self.kv_scale_table:
+            metadata["kv_scale_table"] = {"path": self.kv_scale_table, "sha256": self.kv_scale_table_sha256}
         return metadata
 
 
@@ -1085,7 +1113,7 @@ def build_release_benchmark_plan_config(
     """
 
     release = _required_release(config)
-    layout = layout_for_model(SERVED_MODEL_NAME, dtype=RELEASE_HANDOFF_DTYPE)
+    layout = release.handoff_layout
     cache_arm = release_cache_arm(release)
     raw_paths = parse_dataset_specs(release.raw_dataset_specs, require_all_datasets=False)
     dataset_paths = tuple(
@@ -1156,7 +1184,7 @@ def build_release_benchmark_plan_config(
         pipeline_parallel_size=1,
         benchmark_handoff_generator_factory=release.generator_factory,
         benchmark_handoff_output_dir=str(config.release_handoff_dir),
-        benchmark_handoff_dtype=RELEASE_HANDOFF_DTYPE,
+        benchmark_handoff_dtype=layout.dtype,
         benchmark_handoff_cache_method=release.cache_method,
         benchmark_handoff_segment_per_document=True,
         benchmark_handoff_payload_chunk_checksums=True,
@@ -1188,6 +1216,7 @@ def release_generator_env(config: VLLMSmokeBenchmarkConfig) -> dict[str, str]:
         "CACHET_TRANSFORMERS_TOKENIZER_REVISION": release.model_revision,
         "CACHET_TRANSFORMERS_DEVICE": "cuda",
         "CACHET_TRANSFORMERS_TORCH_DTYPE": RELEASE_HANDOFF_DTYPE,
+        **release.scale_table_env,
     }
     if release.cache_method == RELEASE_KV_PACKET_CACHE_METHOD:
         env.update(
@@ -2632,6 +2661,7 @@ def release_server_env(release: VLLMReleaseBenchmarkConfig) -> dict[str, str]:
         DOCUMENT_KV_EVICT_PAGE_CACHE_ENV: RELEASE_PAGE_CACHE_EVICTION,
         COLD_LOAD_STRATEGY_ENV: release.cold_load_strategy,
         PARTIAL_LOAD_FRACTION_ENV: "1",
+        **release.scale_table_env,
     }
     readers = release.effective_cold_load_readers
     if readers is not None:
@@ -3003,6 +3033,12 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
         help="Hash that parallel and layerwise loads verify each payload chunk with (default sha256).",
     )
     parser.add_argument(
+        "--release-kv-scale-table",
+        default="",
+        help="Store and load one-byte KV with this scale table instead of bf16 (see document_kv_cache.kv_scale_table).",
+    )
+    parser.add_argument("--release-kv-scale-table-sha256", default="", help="Expected SHA-256 of that table.")
+    parser.add_argument(
         "--release-request-parallelism",
         type=_parse_request_parallelism,
         default=(1,),
@@ -3067,6 +3103,8 @@ def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMRelease
         cold_load_strategy=args.release_cold_load_strategy,
         cold_load_readers=args.release_cold_load_readers,
         chunk_digest=args.release_chunk_digest,
+        kv_scale_table=args.release_kv_scale_table,
+        kv_scale_table_sha256=args.release_kv_scale_table_sha256,
         method_config_digest=args.release_method_config_digest,
         kv_packet_adapter_path=args.release_kv_packet_adapter_path,
         kv_packet_adapter_sha256=args.release_kv_packet_adapter_sha256,

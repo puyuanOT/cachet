@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- KV payloads can be stored in one byte per number: dtype `int8_scaled`, with one scale
+  per layer, key or value, head, and channel. All payloads of a model share a scale
+  table (`cachet.kv_scale_table` calibrates one and `CACHET_KV_SCALE_TABLE` names it),
+  whose SHA-256 is part of the layout version, so such artifacts have their own
+  identity. The vLLM provider decodes them to bf16 on the GPU. bf16 stays the default.
+  `--release-kv-scale-table` runs the vLLM release benchmark with them.
 - Generating benchmark handoffs takes much less time and writes the same bytes. A
   payload is hashed once per object instead of at every validation step
   (`EngineReadyRequest.hashed_payload`), the generator computes the next chunk while

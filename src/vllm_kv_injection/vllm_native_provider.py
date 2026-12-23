@@ -28,9 +28,12 @@ from document_kv_cache.artifact_identity import (
 from document_kv_cache.attuner import read_reader_adapter_sidecar
 from document_kv_cache.cache import ByteLRU
 from document_kv_cache.engine_protocol import (
+    SCALED_INT8_DTYPE,
     KVKeyPositionEncoding,
     PayloadChunkChecksum,
+    scale_table_sha256,
 )
+from document_kv_cache.kv_scale_table import scale_table_for_layout
 from document_kv_cache.storage import local_path
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.methods import MethodRegistry, default_method_registry
@@ -1991,7 +1994,7 @@ class DocumentKVNativeProvider:
         def inject(layer_index: int, layer_bytes: Any) -> None:
             values = layer_bytes.view(dtype).reshape(token_count, scalars_per_layer)
             for position, dst_layer in enumerate(targets.get(layer_index, ())):
-                src_layer = _reshape_layer_values(values, dst_layer, layout)
+                src_layer = _reshape_layer_values(values, dst_layer, layout, layer_index=layer_index)
                 if rope_cos_sin is not None:
                     cos, sin = rope_cos_sin
                     src_layer = _rerope_src_layer_keys(
@@ -4016,10 +4019,10 @@ def _layer_values_from_token_slice(
     start = layer_index * scalars_per_layer
     end = start + scalars_per_layer
     layer_values = device_token_slice[:, start:end]
-    return _reshape_layer_values(layer_values, dst_kv_cache_layer, layout)
+    return _reshape_layer_values(layer_values, dst_kv_cache_layer, layout, layer_index=layer_index)
 
 
-def _reshape_layer_values(layer_values: object, dst_kv_cache_layer: object, layout: object) -> object:
+def _reshape_layer_values(layer_values: Any, dst_kv_cache_layer: Any, layout: Any, *, layer_index: int) -> Any:
     token_count = int(layer_values.shape[0])
     validate_triton_packed_kv_cache_layer(dst_kv_cache_layer)
     num_kv_heads = _positive_int(
@@ -4054,6 +4057,13 @@ def _reshape_layer_values(layer_values: object, dst_kv_cache_layer: object, layo
             expected_scalars,
             layout,
         ).reshape(expected_shape)
+    scale_table = scale_table_for_layout(layout)
+    if scale_table is not None:
+        if not dst_kv_cache_layer.dtype.is_floating_point:
+            raise ValueError("scaled int8 document KV decodes into a floating-point vLLM KV cache")
+        return scale_table.decode(
+            layer_index, logical.to(dst_kv_cache_layer.device), dtype=dst_kv_cache_layer.dtype
+        )
     expected_dtype = _torch_dtype(getattr(layout, "dtype"))
     if expected_dtype != dst_kv_cache_layer.dtype:
         raise ValueError(
@@ -4105,6 +4115,7 @@ def _torch_dtype(dtype: str) -> object:
         "fp8_e4m3": torch.uint8,
         "fp8_e5m2": torch.uint8,
         "int8": torch.int8,
+        SCALED_INT8_DTYPE: torch.int8,
         "uint8": torch.uint8,
     }
     try:
@@ -4119,7 +4130,7 @@ def _dtype_width(dtype: str) -> int:
         return 2
     if normalized in {"fp32", "float32"}:
         return 4
-    if normalized in {"int8", "uint8", "fp8", "fp8_e4m3", "fp8_e5m2"}:
+    if normalized in {"int8", SCALED_INT8_DTYPE, "uint8", "fp8", "fp8_e4m3", "fp8_e5m2"}:
         return 1
     raise ValueError(f"Unsupported document KV payload dtype {dtype!r}")
 
@@ -4195,7 +4206,9 @@ def _probe_scheduler_output(request_id: str, block_ids: list[int]) -> object:
 
 def _probe_kv_caches(layout: object, *, block_count: int) -> dict[str, object]:
     torch = _torch()
-    dtype = _torch_dtype(getattr(layout, "dtype"))
+    # Scaled int8 payloads decode into the bf16 cache vLLM allocates.
+    scaled = scale_table_sha256(getattr(layout, "dtype"), getattr(layout, "layout_version")) is not None
+    dtype = torch.bfloat16 if scaled else _torch_dtype(getattr(layout, "dtype"))
     shape = _probe_kv_cache_shape(layout, block_count=block_count)
     return {
         layer_name: torch.zeros(shape, dtype=dtype)

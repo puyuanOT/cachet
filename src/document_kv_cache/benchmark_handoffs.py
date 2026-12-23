@@ -7,6 +7,7 @@ import dataclasses
 import importlib
 import json
 import math
+import os
 import string
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -48,6 +49,7 @@ from document_kv_cache.benchmarks import (
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.engine_protocol import (
     PAYLOAD_CHUNK_DIGESTS,
+    SCALED_INT8_DTYPE,
     KVCacheHandle,
     KVKeyPositionEncoding,
     KVLayout,
@@ -68,6 +70,7 @@ from document_kv_cache.engine_adapters import (
 from document_kv_cache.reuse_contract import ArtifactEncoding, PrefixCoverage, RuntimeOperationHandlerRegistry
 from document_kv_cache.selective_recompute import selection_needs_question
 from document_kv_cache.engine_probe import _validate_local_payload_uri, write_engine_adapter_handoff_bundle
+from document_kv_cache.kv_scale_table import KV_SCALE_TABLE_ENV, scaled_layout_version
 from document_kv_cache.manifest import InMemoryManifestStore
 from document_kv_cache.model_profiles import layout_for_model
 from document_kv_cache.models import (
@@ -1149,7 +1152,13 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tensor-parallel-size", type=int, default=1)
     parser.add_argument("--pipeline-parallel-size", type=int, default=1)
     parser.add_argument("--layout-version", help="Override the built-in model profile layout version.")
-    parser.add_argument("--dtype", help="Override the built-in model profile dtype.")
+    parser.add_argument(
+        "--dtype",
+        help=(
+            f"Override the built-in model profile dtype. {SCALED_INT8_DTYPE} stores one byte per number, with the "
+            f"scale table {KV_SCALE_TABLE_ENV} names (see document_kv_cache.kv_scale_table)."
+        ),
+    )
     parser.add_argument("--num-layers", type=int, help="Manual layout layer count for custom models.")
     parser.add_argument("--block-size", type=int, help="Override the built-in model profile block size.")
     parser.add_argument("--bytes-per-token", type=int, help="Manual layout bytes per token for custom models.")
@@ -1333,12 +1342,18 @@ def _bundle_layout_from_args(args: argparse.Namespace) -> KVLayout:
             payload_axis_order=args.payload_axis_order,
         )
     try:
+        layout_version = args.layout_version
+        if args.dtype == SCALED_INT8_DTYPE and layout_version is None:
+            table_path = os.environ.get(KV_SCALE_TABLE_ENV, "").strip()
+            if not table_path:
+                raise ValueError(f"--dtype {SCALED_INT8_DTYPE} needs {KV_SCALE_TABLE_ENV} to name a scale table")
+            layout_version = scaled_layout_version(layout_for_model(args.model_id).layout_version, table_path)
         return layout_for_model(
             args.model_id,
             dtype=args.dtype,
             lora_id=args.lora_id,
             block_size=args.block_size,
-            layout_version=args.layout_version,
+            layout_version=layout_version,
             kv_stride_bytes=args.kv_stride_bytes,
             shares_kv_storage=True if args.shares_kv_storage else None,
             storage_layout=args.storage_layout,

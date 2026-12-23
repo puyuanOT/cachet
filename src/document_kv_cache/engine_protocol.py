@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
 from dataclasses import dataclass, field
@@ -30,8 +31,10 @@ __all__ = [
     "KVSegment",
     "KVCacheHandle",
     "PAYLOAD_CHUNK_DIGESTS",
+    "SCALED_INT8_DTYPE",
     "PayloadChunkChecksum",
     "payload_chunk_digests_sha256",
+    "scale_table_sha256",
     "validate_payload_chunk_digest",
 ]
 
@@ -48,9 +51,28 @@ DTYPE_BYTE_WIDTHS: Mapping[str, int] = MappingProxyType(
         "fp8_e4m3": 1,
         "fp8_e5m2": 1,
         "int8": 1,
+        "int8_scaled": 1,
         "uint8": 1,
     }
 )
+
+
+SCALED_INT8_DTYPE = "int8_scaled"
+_SCALED_INT8_LAYOUT_VERSION = re.compile(r".+\+int8:([0-9a-f]{64})")
+
+
+def scale_table_sha256(dtype: str, layout_version: str) -> str | None:
+    """The scale table an ``int8_scaled`` layout's version names; None for any other dtype.
+
+    See :mod:`document_kv_cache.kv_scale_table`.
+    """
+
+    if dtype.lower() != SCALED_INT8_DTYPE:
+        return None
+    match = _SCALED_INT8_LAYOUT_VERSION.fullmatch(layout_version)
+    if match is None:
+        raise ValueError(f"{SCALED_INT8_DTYPE} layouts need a layout_version that ends in '+int8:<SHA-256 of the scale table>'")
+    return match.group(1)
 
 
 class AttentionMechanism(StrEnum):
@@ -208,6 +230,7 @@ class KVLayout:
         _validate_nonempty_string("layout_version", self.layout_version)
         _validate_nonempty_string("dtype", self.dtype)
         dtype_byte_width(self.dtype)
+        scale_table_sha256(self.dtype, self.layout_version)
         _validate_positive_integer("num_layers", self.num_layers)
         _validate_positive_integer("block_size", self.block_size)
         _validate_positive_integer("bytes_per_token", self.bytes_per_token)

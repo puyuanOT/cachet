@@ -16,12 +16,14 @@ from typing import Any
 
 from document_kv_cache.artifact_identity import UNRESOLVED_IDENTITY, TokenContract
 from document_kv_cache.engine_protocol import (
+    SCALED_INT8_DTYPE,
     KVLayout,
     KVPayloadAxisOrder,
     KVStorageLayout,
     dtype_byte_width,
     kv_payload_axis_order_from_value,
 )
+from document_kv_cache.kv_scale_table import scale_table_for_layout
 from document_kv_cache.kvpack import PackChunk
 from document_kv_cache.model_profiles import QWEN3_4B_INSTRUCT_HF_MODEL_ID, layout_for_model
 from document_kv_cache.models import KVCacheKey
@@ -62,6 +64,8 @@ _CACHE_AXIS_ORDERS = frozenset(
 )
 _FLOAT_KV_DTYPES = frozenset({"bf16", "bfloat16", "fp16", "float16", "fp32", "float32"})
 _FLOAT8_KV_DTYPES = frozenset({"fp8", "fp8_e4m3", "fp8_e5m2"})
+# Stored as one byte, computed as bf16.
+_SCALED_KV_DTYPES = frozenset({SCALED_INT8_DTYPE})
 _SUPPORTED_STORAGE_LAYOUTS = frozenset(
     {
         KVStorageLayout.SEPARATE_KEY_VALUE,
@@ -550,7 +554,7 @@ def _layout_for_config(
     if _dtype_kind(layout.dtype) != "float":
         raise ValueError(
             "Transformers KV generation requires a floating KV dtype or FP8 dtype "
-            "such as bfloat16, float16, fp8, fp8_e4m3, or fp8_e5m2"
+            "such as bfloat16, float16, fp8, fp8_e4m3, or fp8_e5m2, or int8_scaled"
         )
     if layout.storage_layout not in _SUPPORTED_STORAGE_LAYOUTS:
         supported = ", ".join(layout.value for layout in sorted(_SUPPORTED_STORAGE_LAYOUTS))
@@ -576,6 +580,7 @@ def _payload_from_past_key_values(
             f"{layout.num_layers}"
         )
     dtype = _torch_dtype_from_name(torch, layout.dtype)
+    scale_table = scale_table_for_layout(layout)
     payload_tensor = None
     for layer_index, layer in enumerate(cache_layers):
         key, value = _key_value_pair(layer, layer_index=layer_index)
@@ -593,6 +598,9 @@ def _payload_from_past_key_values(
             label="value",
             cache_axis_order=cache_axis_order,
         )
+        if scale_table is not None:
+            key_values = scale_table.encode(layer_index, 0, key_values)
+            value_values = scale_table.encode(layer_index, 1, value_values)
         layer_values = _layer_values(key_values, value_values, dtype=dtype, layout=layout)
         layer_major = layout.payload_axis_order == KVPayloadAxisOrder.LAYER_MAJOR
         if payload_tensor is None:
@@ -1095,6 +1103,7 @@ def _torch_dtype_from_name(torch: object, dtype: str) -> object:
         "fp32": torch.float32,
         "float32": torch.float32,
         "uint8": torch.uint8,
+        SCALED_INT8_DTYPE: torch.int8,
     }
     if normalized in {"fp8", "fp8_e4m3"}:
         try:
@@ -1113,7 +1122,7 @@ def _torch_dtype_from_name(torch: object, dtype: str) -> object:
 
 
 def _dtype_kind(dtype: str) -> str:
-    return "float" if dtype.lower() in (_FLOAT_KV_DTYPES | _FLOAT8_KV_DTYPES) else "other"
+    return "float" if dtype.lower() in (_FLOAT_KV_DTYPES | _FLOAT8_KV_DTYPES | _SCALED_KV_DTYPES) else "other"
 
 
 def _dtype_is_float8(dtype: str) -> bool:

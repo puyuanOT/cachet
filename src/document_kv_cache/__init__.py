@@ -44,6 +44,7 @@ _PUBLIC_SUBMODULES = frozenset(
         "engine_protocol",
         "github_governance",
         "kv_packet",
+        "kv_scale_table",
         "kvpack",
         "live_server",
         "manifest",
