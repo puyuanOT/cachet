@@ -102,6 +102,20 @@ def test_the_generator_profile_runs_the_release_commands(profile, tmp_path):
     assert any("sorted" in row["function"] and row["calls"] == 1 for row in profile.functions(tmp_path / "stats"))
 
 
+def test_development_examples_share_nothing_with_training_or_test_questions():
+    development = _module("development_inputs", EVIDENCE_DIR / "development_inputs.py")
+    rows = [{"example_id": f"e{index}", "query": f"Question {index}?", "documents": [{"chunks": ["a", {"text": "b"}]}]} for index in range(40)]
+    rows[5]["query"] = "question  1"  # the same question as a training example
+    chosen = development.choose(rows, {"e1", "e2"}, {"question 3"}, 36)
+    assert {row["example_id"] for row in chosen} == {f"e{index}" for index in range(40)} - {"e1", "e2", "e3", "e5"}
+    assert chosen == development.choose(rows, {"e1", "e2"}, {"question 3"}, 36) and all(row["metadata"] == {"split": "development"} for row in chosen)
+    with pytest.raises(ValueError):
+        development.choose(rows, {"e1", "e2"}, {"question 3"}, 37)
+    assert list(development.paragraphs(rows[:1])) == ["ab"]
+    rule = PLAN["int8_quality_rule"]
+    assert development.EXAMPLES == {**rule["development_examples"], "niah": rule["new_niah_prompts"]} and set(rule["inputs_sha256"]) == {f"{name}.jsonl" for name in development.EXAMPLES}
+
+
 def test_the_readme_states_the_plans_rules():
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
     rule, budget = PLAN["adoption_rule"], PLAN["budget"]

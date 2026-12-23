@@ -44,7 +44,12 @@
    "hotpotqa": 1000,
    "musique": 1000
   },
-  "new_niah_prompts": 300
+  "new_niah_prompts": 300,
+  "inputs_sha256": {
+   "hotpotqa.jsonl": "fd1c69ba26579187690844649b609546a168a89b81b8a9b9b4720056be411cd7",
+   "musique.jsonl": "5bbfc0d2f83ca04e47f8d96815babcb4c33f0bb1e3ccd577995473389acf923d",
+   "niah.jsonl": "adc19147f931cc2159391a8511c2d15724810f6c2126d6a47bcbde127f0da332"
+  }
  },
  "changes_in_order": [
   "blake3_chunk_digests",

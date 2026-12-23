@@ -62,10 +62,11 @@ GPU memory as today's loader, and reject a payload with any flipped byte.
 
 **int8 changes the values, so it must also keep quality.** Every method serves bf16 and int8
 payloads on 2,000 development examples (1,000 HotpotQA and 1,000 MuSiQue questions from the
-training splits, used to train no adapter) and 300 newly built NIAH prompts. It is dropped if
-any method's primary metric drops by more than 0.02 on either set, judged by the lower end of
-the paired 95% interval. No Quality v2 test example is used. int8 payloads get their own
-artifact identity.
+training splits, used to train none of our adapters) and 300 newly built NIAH prompts
+([`development_inputs.py`](development_inputs.py)). It is dropped if any method's primary metric
+drops by more than 0.02 on either set, judged by the lower end of the paired 95% interval. The
+development examples share no id or question with Quality v2's test sets. int8 payloads get
+their own artifact identity.
 
 Intervals are 95% percentile intervals from 10,000 paired bootstrap resamples with seed
 20261224. Latency intervals resample jobs, then examples within each job. Every result is
