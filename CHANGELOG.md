@@ -38,6 +38,11 @@
   such a job generates them once.
 - vLLM release benchmark: `--release-cache-method infoflow_kv` and `cacheblend`,
   which also fail unless every cache request recomputed its tokens once per load.
+- InfoFlow KV (arXiv 2603.05353): its Qwen3-14B passage-split result, run with the
+  authors' code, is recorded as `not_reproduced` in
+  `benchmarks/appendix/infoflow-kv-upstream-reproduction/`. InfoFlow KV beat reuse
+  without recomputation on 2WikiMQA, HotpotQA, and MuSiQue by 0.19 to 0.24 F1, but its
+  MuSiQue F1 was 0.0395 above the paper's, outside the registered 0.03 tolerance.
 - Attuner (arXiv 2609.36722) is a runnable method for vLLM; see
   `docs/attuner.md`. Its artifacts are Vanilla KV's bytes from the base model,
   and the cache arm serves a checkpoint with a query-projection LoRA merged in.

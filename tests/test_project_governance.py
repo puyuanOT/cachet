@@ -1092,6 +1092,12 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/final-method-comparison/quality-v2-report-infoflow-kv.json",
         "appendix/final-method-comparison/quality.json",
         "appendix/final-method-comparison/verify_final_comparison.py",
+        "appendix/infoflow-kv-upstream-reproduction/README.md",
+        "appendix/infoflow-kv-upstream-reproduction/campaign-plan.json",
+        "appendix/infoflow-kv-upstream-reproduction/infoflow-kv-upstream-reproduction.json",
+        "appendix/infoflow-kv-upstream-reproduction/infoflow_job.py",
+        "appendix/infoflow-kv-upstream-reproduction/qwen3_4b_instruct.patch",
+        "appendix/infoflow-kv-upstream-reproduction/verify_infoflow_reproduction.py",
         "appendix/infoflow-kv-vllm-canary/README.md",
         "appendix/infoflow-kv-vllm-canary/campaign-plan.json",
         "appendix/infoflow-kv-vllm-canary/engine_validation.py",
@@ -1122,6 +1128,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-quality-v2-canary",
         "appendix/attuner-vllm-canary",
         "appendix/final-method-comparison",
+        "appendix/infoflow-kv-upstream-reproduction",
         "appendix/infoflow-kv-vllm-canary",
     }
     assert {
