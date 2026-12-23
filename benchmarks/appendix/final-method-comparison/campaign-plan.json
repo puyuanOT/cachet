@@ -1,0 +1,967 @@
+{
+ "bootstrap": {
+  "interval": "percentile 2.5 and 97.5",
+  "resamples": 10000,
+  "seed": 20261222
+ },
+ "budget": {
+  "final-latency": {
+   "cap_gpu_hours": 80,
+   "projection_stop_gpu_hours": 70
+  },
+  "final-quality": {
+   "cap_gpu_hours": 180,
+   "projection_stop_gpu_hours": 160
+  }
+ },
+ "engine": {
+  "cold_load_readers": 8,
+  "cold_load_strategy": "layerwise",
+  "gpu_memory_utilization": 0.7,
+  "vllm": "0.30.0"
+ },
+ "execution": {
+  "capacity_retries": 3,
+  "capacity_retry_interval_minutes": 15,
+  "max_on_demand_nodes": 6
+ },
+ "latency": {
+  "cost_margin": 0.97,
+  "examples": 32,
+  "forced_output_tokens": 256,
+  "hardware_target": "aws-g6e-l40s",
+  "jobs": [
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "context_tokens": 8192,
+    "dataset": "hotpotqa",
+    "input_file": "hotpotqa-8192.jsonl",
+    "input_sha256": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
+    "job_id": "latency-hotpotqa-8k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "musique",
+    "cache_methods": [
+     "kv_packet",
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "attuner"
+    ],
+    "context_tokens": 8192,
+    "dataset": "musique",
+    "input_file": "musique-8192.jsonl",
+    "input_sha256": "5979cd8c38f0c616fb6e08f90a74d2872a09a753b4f48c31ad71477ef4cb91ad",
+    "job_id": "latency-musique-8k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "vanilla_prefill",
+     "cacheblend",
+     "attuner",
+     "infoflow_kv",
+     "kv_packet"
+    ],
+    "context_tokens": 8192,
+    "dataset": "niah",
+    "input_file": "niah-8192.jsonl",
+    "input_sha256": "ca37ae204695d3fdff9ff226b2fdc1ca3d26674604c7768b4b3baebc19ed3c49",
+    "job_id": "latency-niah-8k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "kv_packet",
+     "vanilla_prefill",
+     "attuner",
+     "cacheblend",
+     "infoflow_kv"
+    ],
+    "context_tokens": 8192,
+    "dataset": "biography",
+    "input_file": "biography-8192.jsonl",
+    "input_sha256": "386bebfe52e71bde3173cbc1ccf083094b3294f59a5fda97e4a70ffaaecc4f29",
+    "job_id": "latency-biography-8k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "kv_packet",
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "attuner"
+    ],
+    "context_tokens": 16384,
+    "dataset": "hotpotqa",
+    "input_file": "hotpotqa-16384.jsonl",
+    "input_sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+    "job_id": "latency-hotpotqa-16k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "musique",
+    "cache_methods": [
+     "vanilla_prefill",
+     "cacheblend",
+     "attuner",
+     "infoflow_kv",
+     "kv_packet"
+    ],
+    "context_tokens": 16384,
+    "dataset": "musique",
+    "input_file": "musique-16384.jsonl",
+    "input_sha256": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd",
+    "job_id": "latency-musique-16k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "kv_packet",
+     "vanilla_prefill",
+     "attuner",
+     "cacheblend",
+     "infoflow_kv"
+    ],
+    "context_tokens": 16384,
+    "dataset": "niah",
+    "input_file": "niah-16384.jsonl",
+    "input_sha256": "f17248e8321519e80991cbb9e4880ab436b2586adcc2ad7f3df129b8d40eef17",
+    "job_id": "latency-niah-16k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "context_tokens": 16384,
+    "dataset": "biography",
+    "input_file": "biography-16384.jsonl",
+    "input_sha256": "37d4a86c5c45313b0706f4b6609eacc7e1a75b795ccc71befd0f0177c188cb94",
+    "job_id": "latency-biography-16k",
+    "request_parallelism": [
+     1,
+     2,
+     4
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "vanilla_prefill",
+     "cacheblend",
+     "attuner",
+     "infoflow_kv",
+     "kv_packet"
+    ],
+    "context_tokens": 32768,
+    "dataset": "hotpotqa",
+    "input_file": "hotpotqa-32768.jsonl",
+    "input_sha256": "540ad173a01f4c75812a19351b49d3c27e49fd5438264f640c9898fc5a1f933c",
+    "job_id": "latency-hotpotqa-32k",
+    "request_parallelism": [
+     1,
+     2
+    ]
+   },
+   {
+    "attuner_checkpoint": "musique",
+    "cache_methods": [
+     "kv_packet",
+     "vanilla_prefill",
+     "attuner",
+     "cacheblend",
+     "infoflow_kv"
+    ],
+    "context_tokens": 32768,
+    "dataset": "musique",
+    "input_file": "musique-32768.jsonl",
+    "input_sha256": "4269c5920453ed6ec5b3d8d48372759fd3127a929cafd7d82f342e70664f3137",
+    "job_id": "latency-musique-32k",
+    "request_parallelism": [
+     1,
+     2
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "context_tokens": 32768,
+    "dataset": "niah",
+    "input_file": "niah-32768.jsonl",
+    "input_sha256": "f6eb2075731da550d6cf6c2a23cdd2e4314b5303b4aa4ebfb05ab4812e06f32b",
+    "job_id": "latency-niah-32k",
+    "request_parallelism": [
+     1,
+     2
+    ]
+   },
+   {
+    "attuner_checkpoint": "hotpotqa",
+    "cache_methods": [
+     "kv_packet",
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "attuner"
+    ],
+    "context_tokens": 32768,
+    "dataset": "biography",
+    "input_file": "biography-32768.jsonl",
+    "input_sha256": "d998ae37e8e57614b1b78772aa39d62fce58dc70980266cacb5c54bd4ea7e020",
+    "job_id": "latency-biography-32k",
+    "request_parallelism": [
+     1,
+     2
+    ]
+   }
+  ],
+  "max_num_seqs": 4,
+  "node_type": "g6e.8xlarge",
+  "pilot": "latency-hotpotqa-16k",
+  "repeats": 2,
+  "warmups_per_arm": 1
+ },
+ "methods": {
+  "attuner": {
+   "checkpoints": {
+    "hotpotqa": {
+     "adapter_sha256": "7cb2a6523303dff36c33ebc792a99dce442a7a43c574a12318bb61a9c7629881",
+     "merged_checkpoint_sha256": "d46bb5040bfe6fb0753478fb6436c2f91ce222fdc009c64fdbd5c973682830aa",
+     "method_config_digest": "f4ccdeb0bd0772f43b3d1e155f6fbe74c9a5f785fae01d4ca48c16229d406511"
+    },
+    "musique": {
+     "adapter_sha256": "54afa1c8ba950e8d9179df36f102c626173e367ac0e80e0c3efa6c694f5c6963",
+     "merged_checkpoint_sha256": "5e7209ba3cdcb0486943e1f70d0f05dc621153adfe42641e9e958254959a74f3",
+     "method_config_digest": "718c704479127d598db8158e7fdcf7260188f0b12d00e5a249f326bb94b5eebe"
+    }
+   }
+  },
+  "cacheblend": {
+   "recompute_ratio": 0.15
+  },
+  "infoflow_kv": {
+   "recompute_ratio": 0.15
+  },
+  "kv_packet": {
+   "adapters": {
+    "biography": {
+     "adapter_sha256": "0570a9f5ae7c7df248c24484c894b04febdec9027727242355a50a54af5f6584",
+     "method_config_digest": "c65e8308e1782b879c005cb76491910916621aa767d2c9f82398628a36d01ca6",
+     "relative_path": "packet_wrapper/qwen_3_4b/biography/8_8.pt",
+     "source": "github.com/ChuangtaoChen-TUM/KVPacket@abc8d2c72ef34e9dd4aafacb424f58fdbd72d534:packet_wrapper/qwen_3_4b/biography/8_8.pt"
+    },
+    "hotpotqa": {
+     "adapter_sha256": "a79bbe7495f71f732b96a40bac0930c219d4fbe36f886e0aeac345e0cb719917",
+     "method_config_digest": "c7259765ee4bb83587554a7e3be48147f2ef33486ee966dd7786bf5e66d18969",
+     "relative_path": "packet_wrapper/qwen_3_4b/hotpot_qa/8_8.pt",
+     "source": "github.com/ChuangtaoChen-TUM/KVPacket@abc8d2c72ef34e9dd4aafacb424f58fdbd72d534:packet_wrapper/qwen_3_4b/hotpot_qa/8_8.pt"
+    },
+    "musique": {
+     "adapter_sha256": "a252fd402313decd990e1784dbe2edcb5e38d3c2195f08e4d0583eb14b58c8d1",
+     "method_config_digest": "83ada7933321060c8a2456eef3693feb08d618c5153b12afd1d511c808c04b19",
+     "relative_path": "packet_wrapper/qwen_3_4b/musique/8_8.pt",
+     "source": "github.com/ChuangtaoChen-TUM/KVPacket@abc8d2c72ef34e9dd4aafacb424f58fdbd72d534:packet_wrapper/qwen_3_4b/musique/8_8.pt"
+    },
+    "niah": {
+     "adapter_sha256": "0234fbbc9733291b028ff2e7ec393619a3e325a9bd765a4cafb41f98d10a7283",
+     "method_config_digest": "fd237d919a4f44426003bedab461dc30d3fd2ee917852044eb0ea00ed8caf664",
+     "relative_path": "packet_wrapper/qwen_3_4b/niah/8_8.pt",
+     "source": "github.com/ChuangtaoChen-TUM/KVPacket@abc8d2c72ef34e9dd4aafacb424f58fdbd72d534:packet_wrapper/qwen_3_4b/niah/8_8.pt"
+    }
+   }
+  }
+ },
+ "model": {
+  "dtype": "bfloat16",
+  "id": "Qwen/Qwen3-4B-Instruct-2507",
+  "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"
+ },
+ "quality": {
+  "chunks": [
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-00",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "b632c7eb01cee2137f34e850341149ce5c993c8e720d884539757e7e0d488052",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-01",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "9fbc5f5fb23b2386b9ce49fa8a076e275391d31eb7f62b15bb52925758488af6",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-02",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "803d02b030d29cbd1063c6caf11c93a407db205d96556cbfcce27a82b73acfbf",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-03",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "659fb1fa0041ead73f72776f774edf75601749fe52a59f5ed42cdf4ed5211162",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-04",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "b1ab5dc0a5f9ee93ddf10510820776131ba325e02aa7747ca456f5dbd739ebe9",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-05",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "3cf62bcc5f168dc4e763d1830f9fab4703c337d8fb50a596448cc6af776340e9",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-06",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "305092dc57c9db6447a5c91ce224a19d5ffc5f164f29b593dec7bd0ea8139f3b",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-07",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "0896d0c831b4f1cdea8bbefcf85869e859a7fc6c37beb047847f4387da18677f",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-08",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "09ae3ede675853c2e167644eb5765648d435db57a70fdb68444261beb16890e0",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-09",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "e11cdad0d4998c0f53d01693d8454ae3f954f52872e8a6590c71b121c67accde",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-10",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "16efc7006ac0c3d66b65bf26919e4d64dea7ba1850f5e8016e89e4c7724f6a82",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-11",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "22a8822eff697dcc37f12a0ccaeef7dc62154c0d467c1447e4f72c2b0243f913",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-12",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "abfef5af27d8b62ed81bbc45a234ec9778df0b70d68fa970f47f68d4a9cb8941",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-13",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "f8f75a8bb45390dd095058b1e01bde0aa43e69fbbeb2088347efe99d4a22e17f",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-14",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "71280c1b4861347c592d9d23c2f0b4b95b703d08eebee5b97c5a6048462c1fc0",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-15",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "56769aca84fbf373abd9860a500036cf1c2cd804a8d612fc024c98e1920b3759",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-16",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "09fedae3ee66b61292e5488aee6e77f3610341024aaefbfa843a790ef1192abd",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-17",
+    "dataset": "hotpotqa",
+    "examples": 390,
+    "input_sha256": "07806e291db52f56f52fd0f373cbe5af49849a84337c57088b00a7ccaf51520a",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "hotpotqa-18",
+    "dataset": "hotpotqa",
+    "examples": 385,
+    "input_sha256": "ee6fb72ae5b99f8c8691cc35f35c779d65c0c3577f235134eed6c9a32a464f84",
+    "source_sha256": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-00",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "ac2cb5e6a17fe817f45793b07849a7ecd22e28c781ccf0adc2103ba79fb95256",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-01",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "bf6e950fe4b3c15ffd79e5920e5bb4f3e2e59b273dcd692dd0777a33629570a1",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-02",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "665f872da111fde90b1461d76fb025add8bc2feb26cb3e2b0deb6a7c429919c0",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-03",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "0ab05020a461b0839ac0c5da3abc02369bf71cb980d07ae4139401bc5c32370d",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-04",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "f0d9945281488510c7f60e2f2b6fede632f780fd90cec3a6f6a029b8b4db1fcc",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-05",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "3dab74e987c4075afbd3fe83018213a5e7c3f4bff26e462f8d9bc59bedf877e6",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-06",
+    "dataset": "musique",
+    "examples": 303,
+    "input_sha256": "5245fe1a104ca96a3ba8407e326f8bd54b72008901b5869354e6c0b2edc5e9d5",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "attuner",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "musique-07",
+    "dataset": "musique",
+    "examples": 296,
+    "input_sha256": "2e566a7352a12a1e407934873719102bb7ddb37040471c82068bdb1495812dc5",
+    "source_sha256": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-8k-depth-10",
+    "dataset": "niah",
+    "examples": 112,
+    "input_sha256": "40f6eea6ecf18dd50c55c3cbcc611d538f0d6c1c27c4ce2363bf08a5ded38b29",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-8k-depth-50",
+    "dataset": "niah",
+    "examples": 111,
+    "input_sha256": "2bcfa29f14974bd43fc14528e329dce60f2041d2257aa0ec0540130790be8c2e",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-8k-depth-90",
+    "dataset": "niah",
+    "examples": 111,
+    "input_sha256": "a1ba25806a7c6500abebb1aea8afca1879615ab81092465bb492ae12b084e519",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-16k-depth-10-a",
+    "dataset": "niah",
+    "examples": 56,
+    "input_sha256": "40053c86c127a27424aaf0260d8024f409057a4d3e4074e6fec18252c14d65b2",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-16k-depth-10-b",
+    "dataset": "niah",
+    "examples": 55,
+    "input_sha256": "22cfe6ea9ee84908ffa1142ae39497719bc7736d9f541eca0384514e11a02f0c",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-16k-depth-50-a",
+    "dataset": "niah",
+    "examples": 56,
+    "input_sha256": "f6b5a3735c50e07c64bbad2221438459c4e1942f96df7d931b28633e4dc175f6",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-16k-depth-50-b",
+    "dataset": "niah",
+    "examples": 55,
+    "input_sha256": "ae9751103ee15f0e3772b70bd9f0899cdf4566255d2fad7affc5e8d238e0fb76",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-16k-depth-90-a",
+    "dataset": "niah",
+    "examples": 56,
+    "input_sha256": "3674065916625cd0334981ad92e0a9a35f48b2e884d2a7fad187afd9f37fdbc4",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-16k-depth-90-b",
+    "dataset": "niah",
+    "examples": 55,
+    "input_sha256": "fa386af91b01f24c937d7d983302e1c260ce85c11c2e6f967d45439e2f21ac61",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-10-a",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "12d3d3f4212639a136fa7425da5b65de81b72d41632737711e575c419b0078e7",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-10-b",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "78f6ad0c632b99cc78faa4c6d2942a10d7024d6b62e202ac268a8ad438d138f1",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-10-c",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "719e6a706b8571b9fb18d77203cd9b01157b8dc35e752932ba14613d82f72837",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-50-a",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "4d4d1c1e06f013ad7687acafddb0b8cfcb8286e1d26e0f91c79cc9ceffc41df5",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-50-b",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "0ac4d1229f823fbc10be01a5e9dd074852afc4ebe1ddb2e178b7c848f5fd04b8",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-50-c",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "fdc0c42f88027d77fdc65d7b72648ac12e31ad9c23814b3a5cac90291f7e1f69",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-90-a",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "a18ef033c565870ff9182ce02e24b28500f14a414a8e402737df447cbad7844f",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-90-b",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "e8c5639d37591b02d5e1d6645bc4263025f2b548a85e343db51d883bca055cb5",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "niah-32k-depth-90-c",
+    "dataset": "niah",
+    "examples": 37,
+    "input_sha256": "4cafc2ed910093f4e9209f11fabd600c8794538fe7742abdd235f58c9ca612e6",
+    "source_sha256": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+   },
+   {
+    "cache_methods": [
+     "vanilla_prefill",
+     "infoflow_kv",
+     "cacheblend",
+     "kv_packet"
+    ],
+    "chunk_id": "biography-00",
+    "dataset": "biography",
+    "examples": 2000,
+    "input_sha256": "b18adf6bd29b9776465c34ddccbab02e2e0242544a9b26e76edf404cabcac1e0",
+    "source_sha256": "b18adf6bd29b9776465c34ddccbab02e2e0242544a9b26e76edf404cabcac1e0"
+   }
+  ],
+  "hardware_target": "aws-g6-l4",
+  "node_type": "g6.8xlarge",
+  "non_inferiority_margin": -0.02,
+  "pairwise_alpha": 0.05,
+  "pilot": "hotpotqa-00"
+ },
+ "record_type": "cachet.final_method_comparison.campaign_plan.v1"
+}

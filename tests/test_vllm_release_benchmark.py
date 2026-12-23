@@ -23,7 +23,8 @@ import pytest
 from document_kv_cache import vllm_smoke
 from document_kv_cache._benchmark_cli import merge_isolated_main
 from document_kv_cache._hardware_targets import validate_gpu_fingerprint_for_hardware_target
-from document_kv_cache.artifact_identity import ArtifactIdentity, method_config_digest
+from document_kv_cache import attuner as attuner_module
+from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, AdapterIdentity, ArtifactIdentity, method_config_digest
 from document_kv_cache.benchmark_plan import ISOLATED_ARM_COMMAND_PREFIX, ISOLATED_ARM_MERGE_COMMAND
 from document_kv_cache.benchmarks import (
     BASELINE_PREFILL_ARM,
@@ -37,6 +38,7 @@ from document_kv_cache.benchmarks import (
 )
 from document_kv_cache.benchmark_gates import VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE
 from document_kv_cache.benchmark_plan_executor import BenchmarkCommandResult
+from document_kv_cache.databricks_vllm_smoke_job import DatabricksVLLMSmokeJobConfig, build_databricks_vllm_smoke_run_submit_payload
 from document_kv_cache.methods import method_spec
 from document_kv_cache.selective_recompute import selective_recompute_method_config
 from document_kv_cache.storage import local_path
@@ -76,7 +78,7 @@ CHUNK_TOKEN_GENERATOR_MODULE = '''
 import hashlib
 import os
 
-from document_kv_cache.artifact_identity import TokenContract
+from document_kv_cache.artifact_identity import AdapterIdentity, TokenContract
 from document_kv_cache.kvpack import PackChunk
 from document_kv_cache.model_profiles import QWEN3_4B_ROPE_ROTARY_DIM, QWEN3_4B_ROPE_THETA
 from document_kv_cache.models import KVCacheKey
@@ -128,6 +130,29 @@ class ChunkTokenPreRopeGenerator:
 
 def create_generator():
     return ChunkTokenPreRopeGenerator()
+
+
+class WrappingGenerator(ChunkTokenPreRopeGenerator):
+    """Stands in for KV Packet: wraps each document in one placeholder slot on each side."""
+
+    placeholder = "<P>"
+    adapter_identity = AdapterIdentity(adapter_sha256="a" * 64, header_slots=1, trailer_slots=1, placeholder_token_id=3, source="stub")
+    method_config = {"method": "kv_packet", "stub": True}
+
+    def wrap_text(self, text):
+        return f"<P>{text}<P>"
+
+
+def create_wrapping_generator():
+    return WrappingGenerator()
+'''
+
+# InfoFlow KV's derived handoffs tokenize each question; one token per word is enough here.
+TOKENIZER_MODULE = '''
+class AutoTokenizer:
+    @classmethod
+    def from_pretrained(cls, name, revision=None):
+        return lambda text, add_special_tokens: {"input_ids": list(range(1, len(text.split()) + 1))}
 '''
 
 
@@ -244,6 +269,15 @@ class StubVLLMServer:
             handle.write(json.dumps({"record_type": "document_kv_prefetch"}) + "\n")
             if self.attest:
                 handle.write(json.dumps(record) + "\n")
+            method = params[DOCUMENT_KV_CACHE_METHOD_PARAM]
+            if method in ("infoflow_kv", "cacheblend"):
+                plan = method_spec(method).reuse_plan()
+                recompute = {
+                    "record_type": DOCUMENT_KV_RECOMPUTE_RECORD_TYPE, "request_id": record["request_id"], "success": True, "cache_method": method,
+                    "token_selector": plan.token_selector.to_record(), "token_recomputer": plan.token_recomputer.to_record(),
+                    "context_tokens": 100, "eligible_tokens": 80, "recomputed_tokens": 15,
+                }
+                handle.write(json.dumps(recompute) + "\n")
 
     def stop(self) -> None:
         self.httpd.shutdown()
@@ -395,6 +429,166 @@ def serial_release_run(tmp_path_factory):
         metadata = _metadata()
         results = run_vllm_release_benchmark(config, metadata)
     return SimpleNamespace(config=config, servers=servers, metadata=metadata, results=results)
+
+
+FURTHER_METHODS = ("attuner", "infoflow_kv", "cacheblend", "kv_packet")
+
+
+def _attuner_checkpoint(root: Path) -> dict[str, str]:
+    root.mkdir(parents=True)
+    (root / "config.json").write_text("{}", encoding="utf-8")
+    files = attuner_module.checkpoint_file_digests(root)
+    adapter = AdapterIdentity(
+        kind=ADAPTER_KIND_READER_LORA, adapter_sha256="a" * 64, source="test-adapter", train_config_sha256="b" * 64, rank=8, alpha=16.0,
+        target_modules=("q_proj",), layers=(0, 1), base_model_id=vllm_smoke.HF_MODEL_ID, base_model_revision=vllm_smoke.QWEN3_4B_INSTRUCT_HF_REVISION,
+        merged_checkpoint_sha256=attuner_module._files_digest(files),
+    )
+    record = {"record_type": attuner_module.READER_ADAPTER_CHECKPOINT_RECORD_TYPE, "adapter": adapter.to_record(), "files": files}
+    (root / attuner_module.READER_ADAPTER_SIDECAR).write_text(json.dumps(record), encoding="utf-8")
+    return {
+        "cache_method": "attuner", "attuner_checkpoint": str(root), "attuner_checkpoint_sha256": adapter.merged_checkpoint_sha256,
+        "method_config_digest": method_config_digest(attuner_module.attuner_method_config(adapter)),
+    }
+
+
+@pytest.fixture(scope="module")
+def comparison_release_run(tmp_path_factory):
+    """One job that serves full prefill once and five cache methods, at two concurrency levels."""
+
+    root = tmp_path_factory.mktemp("comparison-release-run")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        config, servers, budget_checks = _patch_release_runtime(monkeypatch, root, request_parallelism=(1, 2))
+        (root / "transformers.py").write_text(TOKENIZER_MODULE, encoding="utf-8")
+        stub = "cachet_release_chunk_generator:create_wrapping_generator"
+        monkeypatch.setattr(vllm_smoke, "RELEASE_KV_PACKET_GENERATOR_FACTORY", stub)
+        monkeypatch.setitem(vllm_smoke.RELEASE_GENERATOR_FACTORIES, "kv_packet", stub)
+        arms = (
+            _attuner_checkpoint(root / "merged"),
+            {"cache_method": "infoflow_kv"},
+            {"cache_method": "cacheblend"},
+            {"cache_method": "kv_packet", "method_config_digest": method_config_digest({"method": "kv_packet", "stub": True}), **KV_PACKET_ADAPTER},
+        )
+        further = tuple(VLLMReleaseBenchmarkConfig.further_arm(config.release_benchmark, arm) for arm in arms)
+        config = replace(config, further_releases=further)
+        metadata = _metadata()
+        results = run_vllm_release_benchmark(config, metadata)
+    return SimpleNamespace(config=config, servers=servers, budget_checks=budget_checks, metadata=metadata, results=results)
+
+
+def test_a_comparison_job_gates_every_method_against_one_full_prefill_arm(comparison_release_run):
+    run = comparison_release_run
+    config, output = run.config, run.config.output_dir
+    methods = ("vanilla_prefill", *FURTHER_METHODS)
+
+    assert all(result.ok for result in run.results)
+    names = [result.name for result in run.results]
+    assert names.count(f"{ISOLATED_ARM_COMMAND_PREFIX}{BASELINE_PREFILL_ARM}") == 2
+    assert names.count(f"{ISOLATED_ARM_COMMAND_PREFIX}{CACHE_REUSE_ARM}") == 2 * len(methods)
+    datasets = len(SUPPORTED_V1_DATASETS)
+    assert sum(name.startswith("prepare-") for name in names) == datasets
+    assert sum(name.startswith("generate-") for name in names) == 2 * datasets
+    assert sum(name.startswith("derive-") for name in names) == 3 * datasets
+    assert [name for name, _server in run.servers] == [
+        *(f"vllm-server-{arm}-vanilla_prefill-c{level}.log" for level in (1, 2) for arm in (BASELINE_PREFILL_ARM, CACHE_REUSE_ARM)),
+        *(f"vllm-server-{CACHE_REUSE_ARM}-{method}-c{level}.log" for method in FURTHER_METHODS for level in (1, 2)),
+    ]
+    assert run.metadata["release_passes"] == list(methods)
+    for level in (1, 2):
+        baselines = set()
+        for method in methods:
+            record = json.loads((output / f"v1-benchmark-{method}-c{level}.json").read_text(encoding="utf-8"))
+            gate = json.loads((output / f"v1-evidence-gate-{method}-c{level}.json").read_text(encoding="utf-8"))
+            assert gate["ok"] is True and gate["issues"] == [], method
+            assert gate["cold_attested_requests"] == datasets * EXAMPLES_PER_DATASET
+            arms = {arm["arm_id"]: arm for arm in record["experiment_manifest"]["arms"]}
+            assert set(arms) == {BASELINE_PREFILL_ARM, CACHE_REUSE_ARM} and arms[CACHE_REUSE_ARM]["method_id"] == method
+            baselines.add(json.dumps([m for m in record["measurements"] if m["arm_id"] == BASELINE_PREFILL_ARM], sort_keys=True))
+        assert len(baselines) == 1
+
+
+def test_a_comparison_job_generates_vanilla_payloads_once_and_keeps_one_set(comparison_release_run):
+    run = comparison_release_run
+    config = run.config
+    sources = {}
+    for name, server in run.servers:
+        for body in server.requests:
+            if params := body.get("kv_transfer_params"):
+                method = params[DOCUMENT_KV_CACHE_METHOD_PARAM]
+                assert f"-{method}-c" in name
+                sources.setdefault(method, set()).add(Path(params[DOCUMENT_KV_PAYLOAD_URI_PARAM]).parent.parent.name)
+                assert ("document_kv.question_token_ids" in params) is (method == "infoflow_kv")
+    assert sources == {**{method: {"handoffs-vanilla_prefill"} for method in ("vanilla_prefill", *FURTHER_METHODS[:3])}, "kv_packet": {"handoffs-kv_packet"}}
+    assert [path.name for path in config.local_dir.glob("handoffs*")] == ["handoffs-kv_packet"]
+    attuner = next(server_log for server_log in config.output_dir.glob("vllm-server-*-attuner-c1.log")).read_text(encoding="utf-8")
+    assert f"--model {config.further_releases[0].attuner_checkpoint}" in attuner
+
+
+def test_a_comparison_job_can_start_with_a_method_that_has_its_own_payloads(tmp_path, monkeypatch):
+    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path)
+    stub = "cachet_release_chunk_generator:create_wrapping_generator"
+    monkeypatch.setattr(vllm_smoke, "RELEASE_KV_PACKET_GENERATOR_FACTORY", stub)
+    monkeypatch.setitem(vllm_smoke.RELEASE_GENERATOR_FACTORIES, "kv_packet", stub)
+    vanilla = config.release_benchmark
+    digest = method_config_digest({"method": "kv_packet", "stub": True})
+    packet = VLLMReleaseBenchmarkConfig.further_arm(vanilla, {"cache_method": "kv_packet", "method_config_digest": digest, **KV_PACKET_ADAPTER})
+    blend = VLLMReleaseBenchmarkConfig.further_arm(vanilla, {"cache_method": "cacheblend"})
+
+    run_vllm_release_benchmark(replace(config, release_benchmark=packet, further_releases=(vanilla, blend)), _metadata())
+
+    assert [name for name, _server in servers] == [
+        f"vllm-server-{BASELINE_PREFILL_ARM}-kv_packet.log",
+        *(f"vllm-server-{CACHE_REUSE_ARM}-{method}.log" for method in ("kv_packet", "vanilla_prefill", "cacheblend")),
+    ]
+    for method in ("kv_packet", "vanilla_prefill", "cacheblend"):
+        assert json.loads((config.output_dir / f"v1-evidence-gate-{method}.json").read_text(encoding="utf-8"))["ok"] is True
+    assert {path.name for path in config.local_dir.glob("handoffs*")} == {"handoffs-vanilla_prefill", "handoffs-cacheblend"}
+
+
+def test_a_comparison_job_rejects_methods_it_cannot_share_payloads_or_settings_with(tmp_path):
+    config = _release_config(tmp_path)
+    first = config.release_benchmark
+    blend, packet = (VLLMReleaseBenchmarkConfig.further_arm(first, arm) for arm in (
+        {"cache_method": "cacheblend"}, {"cache_method": "kv_packet", "method_config_digest": KV_PACKET_METHOD_CONFIG_DIGEST, **KV_PACKET_ADAPTER}))
+    assert replace(config, further_releases=(blend, packet)).further_releases == (blend, packet)
+    assert replace(config, release_benchmark=packet, further_releases=(first, blend)).further_releases == (first, blend)
+    assert blend.arm_record() == {"cache_method": "cacheblend", "method_config_digest": blend.method_config_digest}
+    for release, further, message in (
+        (first, (packet, blend), "must follow vanilla_prefill before any method with payloads of its own"),
+        (packet, (blend,), "must follow vanilla_prefill before any method with payloads of its own"),
+        (first, (blend, blend), "serves each cache method once"),
+        (first, (replace(blend, warmups=2),), "differ from the first only in their cache method's fields"),
+        (None, (blend,), "need a release_benchmark"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            replace(config, release_benchmark=release, further_releases=further)
+    with pytest.raises(ValueError, match="names a cache_method and only"):
+        VLLMReleaseBenchmarkConfig.further_arm(first, {"cache_method": "cacheblend", "warmups": 2})
+
+
+def test_the_databricks_job_carries_further_arms_to_the_runner(tmp_path):
+    first = VLLMReleaseBenchmarkConfig(raw_dataset_specs=_write_raw_datasets(tmp_path / "raw"))
+    further = tuple(VLLMReleaseBenchmarkConfig.further_arm(first, {"cache_method": method}) for method in ("infoflow_kv", "cacheblend"))
+    job = DatabricksVLLMSmokeJobConfig(
+        benchmark_id="comparison", output_dir=str(tmp_path / "out"), runner_python_file="dbfs:/runner.py", single_user_name="user@example.com",
+        release_benchmark=first, further_releases=further,
+    )
+
+    payload = build_databricks_vllm_smoke_run_submit_payload(job)
+
+    parsed = parse_args(payload["tasks"][0]["spark_python_task"]["parameters"])
+    assert (parsed.release_benchmark, parsed.further_releases) == (first, further)
+
+
+def test_a_volume_checkpoint_is_copied_to_local_disk_once(tmp_path, monkeypatch):
+    config, copies = _release_config(tmp_path / "run"), []
+    release = _attuner_release(config.release_benchmark.raw_dataset_specs, attuner_checkpoint="/Volumes/team/merged")
+    monkeypatch.setattr(vllm_smoke.shutil, "copytree", lambda source, target: (copies.append(source), target.mkdir(parents=True)))
+
+    local = vllm_smoke.localized_release(config, release)
+
+    assert Path(local.attuner_checkpoint) == config.local_root / "attuner-checkpoints" / release.attuner_checkpoint_sha256
+    assert vllm_smoke.localized_release(config, release) == local and copies == ["/Volumes/team/merged"]
+    assert vllm_smoke.localized_release(config, local) is local
 
 
 def test_release_benchmark_plan_publishes_a_cold_latency_gate_end_to_end(release_run):

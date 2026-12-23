@@ -19,13 +19,14 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 import urllib.error
 import urllib.request
 import uuid
 
 from document_kv_cache._hardware_targets import validate_gpu_fingerprint_for_hardware_target
 from document_kv_cache.benchmark_gates import VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE
+from document_kv_cache.benchmark_handoff_derivation import VANILLA_PAYLOAD_METHODS
 from document_kv_cache.benchmark_handoffs import (
     enrich_benchmark_jsonl_with_handoffs,
     generate_benchmark_handoff_bundles,
@@ -33,7 +34,9 @@ from document_kv_cache.benchmark_handoffs import (
 )
 from document_kv_cache.benchmark_plan import (
     ISOLATED_ARM_COMMAND_PREFIX,
+    BenchmarkCommand,
     BenchmarkDatasetPath,
+    BenchmarkJobPlan,
     BenchmarkPlanConfig,
     build_v1_benchmark_plan,
     write_benchmark_job_plan_json,
@@ -47,6 +50,7 @@ from document_kv_cache.benchmark_plan_executor import (
 )
 from document_kv_cache.benchmark_runner import load_v1_jsonl_suite
 from document_kv_cache.benchmarks import (
+    BASELINE_PREFILL_ARM,
     CACHE_REUSE_ARM,
     DEFAULT_HARDWARE_TARGET,
     DOCUMENT_KV_CACHE_METHOD_PARAM,
@@ -174,6 +178,16 @@ RELEASE_GENERATOR_FACTORIES = {
     RELEASE_ATTUNER_CACHE_METHOD: RELEASE_ATTUNER_GENERATOR_FACTORY,
     **RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES,
 }
+# What sets one cache method's release run apart from another's on the same datasets.
+RELEASE_ARM_FIELDS = (
+    "cache_method",
+    "method_config_digest",
+    "kv_packet_adapter_path",
+    "kv_packet_adapter_sha256",
+    "kv_packet_adapter_source",
+    "attuner_checkpoint",
+    "attuner_checkpoint_sha256",
+)
 RELEASE_HANDOFF_DTYPE = "bfloat16"
 RELEASE_MEASUREMENT_SCOPES = ("latency",)
 
@@ -421,6 +435,21 @@ class VLLMReleaseBenchmarkConfig:
                 raise ValueError(f"release {self.cache_method} artifacts carry method_config_digest {digest}")
             object.__setattr__(self, "method_config_digest", digest)
 
+    @classmethod
+    def further_arm(cls, first: "VLLMReleaseBenchmarkConfig", arm: Mapping[str, str]) -> "VLLMReleaseBenchmarkConfig":
+        """``first``'s run with another cache method, from the fields that method declares."""
+
+        unknown = sorted(set(arm) - set(RELEASE_ARM_FIELDS))
+        if unknown or arm.get("cache_method") not in RELEASE_GENERATOR_FACTORIES:
+            raise ValueError(f"a further release arm names a cache_method and only {', '.join(RELEASE_ARM_FIELDS)}")
+        blank = {field_name: "" for field_name in RELEASE_ARM_FIELDS}
+        return replace(first, **{**blank, "generator_factory": RELEASE_GENERATOR_FACTORIES[arm["cache_method"]], **arm})
+
+    def arm_record(self) -> dict[str, str]:
+        """The method-specific fields ``further_arm`` takes."""
+
+        return {field_name: value for field_name in RELEASE_ARM_FIELDS if (value := getattr(self, field_name))}
+
     @property
     def recomputes_selectively(self) -> bool:
         return self.cache_method in RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES
@@ -522,6 +551,11 @@ class VLLMSmokeBenchmarkConfig:
     handoff_generation: VLLMPreparedHandoffGenerationConfig | None = None
     payload_cache_max_bytes: int = 0
     release_benchmark: VLLMReleaseBenchmarkConfig | None = None
+    # Further cache methods the same job serves after release_benchmark's, each with its
+    # own records and gate. They share its prepared inputs and its full-prefill arm.
+    further_releases: tuple[VLLMReleaseBenchmarkConfig, ...] = ()
+    # Names the files of one method's pass in a job that serves several.
+    release_pass: str = ""
 
     def __post_init__(self) -> None:
         if not self.benchmark_id:
@@ -589,6 +623,18 @@ class VLLMSmokeBenchmarkConfig:
                 )
             if self.max_num_seqs < max(self.release_benchmark.request_parallelism):
                 raise ValueError("max_num_seqs must cover the highest release request_parallelism level")
+        object.__setattr__(self, "further_releases", tuple(self.further_releases))
+        if self.further_releases:
+            validate_further_releases(self.release_benchmark, self.further_releases)
+
+    def release_pass_config(self, release: VLLMReleaseBenchmarkConfig) -> "VLLMSmokeBenchmarkConfig":
+        """This job's configuration for one method's pass."""
+
+        return replace(self, release_benchmark=release, further_releases=(), release_pass=release.cache_method)
+
+    @property
+    def release_pass_suffix(self) -> str:
+        return f"-{self.release_pass}" if self.release_pass else ""
 
     @staticmethod
     def release_level_path(path: Path, suffix: str) -> Path:
@@ -678,7 +724,7 @@ class VLLMSmokeBenchmarkConfig:
     @property
     def release_handoff_dir(self) -> Path:
         # Local disk keeps cache-arm payload reads honest once the page cache is evicted.
-        return self.local_dir / "handoffs"
+        return self.local_dir / f"handoffs{self.release_pass_suffix}"
 
     def release_telemetry_path(self, arm_id: str, suffix: str = "") -> Path:
         return self.local_dir / f"vllm-telemetry-{arm_id}{suffix}.jsonl"
@@ -744,18 +790,147 @@ def run_vllm_smoke_benchmark(config: VLLMSmokeBenchmarkConfig) -> None:
         copy_file_if_exists(config.server_log_path, config.server_log_copy_path)
 
 
+def validate_further_releases(
+    first: VLLMReleaseBenchmarkConfig | None,
+    further: tuple[VLLMReleaseBenchmarkConfig, ...],
+) -> None:
+    """Check that one job can serve ``further``'s cache methods after ``first``'s."""
+
+    if first is None:
+        raise ValueError("further_releases need a release_benchmark")
+    releases = (first, *further)
+    methods = [release.cache_method for release in releases]
+    if len(set(methods)) != len(methods):
+        raise ValueError("a release job serves each cache method once")
+    shared = {field_name: getattr(first, field_name) for field_name in RELEASE_ARM_FIELDS} | {"generator_factory": first.generator_factory}
+    if any(replace(release, **shared) != first for release in further):
+        raise ValueError("further releases may differ from the first only in their cache method's fields")
+    generated_by = methods[0]
+    for method in methods[1:]:
+        if method not in VANILLA_PAYLOAD_METHODS:
+            generated_by = method
+        elif generated_by != RELEASE_CACHE_METHOD:
+            raise ValueError(
+                f"{method} reuses the payloads {RELEASE_CACHE_METHOD} generates, so it must follow "
+                f"{RELEASE_CACHE_METHOD} before any method with payloads of its own"
+            )
+
+
 def run_vllm_release_benchmark(
     config: VLLMSmokeBenchmarkConfig,
     metadata: dict[str, object],
 ) -> tuple[BenchmarkCommandResult, ...]:
-    """Execute the publication release benchmark plan in the installed vLLM env."""
+    """Execute the publication release benchmark plan in the installed vLLM env.
+
+    With ``further_releases``, each cache method gets its own pass: its own plan, records,
+    telemetry, and gate, in files that carry the method's name. The full-prefill arm runs
+    once per concurrency level, in the first pass, and every pass merges that record.
+    Methods that store Vanilla KV's payloads reuse the first pass's files; any other pass
+    generates its own after the earlier ones' are deleted, so a node holds one set.
+    """
+
+    if not config.further_releases:
+        return _run_release_pass(config, metadata, first=None)
+    first = payloads = config.release_pass_config(localized_release(config, _required_release(config)))
+    results = list(_run_release_pass(first, metadata, first=None))
+    metadata["release_passes"] = [first.release_pass]
+    for release in config.further_releases:
+        current = config.release_pass_config(localized_release(config, release))
+        if release.cache_method not in VANILLA_PAYLOAD_METHODS:
+            for earlier in config.local_dir.glob("handoffs-*"):
+                shutil.rmtree(earlier)
+            payloads = current
+        pass_metadata = {key: value for key, value in metadata.items() if not key.startswith("release_")}
+        results.extend(_run_release_pass(current, pass_metadata, first=first, payloads=payloads))
+        metadata["release_passes"] = [*cast(list[str], metadata["release_passes"]), current.release_pass]
+        write_json(config.metadata_path, metadata)
+    return tuple(results)
+
+
+def localized_release(config: VLLMSmokeBenchmarkConfig, release: VLLMReleaseBenchmarkConfig) -> VLLMReleaseBenchmarkConfig:
+    """Copy a merged checkpoint on a mounted Volume to local disk once; vLLM and the verifier each read all of it."""
+
+    source = _cluster_file_path(release.attuner_checkpoint)
+    if not source.startswith(("/Volumes/", "/dbfs/")):
+        return release
+    target = config.local_root / "attuner-checkpoints" / release.attuner_checkpoint_sha256
+    if not target.is_dir():
+        partial = target.with_name(f"{target.name}.partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(source, partial)
+        partial.rename(target)
+    return replace(release, attuner_checkpoint=str(target))
+
+
+def _later_pass_plan(
+    plan: BenchmarkJobPlan,
+    config: VLLMSmokeBenchmarkConfig,
+    first: VLLMSmokeBenchmarkConfig,
+    payloads: VLLMSmokeBenchmarkConfig,
+    *,
+    level_suffix: str,
+) -> BenchmarkJobPlan:
+    """One further method's plan: no preparation or full-prefill arm of its own, and handoffs
+    derived from the ``payloads`` pass if it stores Vanilla KV's bytes."""
+
+    release = _required_release(config)
+    derives = release.cache_method in VANILLA_PAYLOAD_METHODS
+    commands: list[BenchmarkCommand] = []
+    for command in plan.preparation_commands:
+        dataset = _release_generate_command_dataset(command.name)
+        if command.name.startswith("prepare-") or (derives and command.name.endswith("-cold-load-sidecars")):
+            continue
+        commands.append(command if dataset is None or not derives else _derive_handoffs_command(config, payloads, dataset))
+    baseline = f"v1-benchmark{{}}.{BASELINE_PREFILL_ARM}.json"
+    own, shared = (
+        str(config.output_dir / baseline.format(f"{pass_config.release_pass_suffix}{level_suffix}")) for pass_config in (config, first)
+    )
+    merge = plan.benchmark_command
+    if merge.argv.count(own) != 1:
+        raise RuntimeError("the release merge command does not name its full-prefill record")
+    return replace(
+        plan,
+        preparation_commands=tuple(commands),
+        arm_benchmark_commands=tuple(
+            command for command in plan.arm_benchmark_commands if command.name != f"{ISOLATED_ARM_COMMAND_PREFIX}{BASELINE_PREFILL_ARM}"
+        ),
+        benchmark_command=replace(merge, argv=tuple(shared if item == own else item for item in merge.argv)),
+    )
+
+
+def _derive_handoffs_command(config: VLLMSmokeBenchmarkConfig, payloads: VLLMSmokeBenchmarkConfig, dataset: str) -> BenchmarkCommand:
+    options = {
+        "--cache-method": _required_release(config).cache_method,
+        "--dataset": dataset,
+        "--input-jsonl": config.release_prepared_jsonl_path(dataset),
+        "--source-manifest-json": payloads.release_handoff_dir / f"{dataset}-manifest.json",
+        "--output-dir": config.release_handoff_dir,
+        "--output-manifest-json": config.release_handoff_dir / f"{dataset}-manifest.json",
+        "--artifact-identity-output-json": config.release_handoff_dir / f"{dataset}-artifact-identity.json",
+    }
+    argv = [str(config.venv_python), "-m", "document_kv_cache.benchmark_handoff_derivation"]
+    return BenchmarkCommand(name=f"derive-{dataset}-handoffs", argv=(*argv, *(str(part) for option in options.items() for part in option)))
+
+
+def _run_release_pass(
+    config: VLLMSmokeBenchmarkConfig,
+    metadata: dict[str, object],
+    *,
+    first: VLLMSmokeBenchmarkConfig | None,
+    payloads: VLLMSmokeBenchmarkConfig | None = None,
+) -> tuple[BenchmarkCommandResult, ...]:
+    """Run one cache method's release.
+
+    ``first`` is the pass whose inputs and full-prefill records it shares, and ``payloads``
+    the one that generated the payload files on the node.
+    """
 
     release = _required_release(config)
     hardware_fingerprint = gpu_hardware_fingerprint()
     validate_gpu_fingerprint_for_hardware_target(hardware_fingerprint, config.hardware_target)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     config.local_dir.mkdir(parents=True, exist_ok=True)
-    levels = [_ReleaseLevel.of(config, level, suffix) for level, suffix in release.levels]
+    levels = [_ReleaseLevel.of(config, level, f"{config.release_pass_suffix}{suffix}") for level, suffix in release.levels]
     metadata.update(
         {
             "release_benchmark": release.to_metadata(),
@@ -767,7 +942,7 @@ def run_vllm_release_benchmark(
     )
     if len(levels) > 1:
         metadata["release_levels"] = [level.to_metadata() for level in levels]
-    write_json(config.metadata_path, metadata)
+    write_json(config.release_level_path(config.metadata_path, config.release_pass_suffix), metadata)
     results: list[BenchmarkCommandResult] = []
     for index, level in enumerate(levels):
         plan_config = build_release_benchmark_plan_config(
@@ -788,6 +963,8 @@ def run_vllm_release_benchmark(
             suffix=level.suffix,
         )
         plan = build_v1_benchmark_plan(plan_config)
+        if first is not None:
+            plan = _later_pass_plan(plan, config, first, payloads or first, level_suffix=release.levels[index][1])
         if index:
             # Later levels serve the handoffs the first level prepared and generated.
             plan = replace(plan, preparation_commands=())
@@ -907,7 +1084,7 @@ def build_release_benchmark_plan_config(
             raw_jsonl=str(raw_path),
             prepared_jsonl=str(config.release_prepared_jsonl_path(dataset)),
             handoff_manifest_json=str(config.release_handoff_dir / f"{dataset}-manifest.json"),
-            handoff_jsonl=str(config.release_prepared_dir / f"{dataset}.handoffs.jsonl"),
+            handoff_jsonl=str(config.release_prepared_dir / f"{dataset}{config.release_pass_suffix}.handoffs.jsonl"),
         )
         for dataset, raw_path in raw_paths.items()
     )
@@ -1055,8 +1232,9 @@ def release_command_context(config: VLLMSmokeBenchmarkConfig, *, suffix: str = "
             )
         if not name.startswith(ISOLATED_ARM_COMMAND_PREFIX):
             yield
-            if generated_dataset is not None:
-                require_release_artifact_method_config(config, generated_dataset)
+            written_dataset = generated_dataset or _release_derive_command_dataset(name)
+            if written_dataset is not None:
+                require_release_artifact_method_config(config, written_dataset)
             return
         arm_id = name.removeprefix(ISOLATED_ARM_COMMAND_PREFIX)
         log_path = config.release_server_log_path(arm_id, suffix)
@@ -1121,6 +1299,10 @@ def _release_runtime_version() -> str:
     if databricks_runtime:
         return f"databricks-runtime-{databricks_runtime}"
     return f"python-{platform.python_version()}"
+
+
+def _release_derive_command_dataset(name: str) -> str | None:
+    return next((dataset for dataset in SMOKE_DATASETS if name == f"derive-{dataset}-handoffs"), None)
 
 
 def _release_generate_command_dataset(name: str) -> str | None:
@@ -2710,6 +2892,7 @@ def parse_args(argv: list[str] | None = None) -> VLLMSmokeBenchmarkConfig:
         package_install_spec=args.package_install_spec,
         handoff_generation=handoff_generation,
         release_benchmark=release_benchmark,
+        further_releases=_further_releases_from_args(args, release_benchmark),
     )
 
 
@@ -2738,6 +2921,17 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
             "--release-method-config-digest and the --release-kv-packet-adapter-* options; "
             "attuner needs --release-method-config-digest and the --release-attuner-checkpoint* options; "
             "infoflow_kv and cacheblend need nothing more."
+        ),
+    )
+    parser.add_argument(
+        "--release-further-arm-json",
+        action="append",
+        default=[],
+        metavar="JSON",
+        help=(
+            "Serve another cache method in the same job, after the first: a JSON object with cache_method and "
+            f"that method's own fields ({', '.join(RELEASE_ARM_FIELDS[1:])}). Repeat for each. "
+            "Every method is gated on its own and shares one full-prefill arm."
         ),
     )
     parser.add_argument(
@@ -2827,6 +3021,18 @@ def _parse_request_parallelism(value: str) -> tuple[int, ...]:
         return tuple(int(item) for item in value.split(","))
     except ValueError as exc:
         raise argparse.ArgumentTypeError("request parallelism levels must be comma-separated integers") from exc
+
+
+def _further_releases_from_args(
+    args: argparse.Namespace,
+    first: VLLMReleaseBenchmarkConfig | None,
+) -> tuple[VLLMReleaseBenchmarkConfig, ...]:
+    arms = [json.loads(raw) for raw in args.release_further_arm_json]
+    if arms and first is None:
+        raise ValueError("--release-further-arm-json needs --release-raw-dataset")
+    if not all(isinstance(arm, Mapping) for arm in arms):
+        raise ValueError("--release-further-arm-json must be a JSON object")
+    return tuple(VLLMReleaseBenchmarkConfig.further_arm(first, arm) for arm in arms if first is not None)
 
 
 def _release_benchmark_config_from_args(args: argparse.Namespace) -> VLLMReleaseBenchmarkConfig | None:

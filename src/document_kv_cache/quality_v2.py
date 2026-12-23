@@ -638,6 +638,7 @@ _EXECUTION_ARM_KEYS = ("cached_arm_id", "vanilla_arm_id")
 _CACHED_ARM_LABELS = {
     "vanilla_prefill": ("Vanilla KV", "Vanilla"),
     "kv_packet": ("KV Packet", "KV Packet"),
+    "infoflow_kv": ("InfoFlow KV", "InfoFlow KV"),
 }
 _DATASET_LABELS = {
     "biography": "Biography",

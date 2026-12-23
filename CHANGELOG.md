@@ -19,10 +19,23 @@
   condition changed after its results were seen. InfoFlow KV beat Vanilla KV by 0.175
   exact match on HotpotQA and 0.090 on MuSiQue, so its `live_canary` is `passed`;
   CacheBlend beat it on neither, so its `live_canary` is `failed`.
+- The pre-registered final comparison in `benchmarks/appendix/final-method-comparison/`
+  served full prefill, Vanilla KV, KV Packet, Attuner, InfoFlow KV, and CacheBlend on every
+  Quality v2 example and at 8K to 32K tokens on an L40S. No cache method matches full
+  prefill on HotpotQA or MuSiQue. Attuner and InfoFlow KV score best among them on HotpotQA
+  (0.369 and 0.364 exact match, against 0.496 for full prefill and 0.180 for Vanilla KV);
+  KV Packet and Attuner cost at most 1.4% more time to first token than Vanilla KV, and
+  InfoFlow KV and CacheBlend 32% to 75% more. Attuner's and InfoFlow KV's
+  `publication_evidence` is `passed`, and InfoFlow KV's Quality v2 report is sealed.
 - Runtime operations gain a stage (`RuntimeOperationStage`): token selection and
   recomputation handlers can run on KV the engine already holds
   (`apply_engine_operation_handlers`) instead of on payload bytes. The provider
   and the adapters now bind Cachet's own handlers unless given a registry.
+- vLLM release benchmark: one job can serve several cache methods
+  (`--release-further-arm-json`), each gated on its own against one shared
+  full-prefill arm. `cachet.benchmark_handoff_derivation` derives Attuner's, InfoFlow
+  KV's, and CacheBlend's handoffs from Vanilla KV's over the same payload files, so
+  such a job generates them once.
 - vLLM release benchmark: `--release-cache-method infoflow_kv` and `cacheblend`,
   which also fail unless every cache request recomputed its tokens once per load.
 - InfoFlow KV (arXiv 2603.05353): its Qwen3-14B passage-split result, run with the

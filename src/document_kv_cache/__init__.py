@@ -20,6 +20,7 @@ _PUBLIC_SUBMODULES = frozenset(
         "benchmark_plan",
         "benchmark_plan_executor",
         "benchmark_handoff_bundles",
+        "benchmark_handoff_derivation",
         "benchmark_handoffs",
         "benchmark_metrics",
         "benchmark_dataset_sources",

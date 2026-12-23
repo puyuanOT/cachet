@@ -71,7 +71,11 @@ Attuner load injected its whole cached prefix into the merged checkpoint its
 artifacts name, and Attuner beat Vanilla KV by 0.170 exact match on HotpotQA and
 0.060 on MuSiQue, within 0.005 of the
 [Transformers canary](../benchmarks/appendix/attuner-quality-v2-canary/).
-Publication evidence awaits the final comparison.
+Its `publication_evidence` is `passed`, from the
+[final comparison](../benchmarks/appendix/final-method-comparison/) on every
+HotpotQA and MuSiQue protocol example: exact match 0.369 and 0.086, against 0.180
+and 0.012 for Vanilla KV and 0.496 and 0.184 for full prefill, at Vanilla KV's
+time to first token.
 
 ## Generating Artifacts
 

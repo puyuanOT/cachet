@@ -53,6 +53,7 @@ __all__ = [
     "READER_ADAPTER_CHECKPOINT_RECORD_TYPE",
     "READER_ADAPTER_SIDECAR",
     "AttunerChunkGenerator",
+    "attuner_adapter_from_env",
     "attuner_method_config",
     "build_attuner_chunk_generator",
     "checkpoint_file_digests",
@@ -296,6 +297,12 @@ def build_attuner_chunk_generator() -> AttunerChunkGenerator:
     ``CACHET_ATTUNER_CHECKPOINT_SHA256`` its expected merged-checkpoint digest.
     """
 
+    return AttunerChunkGenerator(_build_transformers_kv_chunk_generator(pre_rope=True), attuner_adapter_from_env())
+
+
+def attuner_adapter_from_env() -> AdapterIdentity:
+    """The adapter of the merged checkpoint that the ``CACHET_ATTUNER_CHECKPOINT*`` variables name."""
+
     checkpoint = _required_env(CACHET_ATTUNER_CHECKPOINT_ENV)
     expected = _required_env(CACHET_ATTUNER_CHECKPOINT_SHA256_ENV)
     adapter = read_reader_adapter_sidecar(checkpoint)
@@ -303,7 +310,7 @@ def build_attuner_chunk_generator() -> AttunerChunkGenerator:
         raise ValueError(f"{checkpoint} has no {READER_ADAPTER_SIDECAR}")
     if adapter.merged_checkpoint_sha256 != expected:
         raise ValueError(f"{checkpoint} is merged checkpoint {adapter.merged_checkpoint_sha256}, expected {expected}")
-    return AttunerChunkGenerator(_build_transformers_kv_chunk_generator(pre_rope=True), adapter)
+    return adapter
 
 
 def main(argv: Sequence[str] | None = None) -> int:
