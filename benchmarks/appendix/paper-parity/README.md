@@ -1,0 +1,121 @@
+# Do Cachet's Methods Match Their Papers' Code?
+
+Status: **pre-registered; runs pending.** This file fixes the inputs, arms, rules, and
+budget before any run. Results are added below them without changing any of them.
+
+Evidence level: **canary** (see
+[`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
+
+So far the authors' code ran on the authors' benchmarks, and Cachet ran on Quality v2. Here
+Cachet serves each paper's own prompts, with the paper's decoding and metric, through its
+vLLM path, and is compared example by example with the authors' code. A second part asks why
+InfoFlow KV gains less on Quality v2 than in its authors' setup.
+
+## What Is Compared
+
+| | KV Packet | InfoFlow KV | Attuner |
+| --- | --- | --- | --- |
+| Model | Qwen3-4B-Instruct-2507 | Qwen3-4B-Instruct-2507 | Qwen3-4B |
+| Prompts | Upstream's HotpotQA, MuSiQue, NIAH (RULER 8192), and Biography | LongBench 2WikiMQA, HotpotQA, and MuSiQue | The paper's MuSiQue set: supporting paragraphs only |
+| Examples | Positions 0 to 499 of each | The 199 scored examples of each | All 2,417 |
+| Metric | Upstream's token counts, as per-example F1 | The harness's F1 | Official answer F1 |
+| Reference | [Per-example counts](../kv-packet-upstream-complete/) and answers of the authors' code | [Per-example F1](../infoflow-kv-upstream-reproduction/), without the sink token | The authors' code with adapters retrained here |
+| Arms in Cachet | Full prefill, KV Packet | Full prefill, Vanilla KV, InfoFlow KV | Full prefill, Vanilla KV, Attuner |
+
+Every arm gets the token ids the authors' code builds for it, and decodes greedily up to
+their token limit. Cachet differs from their code only by design: it caches a contiguous
+prefix, so text between documents rides on a neighbouring segment, and Vanilla KV and
+InfoFlow KV leave the prefix's last partial 16-token block to vLLM.
+
+### Attuner: Retraining On Qwen3-4B
+
+Phase 1A's adapters and teacher answers were lost: its job copied only logs, status, and
+scores to the Volume. The user chose to repeat the authors' full recipe. The code, data,
+model, and environment are Phase 1A's pins, and the prepared data must equal Phase 1A's file
+by file. [`attuner_retrain_job.py`](attuner_retrain_job.py) runs it:
+
+1. **Teacher answers.** The authors' collector, split over four nodes with its own shard
+   option and merged by its own code.
+2. **Two adapters,** each trained by the authors' trainer: on documents at local positions,
+   which is the paper's method, and at true positions, which is what Cachet injects today
+   (Phase 1A's patch).
+3. **The authors' evaluation** of both on MuSiQue. Full prefill and unadapted reuse do not
+   depend on the adapters, so their scores are Phase 1A's.
+
+The retraining is accepted if the local-position adapter's F1 is within 3.0 of the paper's
+58.06 and the 95% interval of its difference from unadapted reuse lies above 0, the rule
+Phase 1A used. Cachet then serves both adapters. Local positions need a new injection mode,
+which this phase adds.
+
+## Pass Rule
+
+For each method, in this order:
+
+1. **Full prefill first.** If Cachet's mean per-example F1 differs from the authors' full
+   prefill by more than 0.03 on a dataset, the prompt or decoding is suspect, and the cause
+   is found before any score of the method is read.
+2. **The method matches** if the 95% interval of the paired difference in per-example F1,
+   Cachet minus the authors' code, lies within ±0.05 on every dataset and within ±0.03 over
+   all of the method's datasets together. For Attuner this must hold for both adapters.
+3. **InfoFlow KV also chooses the same tokens:** over 20 examples per dataset, the median
+   share of the authors' chosen tokens that Cachet also chooses is at least 0.9.
+
+If a method fails, the authors' code is rerun with Cachet's segment boundaries to find the
+difference. It is fixed and checked once more. A second failure stops that method, and the
+user is asked before anything is optimized.
+
+**Sample size.** In the [vLLM canary](../infoflow-kv-vllm-canary/) the per-example scores of
+Cachet and the authors' code differed with a standard deviation of 0.14, an interval of about
+±0.02 on 199 examples. KV Packet's answers reason for up to 512 tokens and may vary more. So
+full prefill runs first on 100 HotpotQA and 100 MuSiQue examples. If its spread implies an
+interval wider than ±0.025 on 500 examples, KV Packet runs on positions 0 to 999 instead.
+This is settled before any KV Packet score is read.
+
+Per-example F1 is used because upstream's pooled F1 moves with single long answers: on
+upstream's first 100 NIAH examples two answers that repeat words to the token limit hold 238
+of KV Packet's 314 wrong tokens. Pooled F1 is reported beside it.
+
+## Why InfoFlow KV Gains Less On Quality v2
+
+The 199 HotpotQA and 199 MuSiQue questions of the authors' test are also Quality v2
+questions. On them InfoFlow KV closes 0.89 and 0.96 of the F1 gap between plain reuse and
+full prefill in the authors' setup, and 0.58 and 0.65 in Quality v2's. This part changes one
+factor at a time on those questions, with full prefill, Vanilla KV, and InfoFlow KV in Cachet:
+
+| Factor | Change | Compared with |
+| --- | --- | --- |
+| Metric | Both setups' answers scored both ways, with no new runs | |
+| Prompt | Quality v2's question template on the authors' documents, and theirs on ours | The setup whose documents it uses |
+| Document size | The authors' documents, each cut to its first 250 tokens | The authors' setup |
+| Context length | Our documents among unrelated paragraphs of the same dataset, up to 15,000 tokens | Our setup |
+| Tokens recomputed | 2,250 tokens on our prompts instead of 15% (about 400) | Our setup |
+
+A factor is a **cause** if changing it alone moves the closed share, over both datasets
+together, by at least 0.15 with a 95% interval that excludes 0. Anything smaller is reported
+as unresolved. These are test-set questions. They explain the gap, and nothing is tuned on
+them.
+
+## Statistics
+
+Intervals are 95% percentile intervals from 10,000 paired bootstrap resamples of examples,
+with seed 20261223. Pooled differences resample within each dataset and weight every example
+equally. Every result is published whatever it shows.
+
+## Execution
+
+- **Nodes.** On-demand `g6e.8xlarge` (one L40S), at most six at once. A job that gets no node
+  is retried up to three times, 15 minutes apart.
+- **Nothing costly stays on a node.** A job succeeds only after every teacher answer, adapter,
+  and prediction is on the Volume and has been read back with a matching SHA-256.
+- **Stop.** A job that fails for its own reasons leaves a marker that keeps its retries from
+  starting. It is rerun once after the cause is found, and a second failure stops the part.
+- **Harness.** The code that serves the papers' prompts through Cachet, and the verifier, are
+  committed before any Cachet job of this phase.
+- **Budget.** The phase is capped at 100 GPU-hours (workload `paper-parity`), counted from
+  each cluster request to its end, lost attempts included. The approved plan's 50 did not
+  cover the retraining the user chose, which adds about 50. About 76 are expected: 49 for
+  Attuner, 8 for KV Packet, 7 for InfoFlow KV, 9 for the gap, and 3 for setup and reruns. If
+  the projection passes 80, the user is told, and nothing runs past the cap without the
+  user's agreement.
+
+[`campaign-plan.json`](campaign-plan.json) holds these settings and every input's digest.

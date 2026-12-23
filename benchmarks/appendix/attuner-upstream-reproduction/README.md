@@ -79,7 +79,10 @@ The run departs from upstream's README in these ways:
 
 [`attuner_job.py`](attuner_job.py) runs the steps as Databricks jobs on the node.
 It mirrors logs, status, and per-example scores to a Unity Catalog Volume.
-Predictions, teacher answers, and adapters stay on the node and the Volume.
+Predictions, teacher answers, and adapters stayed on the node's local disk.
+**Correction (2026-12-23):** this file first said they were also on the Volume. The job never
+copied them there, and they were lost when the node was terminated.
+[`paper-parity/`](../paper-parity/) retrains the adapters.
 
 ## Position Ablation
 
