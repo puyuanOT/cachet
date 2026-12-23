@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from document_kv_cache.attuner import READER_ADAPTER_SIDECAR
+
 APPENDIX = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix"
 EVIDENCE_DIR = APPENDIX / "paper-parity"
 BASE_DRIVER = APPENDIX / "attuner-upstream-reproduction" / "attuner_job.py"
@@ -402,6 +404,39 @@ def test_the_parity_job_keeps_each_run_once_and_stops_after_a_failure(parity_job
     with pytest.raises(SystemExit, match="job not started: job failed: SystemExit: bad failed with 4"):
         run("later")
     assert len(installs) == 2
+
+
+def test_the_parity_job_merges_an_adapter_on_the_node_and_serves_the_result(parity_job, tmp_path, monkeypatch):
+    files = [tmp_path / name for name in ("adapter.pt", "adapter_config.json", "serve.py", "cachet.whl", "input.jsonl")]
+    for path in files:
+        path.write_text(path.name)
+    files[2].write_text("import pathlib, sys\noption = lambda name: sys.argv[sys.argv.index(name) + 1]\nopen(option('--output'), 'w').write(pathlib.Path(option('--served-model'), 'weights').read_text())\n")
+    monkeypatch.setattr(parity_job, "install", lambda *args: (sys.executable, dict(parity_job.os.environ), {"gpu": "test"}))
+    real, commands = parity_job.subprocess.run, []
+
+    def run(command, **options):
+        if "merge" not in command and "-c" not in command:
+            return real(command, **options)
+        commands.append(command)
+        if "merge" in command:
+            option = lambda name: Path(command[command.index(name) + 1])  # noqa: E731
+            assert sorted(path.name for path in option("--adapter-dir").iterdir()) == ["adapter.pt", "adapter_config.json"]
+            assert [path.name for path in option("--base-dir").iterdir()] == ["model"]
+            option("--output-dir").mkdir()
+            (option("--output-dir") / "weights").write_text("merged")
+            (option("--output-dir") / READER_ADAPTER_SIDECAR).write_text("{}")
+        else:
+            (Path(command[-1]) / ".cache").mkdir(parents=True)
+            (Path(command[-1]) / "model").write_text("base")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(parity_job.subprocess, "run", run)
+    pinned = [f"{path}={_sha(path)}" for path in files]
+    merge = {"base_model": "org/model", "base_revision": "abc", "adapter_files": pinned[:2], "source": "phase-a", "document_positions": "segment_start"}
+    value = {"name": "local", "input": pinned[4], "arms": "attuner", "max_model_len": 64, "merge": merge}
+    assert parity_job.main(["--run-label", "job", "--output-dir", str(tmp_path / "volume"), "--wheel", pinned[3], "--script", pinned[2], "--local-root", str(tmp_path / "node"), "--run", json.dumps(value)]) == 0
+    assert (tmp_path / "volume" / "local" / "answers.jsonl").read_text() == "merged" and (tmp_path / "volume" / "local" / READER_ADAPTER_SIDECAR).exists()
+    assert commands[0][-3:-1] == ["org/model", "abc"] and commands[1][-2:] == ["--document-positions", "segment_start"]
 
 
 def test_the_parity_job_serves_the_pinned_base_model_unless_a_run_names_another(parity_job):

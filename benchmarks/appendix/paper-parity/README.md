@@ -58,7 +58,9 @@ For each method, in this order:
    Cachet minus the authors' code, lies within ±0.05 on every dataset and within ±0.03 over
    all of the method's datasets together. For Attuner this must hold for both adapters.
 3. **InfoFlow KV also chooses the same tokens:** over 20 examples per dataset, the median
-   share of the authors' chosen tokens that Cachet also chooses is at least 0.9.
+   share of the authors' chosen tokens that Cachet also chooses is at least 0.9. The 20 are
+   evenly spaced over each dataset's 199, and the authors' tokens come from their unmodified
+   scorer on the same segments ([`upstream_reference.py`](../infoflow-kv-vllm-canary/upstream_reference.py)).
 
 If a method fails, the authors' code is rerun with Cachet's segment boundaries to find the
 difference. It is fixed and checked once more. A second failure stops that method, and the

@@ -4,7 +4,10 @@ Installs Cachet's pinned vLLM environment and the wheel, then serves each ``--ru
 A run is a JSON object: ``name``, ``input`` (``PATH=SHA256``), ``arms``, ``max_model_len``,
 and optionally ``start``, ``end``, ``env``, ``served_model``, ``served_revision``, and
 ``recompute_tokens``. ``files`` maps an environment variable to a ``PATH=SHA256`` that is
-copied to the node, such as a KV Packet adapter.
+copied to the node, such as a KV Packet adapter. ``merge`` builds Attuner's merged checkpoint on
+the node and serves it: ``base_model``, ``base_revision``, ``adapter_files`` (a ``PATH=SHA256``
+for ``adapter.pt`` and one for ``adapter_config.json``), ``source``, and, for an adapter trained
+at local positions, ``document_positions``.
 
 Every run's answers and telemetry are copied to ``--output-dir`` and read back before the
 next run starts. A finished run is not repeated by a retry. A job that fails for its own
@@ -130,6 +133,35 @@ def install(wheel: Path, local: Path, label: str) -> tuple[str, dict[str, str], 
     return str(config.venv_python), env, {"versions": vllm_smoke.installed_versions(config.venv_python), "gpu": vllm_smoke.gpu_hardware_fingerprint()}
 
 
+def merge_commands(python: str, merge: Mapping[str, Any], base: Path, adapter: Path, output: Path) -> list[list[str]]:
+    """Download the pinned base checkpoint, then merge the adapter into it with Cachet's own tool."""
+
+    download = "import sys; from huggingface_hub import snapshot_download as get; get(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], ignore_patterns=['.cache/*'])"
+    command = [
+        python, "-m", "cachet.attuner", "merge", "--base-dir", str(base), "--adapter-dir", str(adapter), "--output-dir", str(output),
+        "--base-model-id", merge["base_model"], "--base-model-revision", merge["base_revision"], "--source", merge["source"],
+    ]
+    if merge.get("document_positions"):
+        command += ["--document-positions", merge["document_positions"]]
+    return [[python, "-c", download, merge["base_model"], merge["base_revision"], str(base)], command]
+
+
+def merged_checkpoint(run: Mapping[str, Any], *, python: str, env: Mapping[str, str], local: Path, log: Path) -> Path:
+    merge, root = run["merge"], local / "merged" / run["name"]
+    shutil.rmtree(root, ignore_errors=True)
+    (root / "adapter").mkdir(parents=True)
+    for spec in merge["adapter_files"]:
+        source = fetch(spec, local)
+        shutil.copyfile(source, root / "adapter" / source.name)
+    for command in merge_commands(python, merge, root / "base", root / "adapter", root / "checkpoint"):
+        with log.open("a", encoding="utf-8") as handle:
+            subprocess.run(command, env=dict(env), stdout=handle, stderr=subprocess.STDOUT, check=True)
+        # Hugging Face's own bookkeeping is not part of the checkpoint.
+        shutil.rmtree(root / "base" / ".cache", ignore_errors=True)
+    shutil.rmtree(root / "base")
+    return root / "checkpoint"
+
+
 def serve(run: Mapping[str, Any], *, python: str, script: Path, env: Mapping[str, str], environment: Mapping[str, Any], local: Path, output_dir: Path, log: Path) -> None:
     kept = output_dir / run["name"]
     if (kept / "complete.json").exists():
@@ -138,6 +170,12 @@ def serve(run: Mapping[str, Any], *, python: str, script: Path, env: Mapping[str
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     files = {name: str(fetch(spec, local)) for name, spec in run.get("files", {}).items()}
+    if "merge" in run:
+        checkpoint = merged_checkpoint(run, python=python, env=env, local=local, log=log)
+        run = {**run, "served_model": str(checkpoint)}
+        from document_kv_cache.attuner import READER_ADAPTER_SIDECAR
+
+        shutil.copyfile(checkpoint / READER_ADAPTER_SIDECAR, out / READER_ADAPTER_SIDECAR)
     command = serve_command(python, script, run, fetch(run["input"], local), out, local / "work" / run["name"])
     started = time.time()
     with log.open("a", encoding="utf-8") as handle:
@@ -149,6 +187,8 @@ def serve(run: Mapping[str, Any], *, python: str, script: Path, env: Mapping[str
     kept_files = {path.name: keep(path, kept / path.name) for path in sorted(out.iterdir())}
     complete = {"run": dict(run), "environment": dict(environment), "elapsed_s": round(time.time() - started, 1), "files": kept_files}
     (kept / "complete.json").write_text(json.dumps(complete, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    if "merge" in run:
+        shutil.rmtree(local / "merged" / run["name"])
 
 
 if __name__ == "__main__":
