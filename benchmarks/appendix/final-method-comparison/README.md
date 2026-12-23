@@ -1,7 +1,7 @@
 # Final Comparison: Six Ways To Serve Document Prompts On vLLM 0.30.0
 
-Status: **pre-registered; runs pending.** This file fixes the inputs, arms, rules, and
-budgets before any run. Results are added below them without changing any of them.
+Status: **latency complete ([results](#latency-results)); quality running.** Everything
+up to the results was fixed before any run and has not changed.
 
 Evidence level: **publication** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -152,3 +152,92 @@ without it.
 - 32K prompts are not run at concurrency 4, for the memory reason above.
 - Payloads are shared between the methods that store the same bytes, which roughly halves the
   quality run's cost.
+
+## Latency Results
+
+All 12 jobs passed on their first attempt, and every rule below is the registered one.
+
+- **With one request at a time, Vanilla KV, KV Packet, and Attuner are faster than full
+  prefill:** median TTFT is about 1.4 times faster at 8K, 1.7 times at 16K, and 2.1 times
+  at 32K.
+- **KV Packet and Attuner have no TTFT cost beyond 3% over Vanilla KV** at any length or
+  concurrency level. KV Packet's is 0.9% to 1.4% and Attuner's at most 0.4%.
+- **InfoFlow KV and CacheBlend give back most of that gain.** Both cost more than 3% over
+  Vanilla KV everywhere: their median TTFT is 1.3 to 1.8 times Vanilla KV's. Alone, they are
+  slower than full prefill at 8K, 3% to 5% faster at 16K, and 18% faster at 32K. Recomputing
+  15% of the tokens took a median 0.42 s (InfoFlow KV) and 0.40 s (CacheBlend) at 16K, and
+  1.11 s for both at 32K.
+- **Under concurrency no cache method is shown to improve median TTFT.** At concurrency 2 Vanilla KV, KV
+  Packet, and Attuner are inconclusive against full prefill, and at concurrency 4 every cache
+  method is slower: Vanilla KV's median TTFT is 1.8 times full prefill's at 8K and 2.1 times at 16K.
+  Cold loads share one local disk. A 16K load took a median 0.58 s alone and 3.07 s at
+  concurrency 4.
+- **Whole responses of 256 tokens still finish sooner** with Vanilla KV, KV Packet, and
+  Attuner at every length and level, by 3% to 26%. InfoFlow KV and CacheBlend are slower
+  than full prefill at 8K and at 16K with concurrency 4, and 1% to 9% faster elsewhere.
+
+These are cold loads: each payload is evicted from the page cache before its request. A
+service that keeps payloads in memory avoids the shared disk; see
+[resident payloads](../vllm-0300-l40s-resident-payloads/). The concurrency results repeat the
+[earlier L40S run](../vllm-0300-bf16-latency-l40s/), where Vanilla KV's ratio at 16K and
+concurrency 4 was 0.470, against 0.480 here.
+
+Median TTFT in seconds, over 256 requests per arm:
+
+| Prompt | Concurrency | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8K | 1 | 0.46 | 0.33 | 0.34 | 0.33 | 0.54 | 0.51 |
+| 8K | 2 | 0.65 | 0.64 | 0.64 | 0.64 | 1.04 | 0.99 |
+| 8K | 4 | 0.82 | 1.43 | 1.45 | 1.43 | 2.00 | 1.92 |
+| 16K | 1 | 1.15 | 0.66 | 0.67 | 0.66 | 1.11 | 1.09 |
+| 16K | 2 | 1.43 | 1.48 | 1.50 | 1.48 | 2.18 | 2.14 |
+| 16K | 4 | 1.85 | 3.86 | 3.90 | 3.87 | 5.17 | 5.11 |
+| 32K | 1 | 3.19 | 1.54 | 1.56 | 1.55 | 2.71 | 2.71 |
+| 32K | 2 | 3.89 | 3.93 | 3.97 | 3.93 | 5.33 | 5.34 |
+
+Full prefill's median TTFT over each method's, with 95% intervals. Above 1 is faster:
+
+| Prompt | Concurrency | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 8K | 1 | 1.39 [1.34, 1.40] | 1.38 [1.32, 1.39] | 1.39 [1.34, 1.40] | 0.86 [0.84, 0.87] | 0.91 [0.89, 0.92] |
+| 8K | 2 | 1.02 [0.90, 1.29] | 1.01 [0.89, 1.28] | 1.02 [0.89, 1.29] | 0.63 [0.55, 0.79] | 0.66 [0.58, 0.83] |
+| 8K | 4 | 0.57 [0.52, 0.62] | 0.56 [0.52, 0.61] | 0.57 [0.52, 0.62] | 0.41 [0.37, 0.44] | 0.43 [0.39, 0.46] |
+| 16K | 1 | 1.74 [1.71, 1.82] | 1.71 [1.68, 1.82] | 1.74 [1.72, 1.81] | 1.03 [1.02, 1.06] | 1.05 [1.04, 1.08] |
+| 16K | 2 | 0.97 [0.89, 1.17] | 0.95 [0.88, 1.15] | 0.97 [0.89, 1.17] | 0.65 [0.60, 0.80] | 0.67 [0.61, 0.82] |
+| 16K | 4 | 0.48 [0.47, 0.49] | 0.48 [0.47, 0.48] | 0.48 [0.47, 0.48] | 0.36 [0.35, 0.36] | 0.36 [0.36, 0.37] |
+| 32K | 1 | 2.06 [2.04, 2.10] | 2.04 [2.01, 2.07] | 2.06 [2.04, 2.10] | 1.18 [1.17, 1.20] | 1.18 [1.17, 1.20] |
+| 32K | 2 | 0.99 [0.91, 1.13] | 0.98 [0.90, 1.12] | 0.99 [0.91, 1.13] | 0.73 [0.67, 0.84] | 0.73 [0.67, 0.84] |
+
+The same for time to completion:
+
+| Prompt | Concurrency | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 8K | 1 | 1.03 [1.03, 1.03] | 1.03 [1.03, 1.03] | 1.03 [1.03, 1.04] | 0.98 [0.98, 0.98] | 0.99 [0.99, 0.99] |
+| 8K | 2 | 1.05 [1.05, 1.06] | 1.05 [1.05, 1.05] | 1.05 [1.05, 1.06] | 0.97 [0.97, 0.97] | 0.98 [0.98, 0.98] |
+| 8K | 4 | 1.05 [1.04, 1.05] | 1.04 [1.04, 1.05] | 1.05 [1.04, 1.05] | 0.96 [0.96, 0.96] | 0.97 [0.97, 0.97] |
+| 16K | 1 | 1.11 [1.10, 1.11] | 1.10 [1.10, 1.11] | 1.10 [1.10, 1.11] | 1.01 [1.01, 1.01] | 1.01 [1.01, 1.02] |
+| 16K | 2 | 1.12 [1.12, 1.13] | 1.12 [1.12, 1.12] | 1.12 [1.12, 1.12] | 1.01 [1.01, 1.02] | 1.02 [1.01, 1.03] |
+| 16K | 4 | 1.05 [1.05, 1.06] | 1.05 [1.05, 1.05] | 1.05 [1.05, 1.05] | 0.94 [0.93, 0.94] | 0.94 [0.94, 0.94] |
+| 32K | 1 | 1.26 [1.25, 1.27] | 1.25 [1.25, 1.26] | 1.26 [1.25, 1.27] | 1.06 [1.06, 1.07] | 1.06 [1.06, 1.07] |
+| 32K | 2 | 1.23 [1.22, 1.24] | 1.22 [1.22, 1.23] | 1.23 [1.22, 1.24] | 1.09 [1.08, 1.09] | 1.08 [1.08, 1.09] |
+
+Vanilla KV's median TTFT over each other method's. An interval at or above 0.97 means no cost
+beyond 3%:
+
+| Prompt | Concurrency | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8K | 1 | 0.991 [0.984, 0.994] | 0.999 [0.987, 1.003] | 0.621 [0.616, 0.630] | 0.655 [0.652, 0.667] |
+| 8K | 2 | 0.988 [0.982, 0.995] | 0.996 [0.989, 1.001] | 0.613 [0.608, 0.621] | 0.647 [0.643, 0.657] |
+| 8K | 4 | 0.987 [0.984, 0.989] | 0.999 [0.997, 1.001] | 0.716 [0.715, 0.721] | 0.745 [0.744, 0.747] |
+| 16K | 1 | 0.986 [0.979, 1.002] | 1.001 [0.995, 1.007] | 0.593 [0.581, 0.598] | 0.606 [0.593, 0.611] |
+| 16K | 2 | 0.986 [0.985, 0.988] | 1.000 [0.998, 1.003] | 0.678 [0.673, 0.703] | 0.691 [0.685, 0.716] |
+| 16K | 4 | 0.990 [0.989, 0.991] | 0.999 [0.998, 0.999] | 0.748 [0.747, 0.749] | 0.756 [0.755, 0.758] |
+| 32K | 1 | 0.987 [0.983, 0.989] | 0.998 [0.995, 0.999] | 0.570 [0.567, 0.578] | 0.570 [0.566, 0.580] |
+| 32K | 2 | 0.991 [0.988, 0.992] | 0.999 [0.997, 1.000] | 0.737 [0.734, 0.751] | 0.736 [0.733, 0.753] |
+
+A method's place in its job made no visible difference: KV Packet's median TTFT ratio to
+Vanilla KV was 1.012 running first and 1.013 running last.
+
+[`latency.json`](latency.json) holds every request's timings, each pass's checks, and these
+statistics. `closed_record_sha256` `7fb4ac095894c910c90f92c1caa6a61e472df3a9b214e561e52ea213e00a5766`. The jobs took
+26.38 GPU-hours.

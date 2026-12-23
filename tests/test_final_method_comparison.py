@@ -264,3 +264,9 @@ def test_latency_verdicts_follow_the_pre_registered_rules(verifier, latency_reco
     record["jobs"][0]["levels"]["1"]["rows"][3][2] *= 9
     record["jobs"][0]["levels"]["1"]["methods"]["infoflow_kv"]["recomputations"] = 64
     assert "latency-hotpotqa-8k at concurrency 1: infoflow_kv's gate, loads, or recomputations are incomplete" in verifier.verify_latency(_sealed(verifier, record))
+
+
+def test_the_published_latency_record_verifies_and_the_readme_cites_it(verifier):
+    record = json.loads(verifier.LATENCY_RECORD.read_text(encoding="utf-8"))
+    assert verifier.verify_latency(record, bootstrap=False) == []
+    assert record["closed_record_sha256"] in (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
