@@ -1,0 +1,106 @@
+"""Tests of the recomputation profile that Phase C's changes are chosen from."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from test_selective_recompute import HEAD_DIM, KV_HEADS, LAYERS, SCORING, TinyDecoder  # noqa: E402
+
+from vllm_kv_injection import selective_recompute as sr  # noqa: E402
+
+APPENDIX = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix"
+EVIDENCE_DIR = APPENDIX / "faster-recompute"
+PLAN = json.loads((EVIDENCE_DIR / "campaign-plan.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def profile():
+    spec = importlib.util.spec_from_file_location("recompute_profile", EVIDENCE_DIR / "recompute_profile.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def kernel(query, key, value, *, custom_mask, causal, kv_layout):
+    """FlashInfer's documented contract: ``[tokens, heads, head_dim]``, grouped KV heads, and a little-endian packed mask."""
+
+    assert causal is False and kv_layout == "NHD" and custom_mask.dtype == torch.uint8 and custom_mask.dim() == 1
+    bits = (custom_mask[:, None] >> torch.arange(8, dtype=torch.uint8)) & 1
+    mask = bits.flatten()[: len(query) * len(key)].view(len(query), len(key)).bool()
+    groups = query.shape[1] // key.shape[1]
+    keys, values = (part.transpose(0, 1).repeat_interleave(groups, dim=0) for part in (key, value))
+    return torch.nn.functional.scaled_dot_product_attention(query.transpose(0, 1), keys, values, attn_mask=mask).transpose(0, 1)
+
+
+CONTEXT = {"segments": [[index % 60 for index in range(start, start + size)] for start, size in ((0, 9), (9, 40), (49, 35))], "question": [3, 1, 4, 1, 5]}
+
+
+def _pages(blocks: int):
+    generator = torch.Generator().manual_seed(3)
+    return [torch.randn((blocks, KV_HEADS, 16, 2 * HEAD_DIM), generator=generator, dtype=torch.float64) for _ in range(LAYERS)]
+
+
+@pytest.mark.parametrize("blocks", ((1, 2, 3, 4, 5), (4, 1, 6, 2, 0)))
+def test_every_lead_chooses_the_same_tokens_and_writes_the_same_kv(profile, blocks):
+    slots = torch.tensor([block * 16 + offset for block in blocks for offset in range(16)])
+    results = {}
+    for lead, parts in profile.LEADS.items():
+        pages = _pages(8)
+        with profile.applied(parts, kernel):
+            # The profile's own ratio would choose too few of 80 tokens to exercise both halves of the mask.
+            profile.RATIO, ratio = 0.5, profile.RATIO
+            try:
+                chosen = profile.recompute(TinyDecoder(), pages, slots, CONTEXT, torch.device("cpu"), SCORING)
+            finally:
+                profile.RATIO = ratio
+        results[lead] = (chosen.positions, pages)
+    positions, pages = results["today"]
+    assert len(positions) == 40 and int(positions[0]) >= 9 and not torch.equal(pages[-1], _pages(8)[-1])
+    for lead, (other, written) in results.items():
+        assert torch.equal(other, positions), lead
+        assert all(torch.allclose(a, b, atol=1e-9) for a, b in zip(pages, written, strict=True)), lead
+    assert sr.cached_attention.__name__ == "cached_attention" and sr.TritonCachedKV.read.__name__ == "read" and "slice_read" not in sr.TritonCachedKV.read.__qualname__
+
+
+def test_a_second_context_never_reuses_the_first_ones_mask(profile):
+    attend, rows = profile.flashinfer_attention(kernel), torch.randn(3, 4, 8, dtype=torch.float64)
+    keys, values = torch.randn(2, 20, 2, 8, dtype=torch.float64)
+    for positions in (torch.tensor([2, 5, 9]), torch.tensor([4, 11, 19])):
+        assert torch.allclose(attend(rows, keys, values, positions), sr.cached_attention(rows, keys, values, positions), atol=1e-12)
+
+
+def test_the_profile_times_the_whole_and_each_stage(profile):
+    rows = profile.measure_ours(
+        TinyDecoder(), [CONTEXT], device=torch.device("cpu"), dtype=torch.float64, kv_heads=KV_HEADS, head_dim=HEAD_DIM, kernel=kernel, synchronize=lambda: None, repeats=2, scoring_layers=SCORING,
+    )
+    assert len(rows) == 2 * len(profile.LEADS) * 2 and {row["context_tokens"] for row in rows} == {80} and {row["recomputed_tokens"] for row in rows} == {12}
+    staged = next(row["stages_s"] for row in rows if "stages_s" in row)
+    assert set(staged) == {"embed", "project", "rotated", "read", "write", "cached_attention", "question_attention_norm", "select_highest", "finish"}
+    summary = profile.summarize({"ours": {"rows": rows}, "authors": {"rows": [{"whole_s": 0.3}, {"whole_s": 0.5}, {"whole_s": 0.4}]}})
+    assert summary["authors_whole_s"] == 0.4 and set(summary["ours_whole_s"]) == set(profile.LEADS)
+
+
+def test_the_readme_states_the_plans_rules():
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    rule, budget = PLAN["acceptance_rule"], PLAN["budget"]
+    assert (rule["target_s_at_16k"], rule["min_same_answers"], rule["answers"], rule["stop_if_profile_gain_below"]) == (0.30, 36, 40, 0.20)
+    assert (budget["cap_gpu_hours"], budget["projection_stop_gpu_hours"]) == (20, 16)
+    for phrase in ("0.30 s or less", "at least 36 of 40", "less than 20%", "exactly the same tokens", "0.25", "capped at 20 GPU-hours", "passes 16", "at most six nodes at once"):
+        assert phrase in readme, phrase
+
+
+def test_the_plan_pins_what_it_reuses():
+    canary = json.loads((APPENDIX / "infoflow-kv-vllm-canary" / "campaign-plan.json").read_text(encoding="utf-8"))
+    assert PLAN["acceptance_rule"]["kv_max_error_over_change"] == canary["decision"]["kv_max_error_over_change"]
+    for name, digest in PLAN["reused_sha256"].items():
+        assert hashlib.sha256((APPENDIX / name).read_bytes()).hexdigest() == digest, name

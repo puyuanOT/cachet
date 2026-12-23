@@ -1,0 +1,54 @@
+{
+ "record_type": "cachet.faster_recompute.campaign_plan.v1",
+ "budget": {
+  "workload": "faster-recompute",
+  "cap_gpu_hours": 20,
+  "projection_stop_gpu_hours": 16,
+  "expected_gpu_hours": 9
+ },
+ "profile": {
+  "script": "recompute_profile.py",
+  "contexts_sha256": "1cde850dad6aa1827a93097e63f6fcb7e33305b4bb77b96b2460e9f66b56c403",
+  "contexts": 10,
+  "context_tokens": [
+   16323,
+   16494
+  ],
+  "repeats": 3,
+  "node_type": "g6e.8xlarge",
+  "leads_in_process": [
+   "flashinfer",
+   "slice_read",
+   "both"
+  ]
+ },
+ "acceptance_rule": {
+  "same_tokens": "exactly the tokens the current code chooses",
+  "kv_max_error_over_change": 0.25,
+  "min_same_answers": 36,
+  "answers": 40,
+  "current_same_answers": 37,
+  "target_s_at_16k": 0.3,
+  "target_measure": "median time of selection and recomputation on the profile's contexts, waiting for the GPU at both ends",
+  "stop_if_profile_gain_below": 0.2
+ },
+ "leads": [
+  "flashinfer_attention",
+  "read_only_what_a_layer_needs",
+  "start_before_the_load_ends"
+ ],
+ "reused_sha256": {
+  "infoflow-kv-vllm-canary/engine_validation.py": "de52c840a3d3ecc52f36de62079754672b71247a931868ae956dc751821f0bae",
+  "infoflow-kv-vllm-canary/upstream_reference.py": "1db731b95dc3cdfc5754c2d8a55a1bb801ff193e3055b3b1a9d8db86914e7afe",
+  "infoflow-kv-upstream-reproduction/infoflow_job.py": "d0a5f20d88338c34cf48a425ffff9c3af948cd14cf538435a42d195335f716a6"
+ },
+ "waits_for": [
+  "paper-parity: InfoFlow KV's check",
+  "faster-loading: the adopted loader"
+ ],
+ "execution": {
+  "max_on_demand_nodes": 6,
+  "capacity_retries": 3,
+  "capacity_retry_interval_minutes": 15
+ }
+}
