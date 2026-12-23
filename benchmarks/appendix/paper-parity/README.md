@@ -111,6 +111,10 @@ equally. Every result is published whatever it shows.
   starting. It is rerun once after the cause is found, and a second failure stops the part.
 - **Harness.** The code that serves the papers' prompts through Cachet, and the verifier, are
   committed before any Cachet job of this phase.
+  [`paper_inputs.py`](paper_inputs.py) builds the prompts with the authors' own code,
+  [`serve_paper_prompts.py`](serve_paper_prompts.py) serves them, [`parity_job.py`](parity_job.py)
+  runs that on a node, and [`verify_paper_parity.py`](verify_paper_parity.py) recomputes every
+  statistic and decision.
 - **Budget.** The phase is capped at 100 GPU-hours (workload `paper-parity`), counted from
   each cluster request to its end, lost attempts included. The approved plan's 50 did not
   cover the retraining the user chose, which adds about 50. About 76 are expected: 49 for

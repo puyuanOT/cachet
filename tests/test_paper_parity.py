@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import random
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -197,3 +198,240 @@ def test_training_refuses_a_teacher_part_that_changed(campaign):
         handle.write("{}\n")
     with pytest.raises(SystemExit, match="differs from the SHA-256 its manifest records"):
         campaign.run("train_local", "local-positions")
+
+
+def _module(name: str):
+    spec = importlib.util.spec_from_file_location(name, EVIDENCE_DIR / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def inputs():
+    return _module("paper_inputs")
+
+
+@pytest.fixture(scope="module")
+def serving():
+    return _module("serve_paper_prompts")
+
+
+@pytest.fixture(scope="module")
+def parity_job():
+    return _module("parity_job")
+
+
+def _characters(text: str) -> list[int]:
+    return [ord(character) for character in text]
+
+
+def test_kv_packet_prompts_follow_upstreams_joins_and_wrap_each_document(inputs):
+    entry = {"preamble": "P", "documents": ["ab", "c"], "task_prompt": "Q?", "answer": "A"}
+    row = inputs.kv_packet_row(entry, _characters, 7)
+    assert row["full"] == _characters("P ab c Q?")
+    assert row["segments"] == [_characters("P"), [7] * 8 + _characters("ab") + [7] * 8, [7] * 8 + _characters("c") + [7] * 8]
+    assert row["rest"] == _characters("Q?")
+    assert inputs.kv_packet_row({**entry, "preamble": ""}, _characters, 7)["segments"][0][:9] == [7] * 8 + [ord("a")]
+    assert row["source"]["example_sha256"] == hashlib.sha256('["P",["ab","c"],"Q?","A"]'.encode()).hexdigest()
+
+
+def test_attuner_prompts_keep_every_token_and_put_gaps_with_the_next_document(inputs):
+    # Documents are tokens 2-3 and 5-7; token 4 is a separator the authors compute fresh.
+    row = inputs.attuner_row(list(range(10)), [(2, 4), (5, 8)])
+    assert row["segments"] == [[0, 1, 2, 3], [4, 5, 6, 7]] and row["rest"] == [8, 9]
+    assert [token for segment in row["segments"] for token in segment] + row["rest"] == row["full"]
+
+
+def test_each_arm_gets_its_own_prompt(serving):
+    row = {"full": [1, 2, 3], "segments": [[4], [5, 6]], "rest": [7]}
+    assert serving.prompt_token_ids(row, "full_prefill") == [1, 2, 3]
+    assert serving.prompt_token_ids(row, "kv_packet") == [4, 5, 6, 7]
+
+
+def test_examples_are_prefetched_in_order_and_their_files_removed(serving, tmp_path):
+    class Builder:
+        def build(self, row, directory):
+            directory.mkdir(parents=True)
+            (directory / "payload.kv").write_text("x")
+            return {"kv_packet": {"id": row["id"]}}
+
+    seen = []
+    for row, transfers, directory in serving.prefetched(Builder(), [{"id": index} for index in range(7)], tmp_path / "work", workers=3, ahead=3):
+        assert transfers == {"kv_packet": {"id": row["id"]}} and (directory / "payload.kv").exists()
+        assert len(list((tmp_path / "work").iterdir())) <= 4
+        seen.append(row["id"])
+    assert seen == list(range(7)) and list((tmp_path / "work").iterdir()) == []
+    assert [transfers for _, transfers, _ in serving.prefetched(None, [{"id": 1}], tmp_path, workers=1, ahead=1)] == [{}]
+
+
+def test_the_harness_writes_handoffs_the_provider_accepts_from_exact_token_ids(serving, tmp_path):
+    torch = pytest.importorskip("torch")
+    from document_kv_cache.engine_adapters import read_engine_adapter_request_json
+    from document_kv_cache.kvpack import PackChunk
+    from document_kv_cache.models import KVCacheKey
+    from document_kv_cache.artifact_identity import TokenContract
+
+    class Generator:
+        """The base generator's contract, writing each token's id as its KV."""
+
+        model_revision = tokenizer_id = tokenizer_revision = generator_version = "test"
+        rope_theta, rope_rotary_dim, pre_rope = 5_000_000.0, 128, True
+        tokenizer = staticmethod(lambda text, **_options: pytest.fail(f"tokenized {text!r} instead of using the paper's ids"))
+
+        def bind_layout(self, layout):
+            self.layout = layout
+
+        def generate(self, *, document, chunk, config, training_artifacts=None):
+            ids = self.tokenizer(chunk.text, return_tensors="pt", add_special_tokens=False)["input_ids"][0]
+            assert ids.dtype == torch.long
+            payload = b"".join(bytes([int(token) % 251]) * self.layout.bytes_per_token for token in ids)
+            key = KVCacheKey.for_document(
+                model_id=config.model_id, lora_id=config.lora_id, prompt_template_version=config.prompt_template_version, document_id=document.document_id,
+                chunk_type=chunk.chunk_type, chunk_id=chunk.chunk_id, content_hash=hashlib.sha256(payload).hexdigest(), artifact_identity=config.artifact_identity_for(self.layout),
+                token_contract=TokenContract.from_token_ids(
+                    tuple(ids.tolist()), tokenizer_id=config.tokenizer_id, tokenizer_revision=config.tokenizer_revision, add_special_tokens=False,
+                    prompt_template_version=config.prompt_template_version,
+                ),
+            )
+            return PackChunk(key=key, payload=payload, token_count=len(ids), dtype=self.layout.dtype, layout_version=self.layout.layout_version, storage_layout=self.layout.storage_layout)
+
+    builder = serving.HandoffBuilder(Generator(), arms=("full_prefill", "vanilla_prefill", "infoflow_kv"), dtype="bfloat16", model_id="qwen3:4b-instruct")
+    row = {"dataset": "hotpotqa", "id": "one", "segments": [[3, 1], [4, 1, 5]], "rest": [9], "question": [2, 6]}
+    transfers = builder.build(row, tmp_path / "example")
+    assert list(transfers) == ["vanilla_prefill", "infoflow_kv"]
+    assert transfers["infoflow_kv"]["document_kv.question_token_ids"] == [2, 6]
+    payload = Path(transfers["vanilla_prefill"]["document_kv.payload_uri"])
+    assert transfers["infoflow_kv"]["document_kv.payload_uri"] == str(payload)
+    size = builder.layout.bytes_per_token
+    assert [payload.read_bytes()[index * size] for index in range(5)] == [3, 1, 4, 1, 5]
+    for arm, params in transfers.items():
+        record = read_engine_adapter_request_json(params["document_kv.handoff_json"])
+        assert record["handle"]["cache_method"] == arm
+        contracts = [segment["token_contract"] for segment in record["handle"]["segments"]]
+        assert [contract["token_count"] for contract in contracts] == [2, 3]
+    with pytest.raises(ValueError, match="run it without Vanilla KV's arms"):
+        serving.HandoffBuilder(Generator(), arms=("kv_packet", "vanilla_prefill"), dtype="bfloat16", model_id="qwen3:4b-instruct")
+
+
+def test_the_parity_job_keeps_each_run_once_and_stops_after_a_failure(parity_job, tmp_path, monkeypatch):
+    script, wheel, prompts, adapter = (tmp_path / name for name in ("serve.py", "cachet.whl", "input.jsonl", "8_8.pt"))
+    script.write_text(
+        "import os, pathlib, sys\n"
+        "option = lambda name: sys.argv[sys.argv.index(name) + 1]\n"
+        "assert pathlib.Path(os.environ['ADAPTER']).read_text() == 'adapter' and os.environ['MODE'] == 'x'\n"
+        "open(option('--output'), 'w').write(option('--arms'))\n"
+        "raise SystemExit(4 if option('--arms') == 'bad' else 0)\n"
+    )
+    for path, text in ((wheel, "wheel"), (prompts, "{}"), (adapter, "adapter")):
+        path.write_text(text)
+    installs = []
+    monkeypatch.setattr(parity_job, "install", lambda *args: installs.append(args) or (sys.executable, dict(parity_job.os.environ), {"gpu": "test"}))
+    pinned = lambda path: f"{path}={_sha(path)}"  # noqa: E731
+
+    def run(*names: str) -> int:
+        runs = [{"name": name, "input": pinned(prompts), "arms": name, "max_model_len": 64, "files": {"ADAPTER": pinned(adapter)}, "env": {"MODE": "x"}} for name in names]
+        return parity_job.main([
+            "--run-label", "job", "--output-dir", str(tmp_path / "volume"), "--wheel", pinned(wheel), "--script", pinned(script), "--local-root", str(tmp_path / "node"),
+            *(item for value in runs for item in ("--run", json.dumps(value))),
+        ])
+
+    assert run("one") == 0
+    assert not (tmp_path / "node" / "job").exists()
+    first = json.loads((tmp_path / "volume" / "one" / "complete.json").read_text())
+    assert first["files"]["answers.jsonl"] == {"bytes": 3, "sha256": hashlib.sha256(b"one").hexdigest()}
+    (tmp_path / "volume" / "one" / "answers.jsonl").write_text("kept")
+    with pytest.raises(SystemExit, match="bad failed with 4"):
+        run("one", "bad", "later")
+    # The finished run was not repeated, and the failed one stopped what followed and the retry.
+    assert (tmp_path / "volume" / "one" / "answers.jsonl").read_text() == "kept" and not (tmp_path / "volume" / "later").exists()
+    with pytest.raises(SystemExit, match="job not started: job failed: SystemExit: bad failed with 4"):
+        run("later")
+    assert len(installs) == 2
+
+
+def test_the_parity_job_serves_the_pinned_base_model_unless_a_run_names_another(parity_job):
+    run = {"name": "a", "arms": "full_prefill", "max_model_len": 64}
+    command = parity_job.serve_command("python", Path("s.py"), run, Path("i"), Path("o"), Path("w"))
+    assert command[command.index("--served-revision") + 1] == parity_job.REVISION == PLAN["kv_packet"]["model"].split("@")[1]
+    merged = parity_job.serve_command("python", Path("s.py"), {**run, "served_model": "/merged", "end": 5, "recompute_tokens": 2250}, Path("i"), Path("o"), Path("w"))
+    assert "--served-revision" not in merged and merged[-4:] == ["--end", "5", "--recompute-tokens", "2250"]
+
+
+@pytest.fixture(scope="module")
+def verifier():
+    return _module("verify_paper_parity")
+
+
+def _check(sizes: dict[str, int], method: str, *, bias: float = 0.0, full_bias: float = 0.0, seed: int = 0) -> dict:
+    """Scores where Cachet and the authors' code disagree at random on a fifth of the examples, plus a bias."""
+
+    rng = random.Random(seed)
+    datasets = {}
+    for dataset, size in sizes.items():
+        cell = {"ids": [f"{dataset}-{index}" for index in range(size)], "cachet": {}, "authors": {}}
+        for arm, shift in (("full_prefill", full_bias), (method, bias)):
+            theirs = [rng.uniform(0.3, 0.7) for _ in range(size)]
+            cell["authors"][arm] = theirs
+            cell["cachet"][arm] = [score + shift + (rng.choice((-0.25, 0.25)) if rng.random() < 0.2 else 0) for score in theirs]
+        datasets[dataset] = cell
+    return {"datasets": datasets}
+
+
+INFOFLOW_SIZES = {"2wikimqa": 199, "hotpotqa": 199, "musique": 199}
+
+
+@pytest.mark.parametrize("bias, matches", ((0.0, True), (-0.06, False), (0.06, False)))
+def test_a_method_matches_only_within_the_registered_margins(verifier, bias, matches):
+    check = {**_check(INFOFLOW_SIZES, "infoflow_kv", bias=bias), "token_overlap": {dataset: [0.95] * 20 for dataset in INFOFLOW_SIZES}}
+    result = verifier.check_statistics("infoflow_kv", check, resamples=400)
+    assert result["conditions"]["full_prefill_agrees"] is True and result["matches"] is matches
+    unsampled = verifier.check_statistics("infoflow_kv", check, resamples=0)
+    assert unsampled["matches"] is None and unsampled["infoflow_kv"]["pooled"]["difference"] == result["infoflow_kv"]["pooled"]["difference"]
+
+
+def test_full_prefill_or_other_tokens_alone_fail_a_method(verifier):
+    overlap = {dataset: [0.95] * 20 for dataset in INFOFLOW_SIZES}
+    shifted = {**_check(INFOFLOW_SIZES, "infoflow_kv", full_bias=0.05), "token_overlap": overlap}
+    assert verifier.check_statistics("infoflow_kv", shifted, resamples=0)["matches"] is False
+    other_tokens = {**_check(INFOFLOW_SIZES, "infoflow_kv"), "token_overlap": {**overlap, "musique": [0.5] * 20, "hotpotqa": [0.5] * 20}}
+    result = verifier.check_statistics("infoflow_kv", other_tokens, resamples=0)
+    assert result["median_token_overlap"] == 0.5 and result["conditions"]["same_tokens_chosen"] is False
+
+
+def _gap_cell(share: float, seed: int) -> dict:
+    rng = random.Random(seed)
+    cell = {}
+    for dataset, size in PLAN["gap"]["questions"].items():
+        plain = [rng.uniform(0.1, 0.3) for _ in range(size)]
+        full = [score + 0.4 for score in plain]
+        cell[dataset] = {"ids": [str(index) for index in range(size)], "full_prefill": full, "vanilla_prefill": plain, "infoflow_kv": [score + 0.4 * share + rng.uniform(-0.05, 0.05) for score in plain]}
+    return cell
+
+
+def test_a_factor_is_a_cause_only_if_it_moves_the_closed_share_far_enough(verifier):
+    gap = {"authors_setup": _gap_cell(0.9, 1), "our_setup": _gap_cell(0.6, 2), "short_documents": _gap_cell(0.6, 3), "prompt_on_authors_documents": _gap_cell(0.8, 4), "long_context": _gap_cell(0.8, 5)}
+    result = verifier.gap_statistics(gap, resamples=300)
+    assert result["closed_share"]["authors_setup"] == pytest.approx(0.9, abs=0.01)
+    assert result["factors"]["short_documents"]["against"] == "authors_setup" and result["factors"]["long_context"]["against"] == "our_setup"
+    assert {name: factor["cause"] for name, factor in result["factors"].items()} == {"short_documents": True, "prompt_on_authors_documents": False, "long_context": True}
+
+
+def test_the_verifier_checks_the_whole_record(verifier, monkeypatch):
+    monkeypatch.setattr(verifier, "RESAMPLES", 200)
+    kv_packet = _check({dataset: 500 for dataset in PLAN["kv_packet"]["datasets"]}, "kv_packet", seed=3)
+    record = {
+        "record_type": verifier.RECORD_TYPE, "campaign_plan_sha256": _sha(EVIDENCE_DIR / "campaign-plan.json"), "checks": {"kv_packet": kv_packet},
+        "gap": {"authors_setup": _gap_cell(0.9, 1), "our_setup": _gap_cell(0.6, 2)},
+    }
+    record["derived"] = verifier.derive(record, resamples=200)
+    record["closed_record_sha256"] = verifier.closed_sha256(record)
+    assert verifier.verify(record) == [] and verifier.verify(record, bootstrap=False) == []
+    record["derived"]["checks"]["kv_packet"]["matches"] = not record["derived"]["checks"]["kv_packet"]["matches"]
+    record["closed_record_sha256"] = verifier.closed_sha256(record)
+    assert verifier.verify(record) == ["checks differs from the values derived from the rows"]
+    kv_packet["datasets"]["niah"]["ids"].pop()
+    record["closed_record_sha256"] = verifier.closed_sha256(record)
+    assert any("niah holds 499 examples" in issue for issue in verifier.verify(record))
