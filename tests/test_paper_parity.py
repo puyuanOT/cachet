@@ -245,6 +245,58 @@ def test_attuner_prompts_keep_every_token_and_put_gaps_with_the_next_document(in
     assert [token for segment in row["segments"] for token in segment] + row["rest"] == row["full"]
 
 
+def test_scores_follow_the_prompts_order_and_every_arm_answers_all_of_them():
+    scorer = _module("score_paper_answers")
+    prompts = [{"id": "b", "gold": "x"}, {"id": "a", "gold": "y"}]
+    answers = [{"id": "a", "arm": "full_prefill", "text": "y"}, {"id": "b", "arm": "full_prefill", "text": "no"}, {"id": "a", "arm": "kv_packet", "text": "y"}]
+    score = lambda prompt, text: {"f1": float(prompt["gold"] == text)}  # noqa: E731
+    assert scorer.score_answers(prompts, answers, score, arms=["full_prefill"]) == {"full_prefill": {"ids": ["b", "a"], "f1": [0.0, 1.0]}}
+    with pytest.raises(ValueError, match="different prompts"):
+        scorer.score_answers(prompts, answers, score)
+    with pytest.raises(ValueError, match="twice"):
+        scorer.score_answers(prompts, [*answers, answers[0]], score)
+    assert scorer.count_f1((2, 1, 1)) == pytest.approx(2 / 3) and scorer.count_f1((0, 4, 0)) == 0.0
+    assert scorer.token_f1(["a", "b"], ["b", "c"]) == 0.5 and scorer.token_f1(["a"], []) == 0.0
+
+
+@pytest.mark.parametrize("dataset", ("hotpotqa", "musique"))
+def test_each_gap_cell_changes_one_thing(dataset):
+    from document_kv_cache.benchmarks import BenchmarkExample
+    from document_kv_cache.quality_v2 import quality_v2_scorer_registry
+    from document_kv_cache.workflow import SourceDocument
+
+    gap = _module("gap_inputs")
+
+    def document(name: str, text: str) -> SourceDocument:
+        return SourceDocument.from_texts(document_id=name, chunks={"text": text}, metadata={"title": name})
+
+    examples = [
+        BenchmarkExample(example_id=f"q{index}", dataset=dataset, query=f"Who is {index}?", references=(f"Person {index}",), documents=tuple(
+            document(f"Title {index}-{place}", (f"Person {index} is here. " if place == 0 else "") + "word " * 60) for place in range(3)
+        ))
+        for index in range(12)
+    ]
+    template = _characters("\nTheir question")
+    authors = [
+        {"id": f"L{index}", "segments": [_characters("<s>"), _characters("a" * 400), _characters("b" * 90)], "rest": template, "question": [index],
+         "full": _characters("<s>\n" + "a" * 400 + "\n" + "b" * 90 + "\n") + template, "source": {"input": f"who is {index}", "answers": [f"Alias {index}"]}}
+        for index in (4, 7)
+    ]
+    gap.LONG_CONTEXT_TOKENS = 6000
+    cells = gap.build_cells(authors, examples, _characters, lambda ids: "".join(map(chr, ids)), quality_v2_scorer_registry().get(dataset))
+    assert set(cells) == {name for name, cell in PLAN["gap"]["cells"].items() if "against" in cell}
+    assert all([row["id"] for row in rows] == ["L4", "L7"] and [row["our_id"] for row in rows] == ["q4", "q7"] for rows in cells.values())
+    assert all(row["source"]["references"] == [f"Person {row['our_id'][1:]}", f"Alias {row['our_id'][1:]}"] for rows in cells.values() for row in rows)
+    theirs, ours, short, long, more = (cells[name][0] for name in ("prompt_on_authors_documents", "prompt_on_our_documents", "short_documents", "long_context", "more_tokens_recomputed"))
+    assert theirs["segments"] == authors[0]["segments"] and theirs["rest"] == more["rest"] == long["rest"] and theirs["full"][:-len(theirs["rest"])] == authors[0]["full"][:-len(template)]
+    assert ours["segments"] == more["segments"] and ours["rest"] == short["rest"] == template
+    assert [len(segment) for segment in short["segments"]] == [3, 250, 90] and "".join(map(chr, short["full"])) == "<s>\n" + "a" * 250 + "\n" + "b" * 90 + "\n\nTheir question"
+    assert [row["max_tokens"] for row in (theirs, ours, short, long, more)] == [256, 32, 32, 256, 256]
+    text = "".join(chr(token) for segment in long["segments"] for token in segment)
+    assert 5000 < len(text) < 7500 and text.count("Person 4") == 1 and all(text.count(f'title="Title 4-{place}"') == 1 for place in range(3))
+    assert text.index("Title 4-0") < text.index("Title 4-1") < text.index("Title 4-2") and len(long["segments"]) > 3
+
+
 def test_each_arm_gets_its_own_prompt(serving):
     row = {"full": [1, 2, 3], "segments": [[4], [5, 6]], "rest": [7]}
     assert serving.prompt_token_ids(row, "full_prefill") == [1, 2, 3]
@@ -380,6 +432,18 @@ def _check(sizes: dict[str, int], method: str, *, bias: float = 0.0, full_bias: 
     return {"datasets": datasets}
 
 
+def _with_counts(check: dict) -> dict:
+    """KV Packet's scores rounded to twentieths, with token counts that give them."""
+
+    for cell in check["datasets"].values():
+        cell["counts"] = {}
+        for side in ("cachet", "authors"):
+            hits = {arm: [round(score * 20) for score in scores] for arm, scores in cell[side].items()}
+            cell["counts"][side] = {arm: [[count, 20 - count, 20 - count] for count in counts] for arm, counts in hits.items()}
+            cell[side] = {arm: [count / 20 for count in counts] for arm, counts in hits.items()}
+    return check
+
+
 INFOFLOW_SIZES = {"2wikimqa": 199, "hotpotqa": 199, "musique": 199}
 
 
@@ -421,17 +485,24 @@ def test_a_factor_is_a_cause_only_if_it_moves_the_closed_share_far_enough(verifi
 
 def test_the_verifier_checks_the_whole_record(verifier, monkeypatch):
     monkeypatch.setattr(verifier, "RESAMPLES", 200)
-    kv_packet = _check({dataset: 500 for dataset in PLAN["kv_packet"]["datasets"]}, "kv_packet", seed=3)
+    kv_packet = _with_counts(_check({dataset: 500 for dataset in PLAN["kv_packet"]["datasets"]}, "kv_packet", seed=3))
     record = {
         "record_type": verifier.RECORD_TYPE, "campaign_plan_sha256": _sha(EVIDENCE_DIR / "campaign-plan.json"), "checks": {"kv_packet": kv_packet},
         "gap": {"authors_setup": _gap_cell(0.9, 1), "our_setup": _gap_cell(0.6, 2)},
+        "gap_metric": {"our_setup": {"authors": _gap_cell(0.5, 6)}},
     }
     record["derived"] = verifier.derive(record, resamples=200)
     record["closed_record_sha256"] = verifier.closed_sha256(record)
     assert verifier.verify(record) == [] and verifier.verify(record, bootstrap=False) == []
+    assert record["derived"]["gap_metric"]["our_setup"]["authors"] == pytest.approx(0.5, abs=0.01)
+    niah = kv_packet["datasets"]["niah"]
+    assert record["derived"]["checks"]["kv_packet"]["pooled_f1"]["niah"]["cachet"]["kv_packet"] == pytest.approx(sum(niah["cachet"]["kv_packet"]) / 500, abs=1e-6)
     record["derived"]["checks"]["kv_packet"]["matches"] = not record["derived"]["checks"]["kv_packet"]["matches"]
     record["closed_record_sha256"] = verifier.closed_sha256(record)
     assert verifier.verify(record) == ["checks differs from the values derived from the rows"]
-    kv_packet["datasets"]["niah"]["ids"].pop()
+    niah["counts"]["cachet"]["kv_packet"][0] = [1, 0, 0]
+    record["closed_record_sha256"] = verifier.closed_sha256(record)
+    assert verifier.verify(record) == ["kv_packet: niah has a score that its token counts do not give"]
+    niah["ids"].pop()
     record["closed_record_sha256"] = verifier.closed_sha256(record)
     assert any("niah holds 499 examples" in issue for issue in verifier.verify(record))

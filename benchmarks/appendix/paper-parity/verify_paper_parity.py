@@ -33,7 +33,9 @@ CHECKS = {"kv_packet": "kv_packet", "infoflow_kv": "infoflow_kv", "attuner_local
 GAP_ARMS = (FULL, "vanilla_prefill", "infoflow_kv")
 
 # A check's dataset cell is {"ids": [...], "cachet": {arm: [F1]}, "authors": {arm: [F1]}}, in one order.
+# KV Packet's also has "counts", {side: {arm: [[true positives, false positives, false negatives]]}}.
 # A gap cell is {dataset: {"ids": [...], arm: [F1]}}, its ids in the same order in every cell.
+# "gap_metric" is {setup: {metric: {dataset: {arm: [F1]}}}}: the same answers under each setup's own metric.
 
 
 def canonical(value: Any) -> str:
@@ -57,6 +59,17 @@ def interval(values: list[float]) -> list[float]:
         return values[lower] + (values[min(lower + 1, len(values) - 1)] - values[lower]) * (position - lower)
 
     return [_r(percentile(0.025)), _r(percentile(0.975))]
+
+
+def count_f1(counts: Sequence[int]) -> float:
+    true, extra, missed = counts
+    return 2 * true / (2 * true + extra + missed) if true else 0.0
+
+
+def pooled_f1(counts: Sequence[Sequence[int]]) -> float:
+    """Upstream's reported metric: F1 of the token counts summed over examples."""
+
+    return count_f1([sum(column) for column in zip(*counts, strict=True)])
 
 
 def mean_difference(groups: Mapping[str, Sequence[float]], label: str, *, resamples: int) -> dict[str, Any]:
@@ -100,6 +113,10 @@ def check_statistics(name: str, check: Mapping[str, Any], *, resamples: int) -> 
         overlaps = check["token_overlap"]
         out["median_token_overlap"] = _r(statistics.median(value for values in overlaps.values() for value in values))
         conditions["same_tokens_chosen"] = out["median_token_overlap"] >= RULE["infoflow_kv_min_median_overlap"]
+    if method == "kv_packet":
+        out["pooled_f1"] = {
+            dataset: {side: {arm: _r(pooled_f1(counts)) for arm, counts in arms.items()} for side, arms in cell["counts"].items()} for dataset, cell in cells.items()
+        }
     out["conditions"] = conditions
     out["matches"] = False if False in conditions.values() else None if None in conditions.values() else True
     return out
@@ -140,6 +157,14 @@ def derive(record: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
     out: dict[str, Any] = {"checks": {name: check_statistics(name, check, resamples=resamples) for name, check in record["checks"].items()}}
     if "gap" in record:
         out["gap"] = gap_statistics(record["gap"], resamples=resamples)
+    if "gap_metric" in record:
+        out["gap_metric"] = {
+            setup: {
+                metric: _r(closed_share(*(statistics.fmean([score for dataset in PLAN["gap"]["questions"] for score in by_dataset[dataset][arm]]) for arm in GAP_ARMS)))
+                for metric, by_dataset in metrics.items()
+            }
+            for setup, metrics in record["gap_metric"].items()
+        }
     return out
 
 
@@ -164,6 +189,10 @@ def structure_issues(record: Mapping[str, Any]) -> list[str]:
                 issues.append(f"{name}: {dataset} must score every example in both arms on both sides")
             if any(not 0 <= score <= 1 for side in ("cachet", "authors") for scores in cell[side].values() for score in scores):
                 issues.append(f"{name}: {dataset} has a score outside 0 to 1")
+            if method == "kv_packet" and any(
+                [_r(count_f1(counts)) for counts in cell["counts"][side][arm]] != [_r(score) for score in cell[side][arm]] for side in ("cachet", "authors") for arm in (FULL, method)
+            ):
+                issues.append(f"{name}: {dataset} has a score that its token counts do not give")
         if method == "infoflow_kv" and {d: len(v) for d, v in check.get("token_overlap", {}).items()} != {d: PLAN["infoflow_kv"]["overlap_examples_per_dataset"] for d in expected[method]}:
             issues.append(f"{name}: token overlap must cover the plan's examples")
     if "gap" in record:

@@ -90,6 +90,15 @@ factor at a time on those questions, with full prefill, Vanilla KV, and InfoFlow
 | Context length | Our documents among unrelated paragraphs of the same dataset, up to 15,000 tokens | Our setup |
 | Tokens recomputed | 2,250 tokens on our prompts instead of 15% (about 400) | Our setup |
 
+[`gap_inputs.py`](gap_inputs.py) builds these prompts. A question template is everything after
+the last document, with its answer budget; what precedes the documents stays with them. Every
+cell is scored with one token F1 against either setup's accepted answers, after each template's
+own parser has taken out the answer. Two limits were known before any run. Cutting the
+authors' documents to 250 tokens removes the answer from 8 of the 172 HotpotQA and 40 of the
+184 MuSiQue prompts that held it, so short documents are also reported on the prompts that keep
+theirs. And the context of `long_context` grows by adding documents, not by lengthening them,
+so it also has more of them (about 58 on HotpotQA and 96 on MuSiQue).
+
 A factor is a **cause** if changing it alone moves the closed share, over both datasets
 together, by at least 0.15 with a 95% interval that excludes 0. Anything smaller is reported
 as unresolved. These are test-set questions. They explain the gap, and nothing is tuned on
@@ -113,8 +122,10 @@ equally. Every result is published whatever it shows.
   committed before any Cachet job of this phase.
   [`paper_inputs.py`](paper_inputs.py) builds the prompts with the authors' own code,
   [`serve_paper_prompts.py`](serve_paper_prompts.py) serves them, [`parity_job.py`](parity_job.py)
-  runs that on a node, and [`verify_paper_parity.py`](verify_paper_parity.py) recomputes every
-  statistic and decision.
+  runs that on a node, [`score_paper_answers.py`](score_paper_answers.py) scores the answers
+  with the authors' own code, and [`verify_paper_parity.py`](verify_paper_parity.py) recomputes
+  every statistic and decision. The scorer gives upstream's stored counts on all 12,000 of
+  their KV Packet answers.
 - **Budget.** The phase is capped at 100 GPU-hours (workload `paper-parity`), counted from
   each cluster request to its end, lost attempts included. The approved plan's 50 did not
   cover the retraining the user chose, which adds about 50. About 76 are expected: 49 for
