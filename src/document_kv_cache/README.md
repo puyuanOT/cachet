@@ -163,6 +163,11 @@ records, and CLI targets.
   operations and concrete runtime KV layout.
 - `rope.py` provides the shared rotate-half rotary-position-embedding helper
   (`apply_rope_to_keys`, `rope_cos_sin`) used for absolute pre-RoPE positioning.
+- `selective_recompute.py` is the engine-independent contract of InfoFlow KV and
+  CacheBlend: their fixed 15% selections, authenticated operation descriptors and
+  handlers, and the generators that store Vanilla KV's bytes under each method's
+  own artifact identity. The algorithms are in
+  `vllm_kv_injection/selective_recompute.py`.
 - `service.py` combines planning, materialization, admission, and engine handoff.
 - `serving_env.py` records pinned one-engine-per-environment install profiles
   for vLLM and SGLang helpers.

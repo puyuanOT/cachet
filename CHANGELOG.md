@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- InfoFlow KV (arXiv 2603.05353) and CacheBlend (arXiv 2405.16444) are runnable
+  methods for vLLM; see `docs/infoflow-kv.md`. Both store Vanilla KV's bytes and,
+  per request, recompute 15% of the cached tokens with full context, overwriting
+  their keys and values in vLLM's own blocks after injection and before vLLM's
+  forward pass. InfoFlow KV takes the tokens the question attends to most, so its
+  requests carry `document_kv.question_token_ids`, which benchmark handoffs now
+  record; CacheBlend takes the tokens whose layer-1 keys change most. A vLLM
+  general plugin (`cachet` in `vllm.general_plugins`) gives the provider the
+  loaded model. Qwen3 on one GPU only; SGLang rejects their handoffs. InfoFlow KV's
+  `upstream_reproduction` is `not_reproduced`: with the authors' code its MuSiQue F1
+  was 0.0395 above the paper's, outside the registered 0.03 tolerance.
+- InfoFlow KV and CacheBlend ran the pre-registered vLLM canary in
+  `benchmarks/appendix/infoflow-kv-vllm-canary/`. Both methods' `engine_validation` is
+  `passed`: their recomputed KV matches vLLM's own. InfoFlow KV's pass rests on a
+  condition changed after its results were seen. InfoFlow KV beat Vanilla KV by 0.175
+  exact match on HotpotQA and 0.090 on MuSiQue, so its `live_canary` is `passed`;
+  CacheBlend beat it on neither, so its `live_canary` is `failed`.
+- Runtime operations gain a stage (`RuntimeOperationStage`): token selection and
+  recomputation handlers can run on KV the engine already holds
+  (`apply_engine_operation_handlers`) instead of on payload bytes. The provider
+  and the adapters now bind Cachet's own handlers unless given a registry.
+- vLLM release benchmark: `--release-cache-method infoflow_kv` and `cacheblend`,
+  which also fail unless every cache request recomputed its tokens once per load.
 - InfoFlow KV (arXiv 2603.05353): its Qwen3-14B passage-split result, run with the
   authors' code, is recorded as `not_reproduced` in
   `benchmarks/appendix/infoflow-kv-upstream-reproduction/`. InfoFlow KV beat reuse

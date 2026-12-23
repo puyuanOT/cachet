@@ -1196,7 +1196,7 @@ def test_workflow_prepares_and_submits_engine_ready_request(tmp_path):
     assert connector.released == []
 
 
-def test_workflow_records_non_vanilla_cache_generation_method(tmp_path):
+def test_workflow_records_non_vanilla_cache_generation_method(tmp_path, planned_method):
     workflow = DocumentKVWorkflow(
         manifest=InMemoryManifestStore(),
         materializer=KVMaterializer(cache=ChunkCache(cpu_max_bytes=4096), reader=DiskRangeReader()),
@@ -1206,16 +1206,16 @@ def test_workflow_records_non_vanilla_cache_generation_method(tmp_path):
     result = _generate_unregistered_cache(workflow,
         documents=(document,),
         generator=EchoGenerator(),
-        config=config(cache_method=CacheGenerationMethod.CACHEBLEND),
-        shard_uri=tmp_path / "cacheblend-cache.kvpack",
+        config=config(cache_method=planned_method),
+        shard_uri=tmp_path / "planned-cache.kvpack",
         align_bytes=1,
     )
 
-    assert result.cache_method == CacheGenerationMethod.CACHEBLEND
+    assert result.cache_method == planned_method
     assert result.training_artifacts is None
 
 
-def test_strict_workflow_rejects_unimplemented_cacheblend_before_writing(tmp_path):
+def test_strict_workflow_rejects_planned_method_before_writing(tmp_path, planned_method):
     workflow = DocumentKVWorkflow(
         manifest=InMemoryManifestStore(),
         materializer=KVMaterializer(
@@ -1228,13 +1228,13 @@ def test_strict_workflow_rejects_unimplemented_cacheblend_before_writing(tmp_pat
         static_text="static",
         chunks={"section-1": "body"},
     )
-    shard_path = tmp_path / "cacheblend-cache.kvpack"
+    shard_path = tmp_path / "planned-cache.kvpack"
 
-    with pytest.raises(NotImplementedError, match="cacheblend"):
+    with pytest.raises(NotImplementedError, match=planned_method):
         workflow.generate_cache(
             documents=(document,),
             generator=EchoGenerator(),
-            config=config(cache_method=CacheGenerationMethod.CACHEBLEND),
+            config=config(cache_method=planned_method),
             shard_uri=shard_path,
             align_bytes=1,
         )
@@ -1432,7 +1432,7 @@ def test_workflow_prepare_uses_injected_service_dependencies(tmp_path):
     assert materialized.payload == b"service-bytes"
 
 
-def test_workflow_prepares_engine_ready_request(tmp_path):
+def test_workflow_prepares_engine_ready_request(tmp_path, planned_method):
     manifest = InMemoryManifestStore()
     materializer = KVMaterializer(cache=ChunkCache(cpu_max_bytes=4096), reader=DiskRangeReader())
     service = DocumentKVService(
@@ -1446,7 +1446,7 @@ def test_workflow_prepares_engine_ready_request(tmp_path):
     _generate_unregistered_cache(workflow,
         documents=(document,),
         generator=ByteAlignedGenerator(),
-        config=config(cache_method=CacheGenerationMethod.CACHEBLEND),
+        config=config(cache_method=planned_method),
         shard_uri=tmp_path / "engine-cache.kvpack",
         align_bytes=1,
     )

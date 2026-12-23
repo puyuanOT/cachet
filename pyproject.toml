@@ -72,6 +72,10 @@ cachet-vllm-smoke = "cachet.vllm_smoke:main"
 cachet-vllm-smoke-databricks-job = "cachet.databricks_vllm_smoke_job:main"
 cachet-sglang-smoke = "cachet.sglang_smoke:main"
 cachet-sglang-smoke-databricks-job = "cachet.databricks_sglang_smoke_job:main"
+
+[project.entry-points."vllm.general_plugins"]
+cachet = "vllm_kv_injection.vllm_model_access:register"
+
 [tool.poetry]
 packages = [
   { include = "cachet", from = "src" },

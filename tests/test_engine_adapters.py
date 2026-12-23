@@ -390,10 +390,8 @@ def test_schema_v4_handoff_rejects_unknown_top_level_capabilities(tmp_path):
         )
 
 
-@pytest.mark.parametrize(
-    "method_id",
-    ("cacheblend", "infoflow_kv", "unknown_method"),
-)
+@pytest.mark.usefixtures("planned_method")
+@pytest.mark.parametrize("method_id", ("planned_method", "unknown_method"))
 def test_schema_v4_handoff_rejects_non_runnable_method_before_execution(
     tmp_path,
     method_id,
@@ -423,10 +421,8 @@ def test_schema_v4_handoff_rejects_non_runnable_method_before_execution(
         )
 
 
-@pytest.mark.parametrize(
-    "method_id",
-    ("cacheblend", "infoflow_kv", "unknown_method"),
-)
+@pytest.mark.usefixtures("planned_method")
+@pytest.mark.parametrize("method_id", ("planned_method", "unknown_method"))
 def test_connector_action_builder_rejects_non_runnable_method(
     method_id,
 ):
@@ -470,10 +466,15 @@ def test_adapter_rejects_method_specific_recompute_before_handoff(tmp_path):
         ),
     )
 
-    with pytest.raises(ValueError, match="token recompute policy 'selective'"):
+    with pytest.raises(ValueError, match="toy.selector"):
         build_engine_adapter_request(
             replace(ready, reuse_plan=selective),
             spec=vllm_adapter_spec(),
+        )
+    with pytest.raises(ValueError, match="token recompute policy 'selective'"):
+        build_engine_adapter_request(
+            replace(ready, reuse_plan=selective),
+            spec=replace(vllm_adapter_spec(), supported_token_recompute_policies=(TokenRecomputePolicy.NONE,), supported_runtime_operations=()),
         )
 
 

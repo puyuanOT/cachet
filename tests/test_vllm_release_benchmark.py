@@ -23,7 +23,7 @@ import pytest
 from document_kv_cache import vllm_smoke
 from document_kv_cache._benchmark_cli import merge_isolated_main
 from document_kv_cache._hardware_targets import validate_gpu_fingerprint_for_hardware_target
-from document_kv_cache.artifact_identity import ArtifactIdentity
+from document_kv_cache.artifact_identity import ArtifactIdentity, method_config_digest
 from document_kv_cache.benchmark_plan import ISOLATED_ARM_COMMAND_PREFIX, ISOLATED_ARM_MERGE_COMMAND
 from document_kv_cache.benchmarks import (
     BASELINE_PREFILL_ARM,
@@ -37,6 +37,8 @@ from document_kv_cache.benchmarks import (
 )
 from document_kv_cache.benchmark_gates import VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE
 from document_kv_cache.benchmark_plan_executor import BenchmarkCommandResult
+from document_kv_cache.methods import method_spec
+from document_kv_cache.selective_recompute import selective_recompute_method_config
 from document_kv_cache.storage import local_path
 from document_kv_cache.release_bundle import _plan_execution_sidecar_issues
 from document_kv_cache.release_evidence import _benchmark_evidence_gate_issues, _v1_benchmark_issues
@@ -61,6 +63,7 @@ from vllm_kv_injection.cold_load import (
     PARTIAL_LOAD_FRACTION_ENV,
 )
 from vllm_kv_injection.vllm_native_provider import _page_cache_residency
+from vllm_kv_injection.vllm_native_provider_constants import DOCUMENT_KV_RECOMPUTE_RECORD_TYPE
 
 
 EXAMPLES_PER_DATASET = 4
@@ -1126,6 +1129,84 @@ def test_attuner_release_requires_its_checkpoint_and_method_config(tmp_path, ove
     specs = _write_raw_datasets(tmp_path / "raw")
     with pytest.raises(ValueError, match=message):
         _attuner_release(specs, **overrides)
+
+
+def _selective_release(raw_dataset_specs: tuple[str, ...], method: str, **overrides) -> VLLMReleaseBenchmarkConfig:
+    factory = f"document_kv_cache.selective_recompute:build_{method}_chunk_generator"
+    return VLLMReleaseBenchmarkConfig(
+        raw_dataset_specs=raw_dataset_specs, **{"cache_method": method, "generator_factory": factory, **overrides}
+    )
+
+
+@pytest.mark.parametrize("method", ("infoflow_kv", "cacheblend"))
+def test_selective_releases_fill_in_their_fixed_configuration(tmp_path, method):
+    specs = _write_raw_datasets(tmp_path / "raw")
+    digest = method_config_digest(selective_recompute_method_config(method))
+
+    release = _selective_release(specs, method)
+
+    assert release.method_config_digest == digest
+    assert _selective_release(specs, method, method_config_digest=digest) == release
+    assert vllm_smoke.release_cache_arm(release).method_config_digest == digest
+    with pytest.raises(ValueError, match=f"{method} artifacts carry method_config_digest {digest}"):
+        _selective_release(specs, method, method_config_digest="d" * 64)
+    with pytest.raises(ValueError, match=f"{method} generates with"):
+        _selective_release(specs, method, generator_factory=vllm_smoke.RELEASE_GENERATOR_FACTORY)
+    with pytest.raises(ValueError, match=f"{method} takes no KV Packet adapter"):
+        _selective_release(specs, method, **KV_PACKET_ADAPTER)
+    arguments = ["--benchmark-id", "b", "--output-dir", str(tmp_path / "out"), "--release-cache-method", method]
+    arguments += [part for spec in specs for part in ("--release-raw-dataset", spec)]
+    assert parse_args(arguments).release_benchmark == release
+
+
+def _recompute_telemetry(path: Path, *, method: str = "infoflow_kv", loads: int = 1, recomputes: int = 1, **overrides) -> Path:
+    plan = method_spec(method).reuse_plan()
+    load = {"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "request_id": "r1", "success": True}
+    recompute = {
+        "record_type": DOCUMENT_KV_RECOMPUTE_RECORD_TYPE, "request_id": "r1", "success": True, "cache_method": method,
+        "token_selector": plan.token_selector.to_record(), "token_recomputer": plan.token_recomputer.to_record(),
+        "context_tokens": 8000, "eligible_tokens": 7000, "recomputed_tokens": 1200, **overrides,
+    }
+    path.write_text("".join(json.dumps(record) + "\n" for record in [load] * loads + [recompute] * recomputes), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("telemetry", "issue"),
+    (
+        ({}, None),
+        ({"loads": 2, "recomputes": 2}, None),
+        ({"eligible_tokens": 0, "recomputed_tokens": 0}, None),
+        ({"recomputes": 0}, "r1 loaded 1 time(s) but recomputed 0"),
+        ({"success": False}, "r1 loaded 1 time(s) but recomputed 0"),
+        ({"loads": 0}, "no cache request was loaded"),
+        ({"recomputed_tokens": 1199}, "r1 recomputed 1199 tokens, not 1200"),
+        ({"method": "cacheblend"}, "r1 recomputed with another method's selection"),
+    ),
+)
+def test_a_selective_release_requires_one_recomputation_for_each_load(tmp_path, telemetry, issue):
+    release = _selective_release(_write_raw_datasets(tmp_path / "raw"), "infoflow_kv")
+
+    issues = vllm_smoke.release_recompute_issues(release, _recompute_telemetry(tmp_path / "telemetry.jsonl", **telemetry))
+
+    assert (issues == []) if issue is None else (issue in issues)
+    vanilla = VLLMReleaseBenchmarkConfig(raw_dataset_specs=release.raw_dataset_specs)
+    assert vllm_smoke.release_recompute_issues(vanilla, tmp_path / "telemetry.jsonl") == []
+
+
+def test_a_selective_release_fails_when_its_requests_are_not_recomputed(tmp_path, monkeypatch):
+    config, _servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path)
+    selective = replace(config.release_benchmark, **{"cache_method": "infoflow_kv", "generator_factory": vllm_smoke.RELEASE_GENERATOR_FACTORIES["infoflow_kv"]})
+    level = vllm_smoke._ReleaseLevel.of(config, 1, "")
+    level.evidence_gate_path.parent.mkdir(parents=True, exist_ok=True)
+    level.evidence_gate_path.write_text(json.dumps({"ok": True}), encoding="utf-8")
+    telemetry = config.release_telemetry_path(CACHE_REUSE_ARM)
+    telemetry.parent.mkdir(parents=True, exist_ok=True)
+    _recompute_telemetry(telemetry, recomputes=0)
+    monkeypatch.setattr(vllm_smoke, "release_cold_load_strategy_issues", lambda *_: [])
+
+    with pytest.raises(RuntimeError, match="serves infoflow_kv, but 1 cache request"):
+        vllm_smoke._require_release_level_passed(selective, config, (), level)
 
 
 def test_vanilla_release_takes_no_kv_packet_adapter_and_any_subset_of_datasets(tmp_path):

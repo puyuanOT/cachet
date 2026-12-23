@@ -1091,6 +1091,14 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/infoflow-kv-upstream-reproduction/infoflow_job.py",
         "appendix/infoflow-kv-upstream-reproduction/qwen3_4b_instruct.patch",
         "appendix/infoflow-kv-upstream-reproduction/verify_infoflow_reproduction.py",
+        "appendix/infoflow-kv-vllm-canary/README.md",
+        "appendix/infoflow-kv-vllm-canary/campaign-plan.json",
+        "appendix/infoflow-kv-vllm-canary/engine_validation.py",
+        "appendix/infoflow-kv-vllm-canary/infoflow-kv-vllm-canary.json",
+        "appendix/infoflow-kv-vllm-canary/prepare_upstream_inputs.py",
+        "appendix/infoflow-kv-vllm-canary/upstream_reference.py",
+        "appendix/infoflow-kv-vllm-canary/validation_job.py",
+        "appendix/infoflow-kv-vllm-canary/verify_infoflow_vllm_canary.py",
         "verify_sealed_records.py",
     }
     expected_directories = {
@@ -1113,6 +1121,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-quality-v2-canary",
         "appendix/attuner-vllm-canary",
         "appendix/infoflow-kv-upstream-reproduction",
+        "appendix/infoflow-kv-vllm-canary",
     }
     assert {
         relative_path

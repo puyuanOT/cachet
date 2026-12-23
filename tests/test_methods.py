@@ -32,6 +32,11 @@ from document_kv_cache.methods import (
     validate_registered_reuse_plan,
 )
 from document_kv_cache.models import CacheGenerationMethod
+from document_kv_cache.selective_recompute import (
+    CACHEBLEND_TOKEN_SELECTOR,
+    FULL_CONTEXT_RECOMPUTER,
+    INFOFLOW_KV_TOKEN_SELECTOR,
+)
 from document_kv_cache.reuse_contract import (
     ENGINE_NATIVE_ARTIFACT_FORMAT,
     PayloadDecodeStage,
@@ -101,6 +106,8 @@ def test_builtin_executable_methods_are_registered_as_implemented():
         CacheGenerationMethod.VANILLA_PREFILL,
         CacheGenerationMethod.KV_PACKET,
         CacheGenerationMethod.ATTUNER,
+        CacheGenerationMethod.CACHEBLEND,
+        CacheGenerationMethod.INFOFLOW_KV,
     }
 
 
@@ -149,17 +156,22 @@ def test_custom_handoff_topology_can_leave_segmentation_method_defined():
     spec.validate_handoff_generation_mode(segment_per_document=True)
 
 
-def test_cacheblend_requires_pre_rope_and_selective_recompute():
-    spec = method_spec(CacheGenerationMethod.CACHEBLEND)
-    assert spec.pre_rope is True
-    assert spec.selective_recompute is True
-    assert spec.implemented is False
+@pytest.mark.parametrize(
+    ("method", "selector"),
+    (
+        (CacheGenerationMethod.CACHEBLEND, CACHEBLEND_TOKEN_SELECTOR),
+        (CacheGenerationMethod.INFOFLOW_KV, INFOFLOW_KV_TOKEN_SELECTOR),
+    ),
+)
+def test_selective_methods_recompute_pre_rope_document_kv(method, selector):
+    spec = method_spec(method)
+    plan = spec.reuse_plan()
 
-
-def test_infoflow_builds_on_pre_rope():
-    spec = method_spec(CacheGenerationMethod.INFOFLOW_KV)
-    assert spec.pre_rope is True
-    assert spec.implemented is False
+    assert spec.pre_rope is True and spec.selective_recompute is True
+    assert plan.requires_selective_recompute
+    assert (plan.token_selector, plan.token_recomputer) == (selector, FULL_CONTEXT_RECOMPUTER)
+    assert spec.handoff_topology == PER_DOCUMENT_HANDOFF_TOPOLOGY
+    assert spec.generator_factory == f"document_kv_cache.selective_recompute:build_{spec.method_id}_chunk_generator"
 
 
 def test_kv_packet_is_runnable_with_complete_prefix_coverage_and_an_adapter():
@@ -316,10 +328,10 @@ def test_default_registry_is_immutable_and_supports_custom_methods():
     assert extended.get("opentable.experimental") is custom
 
 
-def test_unimplemented_method_fails_before_execution():
-    with pytest.raises(NotImplementedError, match="cacheblend"):
+def test_unimplemented_method_fails_before_execution(planned_method):
+    with pytest.raises(NotImplementedError, match=planned_method):
         default_method_registry().get(
-            CacheGenerationMethod.CACHEBLEND,
+            planned_method,
             require_implemented=True,
         )
 

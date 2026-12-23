@@ -130,16 +130,16 @@ def write_handoff_and_payload(tmp_path, *, segmented: bool = True) -> tuple[obje
     return handoff_path, payload_path
 
 
-def test_handoff_bundle_rejects_planned_method_before_writing(tmp_path):
+def test_handoff_bundle_rejects_planned_method_before_writing(tmp_path, planned_method):
     ready = service(tmp_path).prepare_for_engine(request(), layout=layout())
     adapter_request = build_engine_adapter_request(ready, spec=vllm_adapter_spec())
     assert adapter_request.reuse_plan is not None
-    forged_plan = replace(adapter_request.reuse_plan, method_id="cacheblend")
+    forged_plan = replace(adapter_request.reuse_plan, method_id=planned_method)
     forged_ready = replace(
         adapter_request.ready_request,
         handle=replace(
             adapter_request.ready_request.handle,
-            cache_method="cacheblend",
+            cache_method=planned_method,
         ),
         reuse_plan=forged_plan,
     )
@@ -149,7 +149,7 @@ def test_handoff_bundle_rejects_planned_method_before_writing(tmp_path):
         reuse_plan=forged_plan,
         metadata={
             **adapter_request.metadata,
-            "document_kv.cache_method": "cacheblend",
+            "document_kv.cache_method": planned_method,
             "document_kv.reuse_capability_id": forged_plan.capability_id,
         },
     )

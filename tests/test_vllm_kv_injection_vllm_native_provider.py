@@ -546,15 +546,15 @@ def test_native_provider_records_matched_token_allocation_metadata():
     pickle.loads(pickle.dumps(meta))
 
 
-def test_native_provider_rejects_planned_method_before_payload_io(monkeypatch):
+def test_native_provider_rejects_planned_method_before_payload_io(monkeypatch, planned_method):
     ready = ready_request()
     adapter_request = build_engine_adapter_request(ready, spec=vllm_adapter_spec())
     record = engine_adapter_request_to_record(adapter_request)
     assert adapter_request.reuse_plan is not None
-    forged_plan = replace(adapter_request.reuse_plan, method_id="cacheblend")
+    forged_plan = replace(adapter_request.reuse_plan, method_id=planned_method)
     record["reuse_plan"] = forged_plan.to_record()
-    record["handle"]["cache_method"] = "cacheblend"
-    record["metadata"]["document_kv.cache_method"] = "cacheblend"
+    record["handle"]["cache_method"] = planned_method
+    record["metadata"]["document_kv.cache_method"] = planned_method
     record["metadata"][
         "document_kv.reuse_capability_id"
     ] = forged_plan.capability_id

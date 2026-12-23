@@ -41,6 +41,12 @@ from document_kv_cache.reuse_contract import (
     RuntimeOperationPhase,
     TokenRecomputePolicy,
 )
+from document_kv_cache.selective_recompute import (
+    CACHEBLEND_TOKEN_SELECTOR,
+    FULL_CONTEXT_RECOMPUTER,
+    INFOFLOW_KV_TOKEN_SELECTOR,
+    builtin_operation_handlers,
+)
 from document_kv_cache.storage import local_path
 
 _EnumT = TypeVar("_EnumT", bound=StrEnum)
@@ -1090,6 +1096,18 @@ def vllm_adapter_spec() -> EngineAdapterSpec:
         supported_prefix_coverages=(
             PrefixCoverage.BLOCK_ALIGNED,
             PrefixCoverage.COMPLETE,
+        ),
+        supported_token_recompute_policies=(
+            TokenRecomputePolicy.NONE,
+            TokenRecomputePolicy.SELECTIVE,
+        ),
+        supported_runtime_operations=tuple(
+            RuntimeOperationSupport(phase=phase, strategy_id=descriptor.strategy_id, version=descriptor.version)
+            for phase, descriptor in (
+                (RuntimeOperationPhase.TOKEN_SELECT, INFOFLOW_KV_TOKEN_SELECTOR),
+                (RuntimeOperationPhase.TOKEN_SELECT, CACHEBLEND_TOKEN_SELECTOR),
+                (RuntimeOperationPhase.TOKEN_RECOMPUTE, FULL_CONTEXT_RECOMPUTER),
+            )
         ),
         supported_storage_layouts=(
             KVStorageLayout.SEPARATE_KEY_VALUE,
@@ -2441,7 +2459,7 @@ def _operation_handler_registry(
     registry: RuntimeOperationHandlerRegistry | None,
 ) -> RuntimeOperationHandlerRegistry:
     if registry is None:
-        return RuntimeOperationHandlerRegistry()
+        return builtin_operation_handlers()
     if not isinstance(registry, RuntimeOperationHandlerRegistry):
         raise TypeError(
             "operation_handlers must be a RuntimeOperationHandlerRegistry or None"

@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from document_kv_cache.engine_protocol import (
     KVKeyPositionEncoding,
@@ -71,14 +71,18 @@ __all__ = [
     "TokenRecomputePolicy",
     "PrefixCoverage",
     "RuntimeOperationPhase",
+    "RuntimeOperationStage",
     "RuntimeOperationDescriptor",
     "RuntimeOperationRequest",
     "RuntimeOperationResult",
     "RuntimeOperationHandler",
     "RuntimeOperationHandlerBinding",
     "RuntimeOperationHandlerRegistry",
+    "EngineOperationRequest",
+    "EngineOperationHandler",
     "runtime_operation_config_digest",
     "apply_runtime_operation_handlers",
+    "apply_engine_operation_handlers",
     "ArtifactFormat",
     "ReusePlan",
     "RAW_KV_ARTIFACT_FORMAT",
@@ -135,6 +139,19 @@ class RuntimeOperationPhase(StrEnum):
     PAYLOAD_DECODE = "payload_decode"
     TOKEN_SELECT = "token_select"
     TOKEN_RECOMPUTE = "token_recompute"
+
+
+class RuntimeOperationStage(StrEnum):
+    """What a runtime operation's handler works on, and so when it runs.
+
+    ``PAYLOAD`` handlers transform the artifact's bytes before injection.
+    ``ENGINE`` handlers read and overwrite the KV the engine already holds, after
+    injection and before the engine's forward pass. Only token selection and
+    recomputation can run there.
+    """
+
+    PAYLOAD = "payload"
+    ENGINE = "engine"
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +285,24 @@ class RuntimeOperationResult:
         object.__setattr__(self, "selected_token_indices", indices)
 
 
+@dataclass(frozen=True, slots=True)
+class EngineOperationRequest:
+    """Invocation of an engine-stage handler on one request's injected KV.
+
+    ``engine_context`` is the backend adapter's view of that request: its cached KV,
+    its tokens, and the loaded model. ``selection`` is what the token selector
+    returned, passed unchanged to the recomputer. Both are opaque to this contract.
+    """
+
+    phase: RuntimeOperationPhase
+    descriptor: RuntimeOperationDescriptor
+    reuse_plan: "ReusePlan"
+    engine_context: object
+    selection: object | None = None
+
+
 RuntimeOperationHandler = Callable[[RuntimeOperationRequest], RuntimeOperationResult]
+EngineOperationHandler = Callable[[EngineOperationRequest], object]
 _RuntimeOperationHandlerKey = tuple[RuntimeOperationPhase, str, str]
 
 
@@ -277,12 +311,14 @@ class RuntimeOperationHandlerBinding:
     """Handler plus the exact authenticated configuration it implements."""
 
     config_digest: str
-    handler: RuntimeOperationHandler
+    handler: RuntimeOperationHandler | EngineOperationHandler
+    stage: RuntimeOperationStage = RuntimeOperationStage.PAYLOAD
 
     def __post_init__(self) -> None:
         _sha256_digest(self.config_digest, "config_digest")
         if not callable(self.handler):
             raise TypeError("handler must be callable")
+        object.__setattr__(self, "stage", RuntimeOperationStage(self.stage))
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,14 +355,17 @@ class RuntimeOperationHandlerRegistry:
         self,
         phase: RuntimeOperationPhase | str,
         descriptor: RuntimeOperationDescriptor,
-        handler: RuntimeOperationHandler,
+        handler: RuntimeOperationHandler | EngineOperationHandler,
         *,
         replace: bool = False,
+        stage: RuntimeOperationStage = RuntimeOperationStage.PAYLOAD,
     ) -> "RuntimeOperationHandlerRegistry":
         if not isinstance(descriptor, RuntimeOperationDescriptor):
             raise TypeError("descriptor must be a RuntimeOperationDescriptor")
         if not callable(handler):
             raise TypeError("handler must be callable")
+        if stage == RuntimeOperationStage.ENGINE and RuntimeOperationPhase(phase) == RuntimeOperationPhase.PAYLOAD_DECODE:
+            raise ValueError("payload decoding cannot run on injected engine KV")
         key = (
             RuntimeOperationPhase(phase),
             descriptor.strategy_id,
@@ -338,6 +377,7 @@ class RuntimeOperationHandlerRegistry:
             if (
                 existing.handler is handler
                 and existing.config_digest == descriptor.config_digest
+                and existing.stage == stage
             ):
                 return self
             raise ValueError(
@@ -346,6 +386,7 @@ class RuntimeOperationHandlerRegistry:
         entries[key] = RuntimeOperationHandlerBinding(
             config_digest=descriptor.config_digest,
             handler=handler,
+            stage=stage,
         )
         return RuntimeOperationHandlerRegistry(entries)
 
@@ -353,7 +394,24 @@ class RuntimeOperationHandlerRegistry:
         self,
         phase: RuntimeOperationPhase | str,
         descriptor: RuntimeOperationDescriptor,
-    ) -> RuntimeOperationHandler:
+    ) -> RuntimeOperationHandler | EngineOperationHandler:
+        """Return the handler bound to this exact phase, strategy, version, and configuration."""
+
+        return self.resolve_binding(phase, descriptor).handler
+
+    def needs_payload_operations(self, reuse_plan: "ReusePlan") -> bool:
+        """Whether any of the plan's operations transforms payload bytes before injection."""
+
+        return any(
+            self.resolve_binding(phase, descriptor).stage == RuntimeOperationStage.PAYLOAD
+            for phase, descriptor in reuse_plan.runtime_operations
+        )
+
+    def resolve_binding(
+        self,
+        phase: RuntimeOperationPhase | str,
+        descriptor: RuntimeOperationDescriptor,
+    ) -> RuntimeOperationHandlerBinding:
         if not isinstance(descriptor, RuntimeOperationDescriptor):
             raise TypeError("descriptor must be a RuntimeOperationDescriptor")
         key = (
@@ -373,7 +431,7 @@ class RuntimeOperationHandlerRegistry:
                 "Runtime operation handler configuration digest does not match "
                 f"descriptor for {key[0].value}:{key[1]}:{key[2]}"
             )
-        return binding.handler
+        return binding
 
 
 @dataclass(frozen=True, slots=True)
@@ -708,11 +766,15 @@ def apply_runtime_operation_handlers(
     handler_registry: RuntimeOperationHandlerRegistry,
     metadata: Mapping[str, str] | None = None,
     runtime_context: object | None = None,
+    defer_engine_operations: bool = False,
 ) -> RuntimeOperationResult:
     """Apply declared provider operations in decode/select/recompute order.
 
     This function supplies the lifecycle and validates handler outputs; the
     method-specific algorithms remain application-owned handler implementations.
+    Engine-stage operations need the injected KV. They are refused here unless
+    ``defer_engine_operations`` says the caller runs them after injection with
+    :func:`apply_engine_operation_handlers`.
     """
 
     if not isinstance(reuse_plan, ReusePlan):
@@ -729,7 +791,15 @@ def apply_runtime_operation_handlers(
     current_payload = payload
     selected_token_indices: tuple[int, ...] = ()
     for phase, descriptor in reuse_plan.runtime_operations:
-        handler = handler_registry.resolve(phase, descriptor)
+        binding = handler_registry.resolve_binding(phase, descriptor)
+        if binding.stage == RuntimeOperationStage.ENGINE:
+            if not defer_engine_operations:
+                raise ValueError(
+                    f"{phase.value}:{descriptor.strategy_version_id} runs on the engine's injected KV, "
+                    "which this backend does not support"
+                )
+            continue
+        handler = cast(RuntimeOperationHandler, binding.handler)
         request = RuntimeOperationRequest(
             phase=phase,
             descriptor=descriptor,
@@ -773,6 +843,42 @@ def apply_runtime_operation_handlers(
         payload=current_payload,
         selected_token_indices=selected_token_indices,
     )
+
+
+def apply_engine_operation_handlers(
+    reuse_plan: ReusePlan,
+    *,
+    handler_registry: RuntimeOperationHandlerRegistry,
+    engine_context: object,
+) -> object | None:
+    """Run a plan's token selection and recomputation on KV the engine already holds.
+
+    The adapter calls this after injecting a request's KV and before the engine's
+    forward pass. Returns the selector's selection, or None when the plan declares no
+    engine-stage operation. Selection and recomputation must run in the same stage.
+    """
+
+    if not isinstance(reuse_plan, ReusePlan):
+        raise TypeError("reuse_plan must be a ReusePlan")
+    if not isinstance(handler_registry, RuntimeOperationHandlerRegistry):
+        raise TypeError("handler_registry must be a RuntimeOperationHandlerRegistry")
+    selector, recomputer = reuse_plan.token_selector, reuse_plan.token_recomputer
+    if selector is None or recomputer is None:
+        return None
+    select = handler_registry.resolve_binding(RuntimeOperationPhase.TOKEN_SELECT, selector)
+    recompute = handler_registry.resolve_binding(RuntimeOperationPhase.TOKEN_RECOMPUTE, recomputer)
+    if select.stage != recompute.stage:
+        raise ValueError("token selection and recomputation must run in the same stage")
+    if select.stage != RuntimeOperationStage.ENGINE:
+        return None
+    request = EngineOperationRequest(RuntimeOperationPhase.TOKEN_SELECT, selector, reuse_plan, engine_context)
+    selection = cast(EngineOperationHandler, select.handler)(request)
+    if selection is None:
+        raise ValueError("token selector handlers must return a selection")
+    request = EngineOperationRequest(RuntimeOperationPhase.TOKEN_RECOMPUTE, recomputer, reuse_plan, engine_context, selection)
+    if cast(EngineOperationHandler, recompute.handler)(request) is not None:
+        raise ValueError("engine-stage recompute handlers overwrite KV in place and return nothing")
+    return selection
 
 
 def _validate_record_keys(

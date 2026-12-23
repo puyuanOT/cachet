@@ -223,10 +223,8 @@ def _cachet_arm_spec(method_id: str, *, method_version: str = "1") -> dict[str, 
     }
 
 
-@pytest.mark.parametrize(
-    "method_id",
-    ("cacheblend", "infoflow_kv", "unknown_method"),
-)
+@pytest.mark.usefixtures("planned_method")
+@pytest.mark.parametrize("method_id", ("planned_method", "unknown_method"))
 def test_arbitrary_cachet_arm_specs_reject_planned_and_unknown_methods(
     method_id: str,
 ) -> None:
@@ -340,18 +338,18 @@ def test_arbitrary_engine_native_cachet_arm_does_not_require_cachet_handoff() ->
     assert arms[0].requires_cachet_handoff is False
 
 
-def test_programmatic_runner_rejects_planned_cachet_arm_before_execution() -> None:
-    planned = default_method_registry().get("cacheblend")
+def test_programmatic_runner_rejects_planned_cachet_arm_before_execution(planned_method) -> None:
+    planned = default_method_registry().get(planned_method)
     arm = BenchmarkArm(
-        arm_id="cachet:cacheblend",
+        arm_id=f"cachet:{planned_method}",
         uses_cache=True,
-        description="planned CacheBlend",
+        description="planned method",
         cache_method=planned.method_id,
         connector_mode=planned.connector_mode,
         implementation_kind="cachet",
         method_version=planned.artifact_version,
         method_config_digest="0" * 64,
-        physical_transform_id="cachet.cacheblend",
+        physical_transform_id=f"cachet.{planned_method}",
         requires_cachet_handoff=True,
     )
 

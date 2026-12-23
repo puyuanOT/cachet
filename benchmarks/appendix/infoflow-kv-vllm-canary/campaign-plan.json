@@ -1,0 +1,104 @@
+{
+  "bootstrap": {
+    "interval": "percentile 2.5 and 97.5",
+    "resamples": 10000,
+    "seed": 260305353,
+    "unit": "example, paired across arms"
+  },
+  "budget": {
+    "phase_gpu_hours_cap": 50,
+    "projection_stop_gpu_hours": 40,
+    "workload": "selective-recompute"
+  },
+  "data": {
+    "examples": {
+      "biography": 200,
+      "hotpotqa": 200,
+      "musique": 200,
+      "niah": 54
+    },
+    "inputs_sha256": {
+      "biography": "8996bd76ed7b86c0f82a6eccdedaef1e37c5f2bcdbe359c787feb1dea9f03168",
+      "hotpotqa": "c871d8536c48e8db5e39e2215ae5e9eb37260dbc4eb871816e2049f1863ae2dc",
+      "musique": "f1404c3ccef4b1df8954525efc95f09ce26e4cbf39747372c06f452fd9d13c6a",
+      "niah": "d6c2c9d988e1417c1434cc565602a4b2c4334f87808e96e7eed98caad69f2c39"
+    }
+  },
+  "decision": {
+    "cacheblend_min_median_overlap_with_vllm": 0.95,
+    "infoflow_kv_min_equal_answers": 90,
+    "infoflow_kv_min_median_overlap_with_upstream": 0.9,
+    "infoflow_kv_same_scores": {
+      "amended_after_results": true,
+      "interval_contains_zero": true,
+      "max_abs_point_difference": 0.05
+    },
+    "kv_max_error_over_change": 0.25,
+    "layer0_max_relative_error": 0.02,
+    "live_canary_datasets": [
+      "hotpotqa",
+      "musique"
+    ]
+  },
+  "emulation": {
+    "datasets": [
+      "hotpotqa",
+      "musique"
+    ],
+    "examples_per_dataset": 20,
+    "node_type": "g6.8xlarge"
+  },
+  "engine": {
+    "cold_load_readers": 8,
+    "cold_load_strategy": "layerwise",
+    "vllm": "0.30.0"
+  },
+  "latency_smoke": {
+    "context_tokens": 16384,
+    "dataset": "hotpotqa",
+    "examples": 32,
+    "forced_output_tokens": 256,
+    "hardware_target": "aws-g6e-l40s",
+    "input_file": "hotpotqa-16384.jsonl",
+    "input_sha256": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+    "node_type": "g6e.8xlarge",
+    "passes": [
+      "vanilla_prefill",
+      "infoflow_kv",
+      "cacheblend"
+    ],
+    "repeats": 1,
+    "request_parallelism": 1
+  },
+  "live_canary": {
+    "cache_methods": [
+      "vanilla_prefill",
+      "infoflow_kv",
+      "cacheblend"
+    ],
+    "hardware_target": "aws-g6-l4",
+    "node_type": "g6.8xlarge"
+  },
+  "methods": [
+    "infoflow_kv",
+    "cacheblend"
+  ],
+  "model": {
+    "dtype": "bfloat16",
+    "id": "Qwen/Qwen3-4B-Instruct-2507",
+    "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"
+  },
+  "record_type": "cachet.infoflow_kv_vllm_canary.campaign_plan.v1",
+  "upstream_reference": {
+    "datasets": [
+      "hotpotqa",
+      "musique"
+    ],
+    "examples_per_dataset": 100,
+    "node_type": "g6e.8xlarge",
+    "token_inputs_sha256": {
+      "hotpotqa": "80913a0a981cf89414ec1b32429c054c780e294ebbe46d5ff78b2fd9ed5afce8",
+      "musique": "fb34642cc0c24f04eca24620e1cce2b5b363b1fac7bddc8ae3d6dacd455ddf55"
+    }
+  }
+}

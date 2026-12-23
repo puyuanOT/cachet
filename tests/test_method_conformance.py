@@ -14,6 +14,7 @@ from document_kv_cache.methods import (
     DOCUMENT_KV_CACHE_ARM,
     ENGINE_NATIVE_EXECUTION,
     MethodSpec,
+    default_method_registry,
     method_spec,
 )
 from document_kv_cache.models import CacheGenerationMethod
@@ -42,8 +43,8 @@ def test_builtin_artifact_method_loads_factory_without_model_instantiation() -> 
     assert record["method"]["reuse_plan"]["method_id"] == "vanilla_prefill"
 
 
-def test_unimplemented_method_fails_closed_unless_explicitly_allowed() -> None:
-    method = method_spec(CacheGenerationMethod.CACHEBLEND)
+def test_unimplemented_method_fails_closed_unless_explicitly_allowed(planned_method) -> None:
+    method = default_method_registry().get(planned_method)
 
     assert not inspect_method_conformance(method).ok
     assert inspect_method_conformance(method, allow_unimplemented=True).ok

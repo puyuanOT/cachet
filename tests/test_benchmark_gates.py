@@ -1223,10 +1223,8 @@ def test_publication_gate_rejects_measurements_from_another_parser() -> None:
     assert any("extraction cannot be reproduced" in issue for issue in gate.issues)
 
 
-@pytest.mark.parametrize(
-    "method_id",
-    ("cacheblend", "infoflow_kv", "unknown_method"),
-)
+@pytest.mark.usefixtures("planned_method")
+@pytest.mark.parametrize("method_id", ("planned_method", "unknown_method"))
 def test_publication_gate_rejects_planned_and_unknown_cachet_methods(
     method_id: str,
 ) -> None:
