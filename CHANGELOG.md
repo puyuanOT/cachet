@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Attuner adapters trained on documents at local positions, as in the paper, can be served:
+  `python -m cachet.attuner merge --document-positions segment_start` records it in the
+  adapter's identity, and the vLLM provider then counts each segment's key positions from
+  its own start. The merge tool also reads the authors' `adapter_config.json`. Existing
+  artifact ids are unchanged.
 - InfoFlow KV (arXiv 2603.05353) and CacheBlend (arXiv 2405.16444) are runnable
   methods for vLLM; see `docs/infoflow-kv.md`. Both store Vanilla KV's bytes and,
   per request, recompute 15% of the cached tokens with full context, overwriting

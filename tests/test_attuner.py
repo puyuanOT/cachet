@@ -104,6 +104,26 @@ def _adapter_dir(path: Path, **config_overrides) -> Path:
     return path
 
 
+def test_merge_reads_the_authors_adapter_config_and_records_local_positions(tmp_path):
+    _base_checkpoint(tmp_path / "base")
+    ours = _adapter_dir(tmp_path / "ours")
+    authors = _adapter_dir(tmp_path / "authors", layer_start=0, layer_end=1)
+    config = json.loads((authors / "adapter_config.json").read_text())
+    del config["layers"]
+    (authors / "adapter_config.json").write_text(json.dumps(config))
+    options = {"base_model_id": "tiny-model", "base_model_revision": "rev", "source": "test-adapter"}
+
+    true = merge_attuner_adapter(tmp_path / "base", ours, tmp_path / "true", **options)
+    assert attuner_module.main([
+        "merge", "--base-dir", str(tmp_path / "base"), "--adapter-dir", str(authors), "--output-dir", str(tmp_path / "local"), "--base-model-id", "tiny-model",
+        "--base-model-revision", "rev", "--source", "test-adapter", "--document-positions", "segment_start",
+    ]) == 0
+    local = verify_reader_adapter_checkpoint(tmp_path / "local")
+
+    assert (local.document_positions, true.document_positions) == ("segment_start", None)
+    assert local.layers == true.layers == LAYERS and local.merged_checkpoint_sha256 == true.merged_checkpoint_sha256
+
+
 def test_merge_writes_folded_weights_and_a_sidecar_that_verifies(tmp_path):
     safetensors = pytest.importorskip("safetensors.torch")
     base_tensors = _base_checkpoint(tmp_path / "base")
