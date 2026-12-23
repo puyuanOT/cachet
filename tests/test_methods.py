@@ -210,6 +210,7 @@ def test_attuner_reads_vanilla_payloads_completely_through_a_reader_adapter():
         upstream_reproduction=UpstreamReproductionStatus.REPRODUCED,
         engine_validation=MethodValidationStatus.PASSED,
         live_canary=MethodValidationStatus.PASSED,
+        publication_evidence=MethodValidationStatus.PASSED,
     )
     plan = spec.reuse_plan()
     assert plan.prefix_coverage == PrefixCoverage.COMPLETE

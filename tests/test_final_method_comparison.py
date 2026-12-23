@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from document_kv_cache.methods import method_spec
+from document_kv_cache.quality_v2 import render_quality_v2_readme_region
 from document_kv_cache.vllm_smoke import RELEASE_GENERATOR_FACTORIES, VLLMReleaseBenchmarkConfig, validate_further_releases
 
 APPENDIX = Path(__file__).resolve().parents[1] / "benchmarks" / "appendix"
@@ -215,6 +217,7 @@ def test_the_exact_sign_test_and_holms_adjustment(verifier):
 def test_quality_verdicts_follow_the_pre_registered_rules(verifier, quality_record, monkeypatch):
     monkeypatch.setattr(verifier, "RESAMPLES", 50)
     monkeypatch.setattr(verifier, "infoflow_report_sealed", lambda: True)
+    monkeypatch.setattr(verifier, "INFOFLOW_REPORT", EVIDENCE_DIR / "no-such-report.json")
     sealed = json.loads(verifier.SEALED_BF16.read_text(encoding="utf-8"))
     ids = {name: [row[0] for row in cell["rows"]] for name, cell in sealed["datasets"].items()}
     record = json.loads(json.dumps(quality_record))
@@ -266,7 +269,22 @@ def test_latency_verdicts_follow_the_pre_registered_rules(verifier, latency_reco
     assert "latency-hotpotqa-8k at concurrency 1: infoflow_kv's gate, loads, or recomputations are incomplete" in verifier.verify_latency(_sealed(verifier, record))
 
 
-def test_the_published_latency_record_verifies_and_the_readme_cites_it(verifier):
-    record = json.loads(verifier.LATENCY_RECORD.read_text(encoding="utf-8"))
-    assert verifier.verify_latency(record, bootstrap=False) == []
+@pytest.mark.parametrize("part", ("quality", "latency"))
+def test_the_published_records_verify_and_the_readme_cites_them(verifier, part):
+    record = json.loads((EVIDENCE_DIR / f"{part}.json").read_text(encoding="utf-8"))
+    assert getattr(verifier, f"verify_{part}")(record, bootstrap=False) == []
     assert record["closed_record_sha256"] in (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_benchmark_root_shows_infoflow_kvs_sealed_report_as_rendered(verifier):
+    assert verifier.infoflow_report_sealed()
+    region = render_quality_v2_readme_region(json.loads(verifier.INFOFLOW_REPORT.read_text(encoding="utf-8")))
+    marker = "<!-- cachet:final-method-comparison:infoflow-kv:{} -->"
+    assert f"{marker.format('begin')}{region}{marker.format('end')}" in (APPENDIX.parent / "README.md").read_text(encoding="utf-8")
+
+
+def test_lifecycle_fields_follow_the_published_decisions(verifier):
+    decisions = json.loads(verifier.QUALITY_RECORD.read_text(encoding="utf-8"))["derived"]["publication_evidence"]
+    for method in ("attuner", "infoflow_kv"):
+        assert method_spec(method).lifecycle.publication_evidence.value == decisions[method]["publication_evidence"] == "passed"
+    assert method_spec("cacheblend").lifecycle.publication_evidence.value == "not_run"

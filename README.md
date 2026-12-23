@@ -175,8 +175,11 @@ a plan-coherent re-run of the auxiliary latency contrasts. In the quality
 benchmark, the per-document Vanilla KV cache loses substantial accuracy on
 multi-hop question answering over several documents (HotpotQA and MuSiQue).
 It matches full prefill on single-document needle retrieval, which tests that
-cached KV survives transfer rather than cross-document reuse. You do not need
-cloud infrastructure to try the local quickstart.
+cached KV survives transfer rather than cross-document reuse. A later
+[comparison of six serving methods](benchmarks/README.md#final-comparison-six-serving-methods)
+finds that Attuner, InfoFlow KV, and KV Packet each recover 43% to 60% of that
+loss, and that none matches full prefill there. You do not need cloud
+infrastructure to try the local quickstart.
 
 The sealed result records ship with the repository, and
 `python benchmarks/verify_sealed_records.py` checks their integrity. The

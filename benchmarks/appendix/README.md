@@ -1,8 +1,8 @@
 # Benchmark Appendix
 
 This appendix holds four sealed result folders, four latency results folders,
-one cold-load probe, four KV Packet canary folders, one Attuner reproduction, and
-two Attuner canaries:
+one cold-load probe, four KV Packet canary folders, one Attuner reproduction,
+two Attuner canaries, one InfoFlow KV canary, and the final method comparison:
 
 | Folder | Contents |
 | --- | --- |
@@ -22,14 +22,14 @@ two Attuner canaries:
 | [`attuner-upstream-reproduction/`](attuner-upstream-reproduction/) | `attuner-upstream-reproduction.json`, the reproduction of Attuner's Qwen3-4B results with the authors' code. It decides Attuner's `upstream_reproduction` lifecycle field (reproduced: Attuner scores 59.22 F1 on MuSiQue against the paper's 58.06, 10.48 above per-document reuse without an adapter). Its position ablation decides that the adapter for Cachet's model trains on true positions. With its verifier, job driver, pre-registration, amendments, and ablation patch. It is not a Cachet serving benchmark and is not sealed. |
 | [`attuner-quality-v2-canary/`](attuner-quality-v2-canary/) | `attuner-quality-v2-canary.json`, the Transformers canary of Attuner adapters trained for Qwen3-4B-Instruct-2507 on Cachet's Quality v2 prompts and Vanilla KV segmentation, against Vanilla KV and full prefill on 654 examples (G1 passed: Attuner beats Vanilla KV by 0.16 exact match on HotpotQA and 0.055 on MuSiQue). With its verifier, harness (adapted from the authors' Apache-2.0 code), training-data builder, job driver, pre-registration, and campaign plan. It is not a serving benchmark and is not sealed. |
 | [`attuner-vllm-canary/`](attuner-vllm-canary/) | `attuner-vllm-canary.json`, Attuner's first vLLM runs through Cachet's release benchmark on one L40S node: engine validation, then paired baseline prefill, Vanilla KV, and Attuner runs on the Transformers canary's HotpotQA and MuSiQue examples, with Attuner's cache arm serving its merged checkpoint. Both passed: every Attuner load injected its whole cached prefix into the checkpoint its artifacts name, and Attuner beat Vanilla KV by 0.170 exact match on HotpotQA and 0.060 on MuSiQue, matching the Transformers canary within 0.005. With its verifier, pre-registration, amendment, and campaign plan. It decides Attuner's `engine_validation` and `live_canary` lifecycle fields and is not sealed. |
-| [`final-method-comparison/`](final-method-comparison/) | The final comparison of full prefill, Vanilla KV, KV Packet, Attuner, InfoFlow KV, and CacheBlend on vLLM 0.30.0: the complete Quality v2 protocol, and latency at 8K, 16K, and 32K tokens, with every arm in the same job. Pre-registered. Latency is complete: KV Packet and Attuner cost at most 1.4% more TTFT than Vanilla KV, InfoFlow KV and CacheBlend 32% to 75% more. Quality is running. |
+| [`final-method-comparison/`](final-method-comparison/) | The final comparison of full prefill, Vanilla KV, KV Packet, Attuner, InfoFlow KV, and CacheBlend on vLLM 0.30.0: `quality.json`, every Quality v2 example in every arm; `latency.json`, 8K, 16K, and 32K prompts on an L40S; `quality-v2-report-infoflow-kv.json`, InfoFlow KV's sealed report; and their verifier. No cache method matches full prefill on HotpotQA or MuSiQue; Attuner, InfoFlow KV, and KV Packet close 43% to 60% of Vanilla KV's gap, and InfoFlow KV and CacheBlend cost 32% to 75% more TTFT than Vanilla KV. |
 | [`infoflow-kv-vllm-canary/`](infoflow-kv-vllm-canary/) | InfoFlow KV and CacheBlend in Cachet's vLLM provider: a comparison of the recomputed KV with vLLM's own, a comparison of InfoFlow KV's token choices and answers with the authors' code, and the live canary on the KV Packet canary's examples. Both methods' recomputed KV matches vLLM's own. InfoFlow KV beat Vanilla KV by 0.175 exact match on HotpotQA and 0.090 on MuSiQue; its engine validation passed on one condition that was changed after its results were seen. CacheBlend did not beat Vanilla KV, so its live canary failed. `infoflow-kv-vllm-canary.json` with its verifier, pre-registration, amendments, scripts, and campaign plan. It decides both methods' `engine_validation` and `live_canary` lifecycle fields and is not sealed. |
 
 The campaign folder is valid only when it contains exactly the canonical
 `README.md`, `campaign-report.json`, and `benchmark-publication-gate.json`, the
 gate binds the report, and the governed tables in the
 [benchmark root](../) byte-match their sealed rendering. The later Quality v2,
-auxiliary re-run, and BF16 Quality v2 records are checked the same way against
+auxiliary re-run, BF16 Quality v2, and InfoFlow KV Quality v2 records are checked the same way against
 their own regions in the benchmark root, and none changes the campaign report or
 gate.
 [`../verify_sealed_records.py`](../verify_sealed_records.py) runs these checks.

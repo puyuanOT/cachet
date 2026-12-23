@@ -1,7 +1,7 @@
 # Final Comparison: Six Ways To Serve Document Prompts On vLLM 0.30.0
 
-Status: **latency complete ([results](#latency-results)); quality running.** Everything
-up to the results was fixed before any run and has not changed.
+Status: **complete ([summary](#summary-of-results)).** Everything up to the results was fixed
+before any run and has not changed.
 
 Evidence level: **publication** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -152,6 +152,139 @@ without it.
 - 32K prompts are not run at concurrency 4, for the memory reason above.
 - Payloads are shared between the methods that store the same bytes, which roughly halves the
   quality run's cost.
+
+## Summary Of Results
+
+|  | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA exact match | 0.496 | 0.180 | 0.317 | 0.369 | 0.364 | 0.232 |
+| MuSiQue answer exact match | 0.184 | 0.012 | 0.088 | 0.086 | 0.097 | 0.031 |
+| Share of Vanilla KV's gap to full prefill closed, HotpotQA / MuSiQue |  |  | 43% / 44% | 60% / 43% | 58% / 49% | 16% / 11% |
+| Median TTFT at 16K, one request at a time (s) | 1.15 | 0.66 | 0.67 | 0.66 | 1.11 | 1.09 |
+| Median TTFT at 32K, one request at a time (s) | 3.19 | 1.54 | 1.56 | 1.55 | 2.71 | 2.71 |
+| Needs trained weights | no | no | yes | yes | no | no |
+
+- **No cache method matches full prefill on questions that span several documents.** None is
+  non-inferior on HotpotQA or MuSiQue. All four that ran NIAH are non-inferior there.
+- **Attuner, InfoFlow KV, and KV Packet each recover about half of what Vanilla KV loses.** On
+  HotpotQA Attuner and InfoFlow KV are both better than KV Packet, and no difference between
+  the two is claimed. On MuSiQue no difference among the three is claimed.
+- **Attuner is the only method at Vanilla KV's speed that no other cache method beats on
+  either dataset.** It needs a LoRA trained for the workload and a second set of served weights.
+- **InfoFlow KV needs no training and scores about as well as Attuner, but gives back most of
+  the time saved.** Its median TTFT is 1.3 to 1.8 times Vanilla KV's.
+- **CacheBlend costs about as much as InfoFlow KV and recovers far less.**
+
+## Quality Results
+
+All 46 jobs passed on their first attempt, with no request errors. Mean primary scores:
+
+| Dataset (metric) | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA (exact match) | 0.496 | 0.180 | 0.317 | 0.369 | 0.364 | 0.232 |
+| MuSiQue (answer exact match) | 0.184 | 0.012 | 0.088 | 0.086 | 0.097 | 0.031 |
+| NIAH (accuracy) | 0.986 | 0.988 | 1.000 | not run | 0.988 | 0.989 |
+| Biography (exact match) | 0.078 | 0.078 | 0.093 | not run | 0.078 | 0.078 |
+
+**Against full prefill.** Each method's mean minus full prefill's, its paired 95% interval, and
+whether it is non-inferior (lower end at or above −0.02). Biography is a diagnostic:
+
+| Dataset | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | −0.317 [−0.329, −0.305], no | −0.180 [−0.191, −0.168], no | −0.127 [−0.139, −0.116], no | −0.133 [−0.143, −0.123], no | −0.264 [−0.276, −0.253], no |
+| MuSiQue | −0.172 [−0.188, −0.156], no | −0.096 [−0.111, −0.081], no | −0.098 [−0.114, −0.081], no | −0.087 [−0.102, −0.072], no | −0.153 [−0.168, −0.137], no |
+| NIAH | +0.002 [−0.003, +0.007], yes | +0.014 [+0.007, +0.022], yes | not run | +0.002 [−0.003, +0.007], yes | +0.003 [−0.001, +0.008], yes |
+| Biography | −0.001 [−0.003, +0.001] | +0.015 [+0.008, +0.022] | not run | +0.000 [−0.002, +0.002] | +0.000 [−0.002, +0.002] |
+
+**Between methods.** All 32 registered tests:
+
+<details>
+<summary>Every pair</summary>
+
+| Dataset | Pair | Difference, 95% CI | Wins / losses | Holm-adjusted p | Better |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HotpotQA | Vanilla KV − KV Packet | −0.137 [−0.147, −0.127] | 291 / 1305 | 1.1e-151 | KV Packet |
+| HotpotQA | Vanilla KV − Attuner | −0.189 [−0.200, −0.178] | 252 / 1654 | 7.1e-251 | Attuner |
+| HotpotQA | Vanilla KV − InfoFlow KV | −0.184 [−0.195, −0.173] | 302 / 1664 | 4.7e-226 | InfoFlow KV |
+| HotpotQA | Vanilla KV − CacheBlend | −0.052 [−0.062, −0.043] | 505 / 891 | 7.4e-24 | CacheBlend |
+| HotpotQA | KV Packet − Attuner | −0.052 [−0.063, −0.042] | 568 / 956 | 4.5e-22 | Attuner |
+| HotpotQA | KV Packet − InfoFlow KV | −0.047 [−0.058, −0.036] | 649 / 997 | 1.6e-16 | InfoFlow KV |
+| HotpotQA | KV Packet − CacheBlend | +0.085 [+0.074, +0.095] | 1129 / 501 | 2.5e-54 | KV Packet |
+| HotpotQA | Attuner − InfoFlow KV | +0.005 [−0.006, +0.017] | 898 / 858 | 1 | no difference claimed |
+| HotpotQA | Attuner − CacheBlend | +0.137 [+0.126, +0.148] | 1451 / 435 | 7.0e-126 | Attuner |
+| HotpotQA | InfoFlow KV − CacheBlend | +0.132 [+0.122, +0.142] | 1250 / 274 | 2.1e-147 | InfoFlow KV |
+| MuSiQue | Vanilla KV − KV Packet | −0.076 [−0.088, −0.065] | 14 / 198 | 2.1e-41 | KV Packet |
+| MuSiQue | Vanilla KV − Attuner | −0.074 [−0.086, −0.064] | 12 / 192 | 1.6e-41 | Attuner |
+| MuSiQue | Vanilla KV − InfoFlow KV | −0.085 [−0.097, −0.073] | 18 / 223 | 9.8e-45 | InfoFlow KV |
+| MuSiQue | Vanilla KV − CacheBlend | −0.019 [−0.027, −0.012] | 23 / 70 | 1.9e-05 | CacheBlend |
+| MuSiQue | KV Packet − Attuner | +0.002 [−0.010, +0.014] | 109 / 105 | 1 | no difference claimed |
+| MuSiQue | KV Packet − InfoFlow KV | −0.009 [−0.021, +0.004] | 109 / 130 | 1 | no difference claimed |
+| MuSiQue | KV Packet − CacheBlend | +0.057 [+0.045, +0.068] | 177 / 40 | 1.8e-20 | KV Packet |
+| MuSiQue | Attuner − InfoFlow KV | −0.010 [−0.024, +0.003] | 129 / 154 | 1 | no difference claimed |
+| MuSiQue | Attuner − CacheBlend | +0.055 [+0.044, +0.066] | 169 / 36 | 1.7e-20 | Attuner |
+| MuSiQue | InfoFlow KV − CacheBlend | +0.065 [+0.054, +0.077] | 185 / 27 | 8.6e-29 | InfoFlow KV |
+| NIAH | Vanilla KV − KV Packet | −0.012 [−0.019, −0.006] | 0 / 12 | 0.006 | KV Packet |
+| NIAH | Vanilla KV − InfoFlow KV | +0.000 [+0.000, +0.000] | 0 / 0 | 1 | no difference claimed |
+| NIAH | Vanilla KV − CacheBlend | −0.001 [−0.005, +0.002] | 1 / 2 | 1 | no difference claimed |
+| NIAH | KV Packet − InfoFlow KV | +0.012 [+0.006, +0.019] | 12 / 0 | 0.006 | KV Packet |
+| NIAH | KV Packet − CacheBlend | +0.011 [+0.005, +0.018] | 11 / 0 | 0.011 | KV Packet |
+| NIAH | InfoFlow KV − CacheBlend | −0.001 [−0.005, +0.002] | 1 / 2 | 1 | no difference claimed |
+| Biography | Vanilla KV − KV Packet | −0.015 [−0.023, −0.008] | 12 / 42 | 8.3e-04 | KV Packet |
+| Biography | Vanilla KV − InfoFlow KV | −0.001 [−0.002, +0.000] | 0 / 1 | 1 | no difference claimed |
+| Biography | Vanilla KV − CacheBlend | −0.001 [−0.002, +0.000] | 0 / 1 | 1 | no difference claimed |
+| Biography | KV Packet − InfoFlow KV | +0.015 [+0.008, +0.022] | 41 / 12 | 0.001 | KV Packet |
+| Biography | KV Packet − CacheBlend | +0.015 [+0.008, +0.022] | 41 / 12 | 0.001 | KV Packet |
+| Biography | InfoFlow KV − CacheBlend | +0.000 [+0.000, +0.000] | 0 / 0 | 1 | no difference claimed |
+
+</details>
+
+Read these with the scores:
+
+- **CacheBlend is better than Vanilla KV here on HotpotQA and MuSiQue, although its canary
+  failed.** The canary's 200 examples per dataset could not resolve gains of 0.052 and 0.019.
+  Its `live_canary` stays `failed`, as that run's rule decided.
+- **InfoFlow KV is Vanilla KV on NIAH and Biography.** It never recomputes the first document,
+  whose KV is already exact, so it recomputed no tokens on these one-document prompts. Its
+  text equaled Vanilla KV's on all 1,000 NIAH examples.
+- **NIAH differences are about format, not retrieval.** Every miss, in every arm, has the
+  correct number written inside a sentence, which the exact-value scorer rejects. KV Packet
+  answered all 1,000 with the bare number.
+- **Attuner and KV Packet were trained on different data.** Attuner saw Quality v2 prompts, so
+  its HotpotQA lead over KV Packet is not a difference between the methods alone.
+
+This run agrees with the [earlier BF16 run](../vllm-0300-bf16-quality-v2/) on the arms both
+served. This run's mean minus the earlier one's, and how many examples changed score:
+
+| Dataset | Full prefill | Vanilla KV | KV Packet |
+| --- | ---: | ---: | ---: |
+| HotpotQA | +0.0005 (34) | +0.0008 (34) | +0.0004 (29) |
+| MuSiQue | −0.0004 (11) | +0.0000 (6) | +0.0000 (4) |
+| NIAH | +0.0000 (2) | −0.0010 (3) | +0.0000 (0) |
+| Biography | +0.0005 (1) | −0.0005 (1) | −0.0005 (1) |
+
+Median TTFT in seconds on the quality jobs' L4, one request at a time. HotpotQA and MuSiQue
+prompts have about 2,600 and 3,100 cached tokens. These are descriptive; the registered
+latency rules use the L40S run below:
+
+| Dataset | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 0.48 | 0.15 | 0.16 | 0.15 | 0.35 | 0.32 |
+| MuSiQue | 0.58 | 0.18 | 0.19 | 0.17 | 0.41 | 0.38 |
+| NIAH | 3.87 | 0.71 | 0.70 | not run | 0.73 | 2.19 |
+| Biography | 0.10 | 0.09 | 0.09 | not run | 0.10 | 0.16 |
+
+[`quality.json`](quality.json) holds every example's score and timings in each arm, each job's
+checks, and these statistics. `closed_record_sha256` `c62940eff9f6615c95063989612347c63d8a16fc0c4a3ac6dba2e55854c6e098`. The jobs
+took 96.24 GPU-hours.
+
+### Publication Evidence
+
+`publication_evidence` is **passed** for Attuner, on HotpotQA and MuSiQue, and for InfoFlow
+KV, on all four datasets: every registered condition holds. InfoFlow KV's sealed
+[Quality v2 report](quality-v2-report-infoflow-kv.json) is rendered in the
+[benchmark root](../../README.md#infoflow-kvs-sealed-report). A pass describes the evidence, not
+the method. InfoFlow KV's `upstream_reproduction` is still `not_reproduced`, and its
+`engine_validation` still rests on a condition changed after its results were seen.
 
 ## Latency Results
 

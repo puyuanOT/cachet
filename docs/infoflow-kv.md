@@ -32,6 +32,19 @@ GPUs: at 16K tokens on an L40S, InfoFlow KV's median time to first token was 1.0
 than full prefill's, against 1.84× for Vanilla KV. On an L4 at about 2.6K tokens it was
 1.37× against 3.37×.
 
+The [final comparison](../benchmarks/appendix/final-method-comparison/) measured both on
+every Quality v2 example, and InfoFlow KV's `publication_evidence` is `passed`:
+
+| Exact match, all examples | Full prefill | Vanilla KV | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: |
+| HotpotQA (7,405) | 0.496 | 0.180 | 0.364 | 0.232 |
+| MuSiQue (2,417) | 0.184 | 0.012 | 0.097 | 0.031 |
+
+With that many examples CacheBlend's smaller gains over Vanilla KV are clear too, but its
+`live_canary` stays `failed`, so it has no publication evidence. With one request at a time
+on an L40S, both are slower to the first token than full prefill at 8K tokens, 3% to 5% faster
+at 16K, and 18% faster at 32K.
+
 ## What Runs, And When
 
 The artifacts are Vanilla KV's: the same pre-RoPE payload bytes, one segment per

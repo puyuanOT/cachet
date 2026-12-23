@@ -31,6 +31,7 @@ QUALITY_V2_REPORT = "appendix/vllm-0300-quality-v2/quality-v2-report.json"
 AUXILIARY_RERUN = "appendix/vllm-0300-auxiliary-latency-rerun/auxiliary-latency-rerun.json"
 BF16_KV_PACKET_REPORT = "appendix/vllm-0300-bf16-quality-v2/quality-v2-report-kv-packet.json"
 BF16_VANILLA_REPORT = "appendix/vllm-0300-bf16-quality-v2/quality-v2-report-vanilla.json"
+INFOFLOW_KV_REPORT = "appendix/final-method-comparison/quality-v2-report-infoflow-kv.json"
 
 # Sealing rule per record: "omit" hashes the record without its
 # closed_record_sha256 key; "blank" hashes it with that key set to "".
@@ -54,6 +55,10 @@ SEALED_RECORDS: dict[str, tuple[str, str]] = {
     BF16_VANILLA_REPORT: (
         "blank",
         "cc506be119ed51451e379897f703def06796a4b856a4d2c04b339a205b602e1b",
+    ),
+    INFOFLOW_KV_REPORT: (
+        "blank",
+        "11e5f9a46f9f499ba32ec590a891f47ea9be147d8bb15b14c99ae1fb1d6bdbb9",
     ),
 }
 
@@ -87,6 +92,9 @@ GOVERNED_REGIONS: dict[str, str] = {
     ),
     "cachet:vllm-0300-bf16-quality-v2:vanilla": (
         "2a7525f551e17cffc279b2a1a21521496ed770b560cf97b2d31a9b78d0bbc448"
+    ),
+    "cachet:final-method-comparison:infoflow-kv": (
+        "23160b37d12b4ca902fc3cdc74e85c55dff48f5a9a6490bf0a49001f11bbd40c"
     ),
     "cachet:vllm-0271-publication-table:precision": (
         "7953d23330fac6a711ecca652d2ce6fddfe880d5e21a29abbc7180daf0be4c26"

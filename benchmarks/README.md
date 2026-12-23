@@ -81,8 +81,9 @@ quality loss, especially for multi-document QA.
 
 KV Packet, CacheBlend, and InfoFlow KV have no executable Cachet benchmark path
 in this campaign. Their cells remain explicitly unsupported rather than being
-estimated from another method. KV Packet was implemented later and measured
-separately; see [Quality v2 With BF16](#quality-v2-with-bf16-vanilla-kv-and-kv-packet).
+estimated from another method. All three were implemented later and measured
+separately; see [Quality v2 With BF16](#quality-v2-with-bf16-vanilla-kv-and-kv-packet)
+and the [final comparison](#final-comparison-six-serving-methods).
 
 ## Main Latency And Resource Table
 
@@ -417,6 +418,79 @@ The run decided KV Packet's `publication_evidence` as **passed** under its
 pre-registered rule, which checks the evidence (every job passed the release
 gate, every example was scored in both arms, every load covered its prefix, and
 the report is sealed) and not the verdicts above.
+
+## Final Comparison: Six Serving Methods
+
+A pre-registered run served full prefill and five cache methods with BF16 weights and KV on
+vLLM 0.30.0, with every method on the same node in each job. It measured answer quality on
+every Quality v2 example, and latency at 8K, 16K, and 32K tokens on an L40S. Attuner's
+quality was measured on the two multi-document datasets only, since one-document prompts
+leave its adapter nothing to correct. The rules, every comparison, and the records are in
+[`appendix/final-method-comparison/`](appendix/final-method-comparison/).
+
+|  | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV | CacheBlend |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA exact match | 0.496 | 0.180 | 0.317 | 0.369 | 0.364 | 0.232 |
+| MuSiQue answer exact match | 0.184 | 0.012 | 0.088 | 0.086 | 0.097 | 0.031 |
+| Share of Vanilla KV's gap to full prefill closed, HotpotQA / MuSiQue |  |  | 43% / 44% | 60% / 43% | 58% / 49% | 16% / 11% |
+| Median TTFT at 16K, one request at a time (s) | 1.15 | 0.66 | 0.67 | 0.66 | 1.11 | 1.09 |
+| Median TTFT at 32K, one request at a time (s) | 3.19 | 1.54 | 1.56 | 1.55 | 2.71 | 2.71 |
+| Needs trained weights | no | no | yes | yes | no | no |
+
+- **No cache method matches full prefill on questions that span several documents.** None is
+  non-inferior on HotpotQA or MuSiQue. All four that ran NIAH are non-inferior there.
+- **Attuner, InfoFlow KV, and KV Packet each recover about half of what Vanilla KV loses.** On
+  HotpotQA Attuner and InfoFlow KV are both better than KV Packet, and no difference between
+  the two is claimed. On MuSiQue no difference among the three is claimed.
+- **Attuner is the only method at Vanilla KV's speed that no other cache method beats on
+  either dataset.** It needs a LoRA trained for the workload and a second set of served weights.
+- **InfoFlow KV needs no training and scores about as well as Attuner, but gives back most of
+  the time saved.** Its median TTFT is 1.3 to 1.8 times Vanilla KV's.
+- **CacheBlend costs about as much as InfoFlow KV and recovers far less.**
+
+TTFT is for cold loads with one request at a time. With four requests at once, cold loads share
+one local disk and every cache method's median TTFT is slower than full prefill's.
+
+### InfoFlow KV's Sealed Report
+
+<!-- cachet:final-method-comparison:infoflow-kv:begin -->
+Report `closed_record_sha256`: `3ceefe0851497c52d9e3c746dc9757c935bbcdccf450c1524500152ad9663249`. Protocol `cachet-vllm-0.30.0-quality-v2`, parser `cachet.first_final_answer` v2, 10,000 paired bootstrap draws.
+
+Setting: BF16 weights and KV on vLLM 0.30.0, one L4 per job. InfoFlow KV recomputes 15% of the cached tokens per request after a cold layerwise load; full prefill is the same jobs' baseline.
+
+| Dataset | Role | Metric | Pairs | Full prefill | InfoFlow KV | InfoFlow KV − full prefill | Paired 95% CI | Non-inferiority (CI low ≥ −0.02) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| HotpotQA | Headline, primary | Exact match | 7,405 | 0.496 | 0.364 | -0.133 | [-0.143, -0.123] | Does not meet |
+| HotpotQA | Headline, secondary | Answer F1 | 7,405 | 0.643 | 0.484 | -0.159 | [-0.168, -0.149] | Not assessed |
+| MuSiQue | Headline, primary | Answer exact match, alias-max | 2,417 | 0.184 | 0.097 | -0.087 | [-0.102, -0.073] | Does not meet |
+| MuSiQue | Headline, secondary | Answer F1, alias-max | 2,417 | 0.260 | 0.169 | -0.091 | [-0.105, -0.077] | Not assessed |
+| NIAH | Headline, primary | Exact-value accuracy | 1,000 | 0.986 | 0.988 | +0.002 | [-0.003, +0.007] | Meets |
+| Biography | Diagnostic | Exact match | 2,000 | 0.078 | 0.078 | +0.000 | [-0.002, +0.002] | Not assessed |
+
+| Dataset | Strict whole-output format (full / InfoFlow KV) | Answer extracted (full / InfoFlow KV) | Reached 256-token cap (full / InfoFlow KV) | Mean completion tokens (full / InfoFlow KV) | Document markup echoed (full / InfoFlow KV) | Request errors (full / InfoFlow KV) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HotpotQA | 99.9% / 100.0% | 99.9% / 100.0% | 0.0% / 0.0% | 17.1 / 19.4 | 0.0% / 0.0% | 0 / 0 |
+| MuSiQue | 99.9% / 99.9% | 99.9% / 99.9% | 0.1% / 0.1% | 27.4 / 29.1 | 0.0% / 0.0% | 0 / 0 |
+| NIAH | 100.0% / 100.0% | 100.0% / 100.0% | 0.0% / 0.0% | 16.1 / 16.1 | 0.0% / 0.0% | 0 / 0 |
+| Biography | 99.9% / 99.9% | 99.9% / 99.9% | 0.0% / 0.0% | 14.5 / 14.5 | 0.0% / 0.0% | 0 / 0 |
+
+| NIAH cell | Pairs | Full prefill accuracy | InfoFlow KV accuracy | InfoFlow KV − full prefill |
+| --- | ---: | ---: | ---: | ---: |
+| 8k, needle at 10% | 112 | 1.000 | 1.000 | +0.000 |
+| 8k, needle at 50% | 111 | 1.000 | 1.000 | +0.000 |
+| 8k, needle at 90% | 111 | 1.000 | 1.000 | +0.000 |
+| 16k, needle at 10% | 111 | 1.000 | 1.000 | +0.000 |
+| 16k, needle at 50% | 111 | 0.955 | 0.982 | +0.027 |
+| 16k, needle at 90% | 111 | 0.973 | 0.982 | +0.009 |
+| 32k, needle at 10% | 111 | 1.000 | 1.000 | +0.000 |
+| 32k, needle at 50% | 111 | 0.991 | 0.991 | +0.000 |
+| 32k, needle at 90% | 111 | 0.955 | 0.937 | -0.018 |
+
+| Biography reference | Pairs | Full prefill exact match | InfoFlow KV exact match |
+| --- | ---: | ---: | ---: |
+| Had a WikiBio `-lrb- … -rrb-` disambiguator | 220 | 0.582 | 0.577 |
+| Plain title | 1,780 | 0.016 | 0.016 |
+<!-- cachet:final-method-comparison:infoflow-kv:end -->
 
 ## Latency With BF16: Vanilla KV And KV Packet
 
