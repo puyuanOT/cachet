@@ -133,3 +133,15 @@ def test_the_plan_pins_the_inputs_it_reuses():
     published = {job["input_file"]: job["input_sha256"] for job in final["latency"]["jobs"]}
     assert PLAN["latency"]["inputs_sha256"] == {name: published[name] for name in PLAN["latency"]["inputs_sha256"]} and len(PLAN["latency"]["inputs_sha256"]) == 4
     assert PLAN["profile"]["probe_sha256"] == hashlib.sha256((APPENDIX / "vllm-0300-l40s-cold-load-probe" / "cold_load_probe.py").read_bytes()).hexdigest()
+
+
+def test_the_profile_record_gives_the_times_the_readme_quotes(profile):
+    record = json.loads((EVIDENCE_DIR / "loader-profile.json").read_text(encoding="utf-8"))
+    assert record["script_sha256"] == hashlib.sha256((EVIDENCE_DIR / "loader_profile.py").read_bytes()).hexdigest()
+    summary = profile.summarize(record)
+    assert summary == record["summary"]
+    readme = (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
+    for dtype, label in (("bfloat16", "bf16"), ("int8", "int8")):
+        for checksum, name in (("sha256", "SHA-256 (today)" if dtype == "bfloat16" else "SHA-256"), ("blake3", "BLAKE3")):
+            times = [summary["load_job_s"][f"{dtype} {checksum} 8 {condition}"] for condition in ("1 cold", "3 cold", "1 warm", "3 warm")]
+            assert f"| {label} | {name} | " + " | ".join(f"{value:.2f}" for value in times) + " |" in readme

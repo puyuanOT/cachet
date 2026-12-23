@@ -1,7 +1,7 @@
 # Faster Loading Of Stored KV Payloads
 
-Status: **pre-registered; runs pending.** This file fixes what is measured, the rules, and
-the budget before any run. Results are added below them without changing any of them.
+Status: **profile done; serving runs pending.** What is measured, the rules, and the budget
+were fixed before any run. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -71,6 +71,41 @@ their own artifact identity.
 Intervals are 95% percentile intervals from 10,000 paired bootstrap resamples with seed
 20261224. Latency intervals resample jobs, then examples within each job. Every result is
 published whatever it shows.
+
+## What The Profile Shows
+
+Median time of one 16K load job (2.4 GB of bf16 KV) and of three at once, in seconds, on an
+L40S with 8 readers. The loader ran alone, without vLLM:
+
+| Payload | Chunk check | Disk, 1 load | Disk, 3 loads | Host memory, 1 load | Host memory, 3 loads |
+| --- | --- | ---: | ---: | ---: | ---: |
+| bf16 | SHA-256 (today) | 0.51 | 2.45 | 0.24 | 0.70 |
+| bf16 | BLAKE3 | 0.43 | 2.48 | 0.22 | 0.69 |
+| bf16 | none | 0.38 | 2.49 | 0.21 | 0.68 |
+| int8 | SHA-256 | 0.27 | 0.71 | 0.14 | 0.45 |
+| int8 | BLAKE3 | 0.22 | 0.58 | 0.13 | 0.44 |
+
+- **From host memory the limit is the copy to the GPU, not hashing.** Hashing is most of the
+  reader threads' time there, as the records above suggested, but the readers wait for the
+  copy: about 13.5 GB/s, whatever the bytes come from. Dropping the checksum altogether would
+  save 10%.
+- **BLAKE3 pays for one load at a time from disk** (17% less load time) and hardly anywhere
+  else. It is worth building, because that is the common cold case.
+- **int8 pays everywhere,** since every path is limited by bytes. Three int8 loads from disk
+  took less than a third of the bf16 time, more than half the bytes explain: 3.6 GB read at
+  5 to 6 GB/s, 7.2 GB at 2.9. Short bursts seem to run above the disk's sustained rate, so
+  only the serving runs can show how much of this holds.
+- **A pinned-memory cache is not built.** Copying the same bytes from pinned memory, with no
+  file read and no hash, took 0.23 s for one load and 0.70 s for three, the same as today's
+  loader from host memory.
+- **The check that attests a cold read takes 26 ms from disk and 50 ms from host memory** on
+  every measured load. Only benchmark runs do it.
+- **The payload generator spends more than half of its time on SHA-256.** It took 196 s for
+  40 examples (15.8 GB), of which 108 s hashed the same bytes about 12 times over; the model
+  itself took 19 s. It now hashes each payload object once, generates the next chunk while the
+  last is written, and writes handoffs on four threads. Its files are identical byte for byte.
+
+[`loader-profile.json`](loader-profile.json) holds every timed job.
 
 ## Run Notes
 
