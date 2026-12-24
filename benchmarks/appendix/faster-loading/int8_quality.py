@@ -112,11 +112,11 @@ def one_ahead(items: Iterator[Batch]) -> Iterator[Batch]:
             yield item
 
 
-def serve(llm: Any, batches: Iterator[Batch], *, methods: Sequence[str], sampling: Any) -> Iterator[dict[str, Any]]:
+def serve(llm: Any, batches: Iterator[Batch], *, methods: Sequence[str], sampling: Any, ahead: bool = True) -> Iterator[dict[str, Any]]:
     """One row per example, method, and dtype; the dtype served first alternates between examples."""
 
     served = 0
-    for batch in one_ahead(batches):
+    for batch in one_ahead(batches) if ahead else batches:
         for example in batch.examples:
             for method in methods:
                 for dtype in DTYPES if served % 2 == 0 else DTYPES[::-1]:
@@ -146,6 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--max-model-len", type=int, default=33024)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.5)
+    parser.add_argument("--no-prepare-ahead", action="store_true", help="prepare a batch only after the one before is served, so the two never share the GPU")
+    parser.add_argument("--longest-first", type=int, default=0, help="serve only this many of the longest prompts, to check that they fit")
     args = parser.parse_args(argv)
     methods = args.methods.split(",")
     os.environ[KV_SCALE_TABLE_ENV] = str(args.scale_table)
@@ -167,12 +169,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         kv_transfer_config=KVTransferConfig(**document_kv_transfer_config(telemetry_jsonl=str(args.telemetry_jsonl))),
     )
     lines = [line for line in args.input_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()][args.start : args.end]
+    if args.longest_first:
+        lines = sorted(lines, key=len, reverse=True)[: args.longest_first]
     with args.output.open("w", encoding="utf-8") as handle:
         batches = prepared(
             build(), lines, dataset=args.dataset, methods=methods, table=args.scale_table, work=args.work_dir, batch=args.batch,
             adapter=read_reader_adapter_sidecar(args.served_model) if methods == ["attuner"] else None,
         )
-        for row in serve(llm, batches, methods=methods, sampling=lambda transfer: SamplingParams(temperature=0, max_tokens=QUALITY_V2_MAX_TOKENS, extra_args={"kv_transfer_params": transfer})):
+        for row in serve(llm, batches, methods=methods, ahead=not args.no_prepare_ahead, sampling=lambda transfer: SamplingParams(temperature=0, max_tokens=QUALITY_V2_MAX_TOKENS, extra_args={"kv_transfer_params": transfer})):
             handle.write(json.dumps(row) + "\n")
             handle.flush()
     return 0

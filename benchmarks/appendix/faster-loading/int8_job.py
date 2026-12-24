@@ -6,7 +6,8 @@
 A ``--calibrate`` object names a ``dataset``, its ``input`` (``PATH=SHA256``), and a ``cache_method``.
 Cachet's own command writes their bf16 handoffs, and ``cachet.kv_scale_table`` makes one table that
 covers them all. A ``--run`` object names a run, its ``dataset``, ``input``, ``methods``, and optionally
-``start``, ``end``, and ``checkpoint``, a merged Attuner checkpoint directory that is copied to the node.
+``start``, ``end``, ``options`` (further ``int8_quality.py`` arguments), and ``checkpoint``, a merged
+Attuner checkpoint directory that is copied to the node.
 Either may set ``env`` and ``files``, which maps a variable to a ``PATH=SHA256`` copied to the node.
 
 Outputs are copied to ``--output-dir`` and read back. A finished run is not repeated by a retry. A job
@@ -82,6 +83,7 @@ def quality_command(python: str, script: Path, table: Path, run: Mapping[str, An
     ]
     if served == MODEL:
         command += ["--served-revision", REVISION]
+    command += run.get("options", [])
     return command if run.get("end") is None else [*command, "--end", str(run["end"])]
 
 

@@ -143,6 +143,14 @@ The rules are unchanged. The profile and the code settled what steps 2 and 3 run
   CPU check had replaced the provider. Every kind of run in the job has now been checked on a
   CPU with the real provider, model, and adapters. The job is rerun once, as the rules allow.
   The failed attempt and its stopped retry used 0.26 GPU-hours.
+- **The rerun (2026-12-24) finished three of its four runs and failed on the fourth, so by the rule
+  above the phase stopped for the user's decision.** On NIAH's 32K-token prompts the GPU ran out
+  of memory: vLLM's share, the generator preparing the next batch, and a 4.5 GB payload staged
+  for its load no longer fit together. Its HotpotQA runs (Vanilla KV and InfoFlow KV, and
+  Attuner) and its MuSiQue run (KV Packet) are complete. No quality difference had been read.
+  Jobs already running were left to finish, and nothing new was started. Prepared for a rerun,
+  if approved: a smaller share for vLLM, no preparation while serving, and the longest prompts
+  first.
 - **What int8 adds to a prompt's KV is less than bf16's own rounding.** In that check, quantizing
   a prompt's KV changed its keys by 0.5% and its values by 1.8%, while running the same bf16
   forward pass twice on the CPU changed them by 1.9% and 6.0%.
