@@ -201,6 +201,7 @@ def test_reader_lora_adapter_round_trips_and_binds_its_merged_checkpoint():
         ({"layers": ()}, "layers"),
         ({"base_model_revision": "unresolved"}, "resolved revision"),
         ({"merged_checkpoint_sha256": None}, "merged_checkpoint_sha256"),
+        ({"document_positions": "absolute"}, "document_positions must be 'segment_start' or None"),
         ({"kind": "other"}, "adapter kind"),
     ),
 )
@@ -212,6 +213,18 @@ def test_reader_lora_adapter_rejects_malformed_values(overrides, message):
 def test_prompt_slot_adapter_rejects_reader_fields():
     with pytest.raises(ValueError, match="no reader fields"):
         _adapter(rank=8)
+    with pytest.raises(ValueError, match="no reader fields.*document_positions"):
+        _adapter(document_positions="segment_start")
+
+
+def test_local_document_positions_are_part_of_a_reader_adapters_identity_only_when_used():
+    assert "document_positions" not in _reader().to_record()
+    local = _reader(document_positions="segment_start")
+    assert local.to_record() == {**_reader().to_record(), "document_positions": "segment_start"}
+    assert AdapterIdentity.from_record(local.to_record()) == local
+    assert _artifact(adapter=local).artifact_id != _artifact(adapter=_reader()).artifact_id
+    with pytest.raises(ValueError, match="true positions omits document_positions"):
+        AdapterIdentity.from_record({**_reader().to_record(), "document_positions": None})
 
 
 def test_method_config_digest_is_key_order_independent():
