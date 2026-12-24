@@ -7,9 +7,11 @@ writes provider-shaped load telemetry for cache requests.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
+import struct
 import sys
 import threading
 import time
@@ -345,14 +347,14 @@ def _metadata() -> dict[str, object]:
     }
 
 
-def _stub_cold_load_block(env: dict[str, str]) -> dict | None:
+def _stub_cold_load_block(env: dict[str, str], chunk_digest: str = "sha256") -> dict | None:
     """The cold_load block the provider records for each load under ``env``."""
 
     strategy = env[COLD_LOAD_STRATEGY_ENV]
     if strategy == "serial":
         return None
     readers = env.get(COLD_LOAD_READERS_ENV)
-    return {"strategy": strategy, **({} if readers is None else {"readers": int(readers)})}
+    return {"strategy": strategy, "chunk_digest": chunk_digest, **({} if readers is None else {"readers": int(readers)})}
 
 
 def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True, **release_options):
@@ -376,7 +378,7 @@ def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True, **re
             config.server_port,
             telemetry_jsonl,
             attest=attest,
-            cold_load=_stub_cold_load_block(release_server_env(config.release_benchmark)),
+            cold_load=_stub_cold_load_block(release_server_env(config.release_benchmark), config.release_benchmark.chunk_digest),
         )
         servers.append((log_path.name, server))
         return server
@@ -870,6 +872,25 @@ def test_serial_release_records_chunk_checksums_without_building_sidecars(serial
     assert all(set(entry) == {"payload"} for entry in cache_server.payload_residencies)
     assert run.metadata["release_benchmark"]["cold_load_strategy"] == "serial"
     assert run.metadata["release_benchmark"]["cold_load_readers"] is None
+
+
+def test_release_runs_and_gates_one_byte_payloads_with_blake3_digests(tmp_path, monkeypatch):
+    table = tmp_path / "table.f32"
+    table.write_bytes(struct.pack("<f", 0.5) * (36 * 2 * 8 * 128))
+    digest = hashlib.sha256(table.read_bytes()).hexdigest()
+    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path, chunk_digest="blake3", kv_scale_table=str(table), kv_scale_table_sha256=digest)
+    # BLAKE3 is not a test dependency; the commands find this stand-in beside the test's generator.
+    (tmp_path / "blake3.py").write_text("from hashlib import sha3_256 as blake3\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", f"{tmp_path}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+    metadata = _metadata()
+    results = run_vllm_release_benchmark(config, metadata)
+
+    assert all(result.ok for result in results)
+    assert json.loads(config.release_evidence_gate_path.read_text(encoding="utf-8"))["ok"] is True
+    body = servers[1][1].requests[-1]
+    handoff = json.loads(Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM]).read_text(encoding="utf-8"))["handle"]
+    assert (handoff["layout"]["dtype"], handoff["layout"]["bytes_per_token"]) == ("int8_scaled", 73728)
+    assert handoff["artifact_identity"]["layout_version"].endswith(f"+int8:{digest}") and handoff["payload_chunk_checksum"]["chunk_digest"] == "blake3"
 
 
 @requires_page_cache_control
