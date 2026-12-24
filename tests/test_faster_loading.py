@@ -6,6 +6,7 @@ import functools
 import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -247,7 +248,7 @@ def test_loader_passes_run_in_order_from_a_pinned_file_and_stop_at_a_failure(tmp
         return launcher.main(["--same-node-runner", pin(same_node), "--runner", str(runner), "--passes", pin(passes), "--stop-file", str(tmp_path / "STOP")])
 
     assert run("a", "b") == 0 and log.read_text() == "a b " and not list(tmp_path.glob("cachet-vllm-smoke-*"))
-    with pytest.raises(SystemExit):
+    with pytest.raises(subprocess.CalledProcessError):
         run("c", "bad", "never")
     assert log.read_text() == "a b c bad " and (tmp_path / "STOP").exists()
     with pytest.raises(SystemExit, match="not started"):
