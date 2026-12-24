@@ -229,3 +229,26 @@ def test_the_int8_job_runs_each_run_once_and_stops_after_a_failure(tmp_path, mon
         main("q", *quality, *runs["later"])
     with pytest.raises(SystemExit):
         main("both", *quality, *runs["a"], "--calibrate", "{}")
+
+
+def test_loader_passes_run_in_order_from_a_pinned_file_and_stop_at_a_failure(tmp_path):
+    launcher = _module("loader_passes", EVIDENCE_DIR / "loader_passes.py")
+    runner, log = tmp_path / "runner.py", tmp_path / "log"
+    runner.write_text(
+        "import sys, pathlib\nname = sys.argv[sys.argv.index('--benchmark-id') + 1]\nroot = pathlib.Path(sys.argv[sys.argv.index('--local-root') + 1])\n"
+        f"(root / f'cachet-vllm-smoke-{{name}}').mkdir()\nopen({str(log)!r}, 'a').write(name + ' ')\nsys.exit(3 if name == 'bad' else 0)\n"
+    )
+    same_node = APPENDIX / "vllm-0300-l40s-resident-payloads" / "same_node_runner.py"
+
+    def run(*names):
+        passes = tmp_path / "passes.json"
+        passes.write_text(json.dumps([["--benchmark-id", name, "--local-root", str(tmp_path)] for name in names]))
+        pin = lambda path: f"{path}={hashlib.sha256(path.read_bytes()).hexdigest()}"  # noqa: E731
+        return launcher.main(["--same-node-runner", pin(same_node), "--runner", str(runner), "--passes", pin(passes), "--stop-file", str(tmp_path / "STOP")])
+
+    assert run("a", "b") == 0 and log.read_text() == "a b " and not list(tmp_path.glob("cachet-vllm-smoke-*"))
+    with pytest.raises(SystemExit):
+        run("c", "bad", "never")
+    assert log.read_text() == "a b c bad " and (tmp_path / "STOP").exists()
+    with pytest.raises(SystemExit, match="not started"):
+        run("d")
