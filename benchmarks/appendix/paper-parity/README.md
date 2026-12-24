@@ -1,7 +1,7 @@
 # Do Cachet's Methods Match Their Papers' Code?
 
-Status: **KV Packet and InfoFlow KV match their authors' code; Attuner and part of the gap
-test are still running.** Everything but the results was fixed before any run. Results are
+Status: **KV Packet and InfoFlow KV match their authors' code, and the gap test is done;
+Attuner is still running.** Everything but the results was fixed before any run. Results are
 added below it without changing any of it.
 
 Evidence level: **canary** (see
@@ -164,3 +164,39 @@ code) and its 95% interval:
   read before full prefill had passed on all four datasets.
 - All 1,194 cached loads of InfoFlow KV's runs covered every whole block, and all 2,000 of KV
   Packet's covered their whole prefix.
+
+### Why InfoFlow KV Gains Less On Quality v2
+
+**Our prompts hold many small documents, and 15% is too few tokens to repair them.** Each cell
+serves the same 398 questions. The closed share is over both datasets, and each change is
+against the setup named beside it:
+
+| Cell | Documents (median) | Context tokens | Tokens recomputed | Share closed | Change [95% interval] | Cause by the rule |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Authors' setup | 9 to 10 pages of 580 to 770 tokens | 15,000 to 17,000 | 15% | 0.91 | | |
+| Authors' documents, our wording | the same | 15,000 to 17,000 | 15% | 0.96 | +0.06 [−0.08, +0.19] | no |
+| Authors' documents cut to 250 tokens | 9 to 10 of 250 | 2,100 to 2,300 | 15%, about 330 | 0.72 | −0.18 [−0.35, −0.02] | yes |
+| Our setup | 10 to 20 of 140 to 240 | 2,600 to 3,100 | 15%, about 400 | 0.61 | | |
+| Our documents, authors' wording | the same | 2,600 to 3,100 | 15% | 0.53 | −0.08 [−0.19, +0.03] | no |
+| Our documents, 2,250 tokens recomputed | the same | 2,600 to 3,100 | 74% to 83% | 1.03 | +0.42 [+0.32, +0.53] | yes |
+| Our documents among others, 15,000 tokens | 58 to 96 of 140 to 230 | 15,000 | 15%, about 2,250 | 0.43 | −0.18 [−0.30, −0.06] | yes, but in the other direction |
+
+- **The metric and the wording are not causes.** Either setup's metric gives the same share, to
+  within 0.002, on either setup's answers.
+- **A longer context does not help.** Lengthening ours by adding documents lowers the share, so
+  the authors' longer prompts do not explain their larger gain.
+- **Neither does the number of tokens recomputed.** The last cell recomputes as many as the
+  authors' setup does and closes less than half as much.
+- **What is left is the documents.** One comparison was not registered and was made after seeing
+  the results: the second and last cells share their wording, length, and tokens recomputed,
+  and differ only in the documents. Few large pages close 0.96 and many small ones 0.43, a
+  difference of −0.53 [−0.66, −0.41]. It does not separate the documents' size from their
+  number.
+- **Recomputing more of our prompts repairs them,** but the cell that shows it recomputes most of
+  the prompt, which is close to full prefill. How much is enough is a question for ratios
+  between 15% and 50%.
+- **Plain reuse breaks down with many small documents.** In the last cell Vanilla KV gave an
+  answer in the required form on 4 of 398 prompts, and InfoFlow KV on 393. All 796 loads
+  succeeded.
+- **Cutting documents also removed some answers** (8 HotpotQA and 40 MuSiQue prompts). On the
+  prompts that kept theirs the change is the same size, −0.20.
