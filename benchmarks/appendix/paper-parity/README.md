@@ -200,3 +200,16 @@ against the setup named beside it:
   succeeded.
 - **Cutting documents also removed some answers** (8 HotpotQA and 40 MuSiQue prompts). On the
   prompts that kept theirs the change is the same size, −0.20.
+
+### Attuner: Before Any Adapter Score
+
+- All 12,000 teacher answers were collected again, 4,000 per dataset, and are on the Volume.
+- **Full prefill matches:** Cachet's answer F1 on the 2,417 questions is 0.614, the authors' 0.610, a
+  difference of +0.004 [−0.003, +0.011].
+- **Plain reuse scores higher in Cachet** by 0.028 [0.017, 0.040]. This is not a registered check.
+  The authors' plain reuse starts every document at position 0, and against their true-position
+  variant the difference is still 0.022 [0.011, 0.033]. The likely rest is a design
+  difference: Cachet stores the text before the first document with it, so that document's KV
+  is exact, while the authors compute every document alone. With two to four documents per
+  question that repairs a large share of them. It could move Attuner's comparison in the same
+  direction, and was written down before any adapter score was read.
