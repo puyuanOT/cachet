@@ -49,7 +49,8 @@
    "hotpotqa.jsonl": "fd1c69ba26579187690844649b609546a168a89b81b8a9b9b4720056be411cd7",
    "musique.jsonl": "5bbfc0d2f83ca04e47f8d96815babcb4c33f0bb1e3ccd577995473389acf923d",
    "niah.jsonl": "adc19147f931cc2159391a8511c2d15724810f6c2126d6a47bcbde127f0da332"
-  }
+  },
+  "scale_table_sha256": "873164722920d62cea431c48551a1ca128ac6ee424f2dfa95e7bad2fc9f57041"
  },
  "changes_in_order": [
   "blake3_chunk_digests",
@@ -126,7 +127,14 @@
   },
   "scale_table": {
    "scope": "one per model",
-   "calibration": "training-split documents outside the development set, Vanilla KV and KV Packet payloads"
+   "calibration": "training-split documents outside the development set, Vanilla KV and KV Packet payloads",
+   "payloads": 276,
+   "tokens": 1403530,
+   "calibration_inputs_sha256": {
+    "hotpotqa": "f9856677cc366741a74d27f74542cb5c43bf91a52a58e9c0590a714aec3b92f1",
+    "musique": "0df492996aafd057232e1ef3c62e8df71accf15b64f244944f7e7134f549581c",
+    "niah": "dee86dade1d17e21749ddbd8d8ff6558d3d8dbefdcb3f8294a8bea950c0ef999"
+   }
   }
  }
 }

@@ -128,6 +128,12 @@ def test_the_readme_states_the_plans_rules():
         assert phrase in readme, phrase
 
 
+def test_the_plan_pins_the_scale_table_before_int8_is_scored():
+    rule, amended = PLAN["int8_quality_rule"], PLAN["amended_before_serving_runs"]
+    assert len(bytes.fromhex(rule["scale_table_sha256"])) == 32 and amended["not_built"] == ["pinned_memory_cache"]
+    assert not set(amended["scale_table"]["calibration_inputs_sha256"].values()) & set(rule["inputs_sha256"].values())
+
+
 def test_the_plan_pins_the_inputs_it_reuses():
     final = json.loads((APPENDIX / "final-method-comparison" / "campaign-plan.json").read_text(encoding="utf-8"))
     published = {job["input_file"]: job["input_sha256"] for job in final["latency"]["jobs"]}

@@ -113,11 +113,12 @@ The rules are unchanged. The profile and the code settled what steps 2 and 3 run
 
 - **A pinned-memory cache is not built,** since the profile shows nothing to gain.
 - **int8 uses one scale table for the model,** not one per payload: one scale per layer, key or
-  value, head, and channel. A document's stored bytes then do not depend on its neighbours. On
-  30 held-out documents the table's error was 0.7% of the keys and 1.2% of the values, against
-  0.5% and 0.7% with a table per document. The table covers Vanilla KV's and KV Packet's
-  payloads and is calibrated on training-split documents outside the development set
-  ([`int8_job.py`](int8_job.py)). Its digest is added to the plan before any quality run.
+  value, head, and channel. A document's stored bytes then do not depend on its neighbours.
+  The table covers Vanilla KV's and KV Packet's payloads and is calibrated on training-split
+  documents outside the development set ([`int8_job.py`](int8_job.py)): 276 payloads, 1.4
+  million tokens. On 30 held-out documents its error is 0.8% of the keys and 1.4% of the values,
+  against 0.5% and 0.7% with a table per document. Its digest was added to the plan before any
+  quality run.
 - **int8's quality check** ([`int8_quality.py`](int8_quality.py)) runs on `g6e.8xlarge` too,
   because one process holds both the generator's and vLLM's copy of the model. On the
   one-document NIAH prompts it serves Vanilla KV and KV Packet: InfoFlow KV recomputes nothing
