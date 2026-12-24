@@ -1,7 +1,8 @@
 # Do Cachet's Methods Match Their Papers' Code?
 
-Status: **pre-registered; runs pending.** This file fixes the inputs, arms, rules, and
-budget before any run. Results are added below them without changing any of them.
+Status: **KV Packet and InfoFlow KV match their authors' code; Attuner and part of the gap
+test are still running.** Everything but the results was fixed before any run. Results are
+added below it without changing any of it.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -136,3 +137,30 @@ equally. Every result is published whatever it shows.
   user's agreement.
 
 [`campaign-plan.json`](campaign-plan.json) holds these settings and every input's digest.
+
+## Results So Far
+
+**Cachet's KV Packet and InfoFlow KV match their authors' code.** Every registered condition
+holds. Mean per-example F1, with each method's paired difference (Cachet minus the authors'
+code) and its 95% interval:
+
+| Method, dataset | Examples | Full prefill, Cachet / authors | Difference | Method, Cachet / authors | Difference [95% interval] |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| InfoFlow KV, 2WikiMQA | 199 | 0.436 / 0.437 | −0.001 | 0.423 / 0.412 | +0.011 [−0.004, +0.029] |
+| InfoFlow KV, HotpotQA | 199 | 0.565 / 0.561 | +0.004 | 0.529 / 0.530 | −0.001 [−0.027, +0.027] |
+| InfoFlow KV, MuSiQue | 199 | 0.250 / 0.243 | +0.006 | 0.244 / 0.236 | +0.008 [−0.004, +0.022] |
+| InfoFlow KV, all | 597 | | | | +0.006 [−0.005, +0.017] |
+| KV Packet, HotpotQA | 500 | 0.384 / 0.382 | +0.002 | 0.350 / 0.353 | −0.003 [−0.025, +0.021] |
+| KV Packet, MuSiQue | 500 | 0.218 / 0.203 | +0.015 | 0.118 / 0.107 | +0.010 [−0.006, +0.027] |
+| KV Packet, NIAH | 500 | 0.846 / 0.857 | −0.011 | 0.715 / 0.711 | +0.004 [−0.006, +0.015] |
+| KV Packet, Biography | 500 | 0.971 / 0.979 | −0.008 | 0.844 / 0.844 | +0.000 [−0.011, +0.011] |
+| KV Packet, all | 2,000 | | | | +0.003 [−0.005, +0.011] |
+
+- The limits were ±0.03 for full prefill, ±0.05 per dataset, and ±0.03 for all datasets.
+- InfoFlow KV also chooses the authors' tokens: the median overlap is 0.934 (0.938, 0.924, and
+  0.934 by dataset), against the 0.9 required.
+- KV Packet's sample stayed at 500 examples. The full-prefill pilot implied intervals of
+  ±0.019 on HotpotQA and ±0.024 on MuSiQue, within the ±0.025 limit. No KV Packet score was
+  read before full prefill had passed on all four datasets.
+- All 1,194 cached loads of InfoFlow KV's runs covered every whole block, and all 2,000 of KV
+  Packet's covered their whole prefix.
