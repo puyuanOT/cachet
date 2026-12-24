@@ -1,7 +1,7 @@
 # Do Cachet's Methods Match Their Papers' Code?
 
 Status: **KV Packet and InfoFlow KV match their authors' code, and the gap test is done;
-Attuner is still running.** Everything but the results was fixed before any run. Results are
+Attuner's retraining is accepted, and its comparison in Cachet is running.** Everything but the results was fixed before any run. Results are
 added below it without changing any of it.
 
 Evidence level: **canary** (see
@@ -201,7 +201,20 @@ against the setup named beside it:
 - **Cutting documents also removed some answers** (8 HotpotQA and 40 MuSiQue prompts). On the
   prompts that kept theirs the change is the same size, −0.20.
 
-### Attuner: Before Any Adapter Score
+### Attuner: The Retraining Is Accepted
+
+With the authors' trainer, evaluation, and full recipe on Qwen3-4B, answer F1 (in points) on the
+paper's 2,417 MuSiQue questions:
+
+| Adapter | Here | Phase 1A | Paper | Minus unadapted reuse [95% interval] |
+| --- | ---: | ---: | ---: | ---: |
+| Local positions, the paper's method | 58.60 | 59.22 | 58.06 | +9.9 [+8.2, +11.5] |
+| True positions, Cachet's default | 57.74 | 57.76 | | +9.0 [+7.4, +10.6] |
+
+The rule holds: the local adapter is 0.54 from the paper, within 3.0, and its interval over
+unadapted reuse lies above 0. Both adapters are on the Volume with matching SHA-256.
+
+### Attuner: Before Any Adapter Score In Cachet
 
 - All 12,000 teacher answers were collected again, 4,000 per dataset, and are on the Volume.
 - **Full prefill matches:** Cachet's answer F1 on the 2,417 questions is 0.614, the authors' 0.610, a
