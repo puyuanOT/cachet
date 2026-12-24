@@ -177,6 +177,18 @@ def test_each_example_is_served_from_both_dtypes_and_its_payloads_deleted(tmp_pa
     assert [row["dtype"] for row in rows[:8:2]] == ["bfloat16", "bfloat16", "int8_scaled", "int8_scaled"] and not list(tmp_path.iterdir())
 
 
+def test_int8_requests_carry_the_whole_prompt(tmp_path, monkeypatch):
+    quality = _module("int8_quality", EVIDENCE_DIR / "int8_quality.py")
+    entry = SimpleNamespace(example_id="e0", kv_transfer_params=lambda: {"document_kv.prompt_text_mode": "runtime", "document_kv.handoff_json": "h.json"})
+    monkeypatch.setattr(quality, "layouts", lambda table: {dtype: dtype for dtype in quality.DTYPES})
+    monkeypatch.setattr(quality, "write_handoffs", lambda generator, path, dataset, methods, layout, directory, adapter: {method: SimpleNamespace(entries=[entry]) for method in methods})
+    generator = SimpleNamespace(tokenizer=lambda text, add_special_tokens: {"input_ids": [len(text)]})
+    line = json.dumps({"example_id": "e0", "dataset": "hotpotqa", "query": "Who?", "expected_answer": "Ada", "documents": [{"document_id": "d", "title": "D", "text": "Ada."}]})
+    (batch,) = quality.prepared(generator, [line], dataset="hotpotqa", methods=["vanilla_prefill"], table=tmp_path / "t", work=tmp_path / "work", batch=4)
+    # Cachet's vLLM provider refuses a request whose prompt leaves out the cached prefix.
+    assert batch.transfers == {(dtype, "vanilla_prefill", "e0"): {"document_kv.prompt_text_mode": "logical", "document_kv.handoff_json": "h.json"} for dtype in quality.DTYPES}
+
+
 def test_the_int8_job_runs_each_run_once_and_stops_after_a_failure(tmp_path, monkeypatch):
     job = _module("int8_job", EVIDENCE_DIR / "int8_job.py")
     commands = []

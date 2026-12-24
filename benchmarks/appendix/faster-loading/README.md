@@ -138,6 +138,15 @@ The rules are unchanged. The profile and the code settled what steps 2 and 3 run
   end to end on a CPU with a tiny model before the one rerun the rules allow. That attempt and
   two automatic retries, which the stop marker ended, used 0.41 GPU-hours.
 
+- **The first int8 quality job (2026-12-23) failed on its first request, before any score.** The
+  harness passed on the handoffs' default prompt mode, which Cachet's vLLM provider refuses. Its
+  CPU check had replaced the provider. Every kind of run in the job has now been checked on a
+  CPU with the real provider, model, and adapters. The job is rerun once, as the rules allow.
+  The failed attempt and its stopped retry used 0.26 GPU-hours.
+- **What int8 adds to a prompt's KV is less than bf16's own rounding.** In that check, quantizing
+  a prompt's KV changed its keys by 0.5% and its values by 1.8%, while running the same bf16
+  forward pass twice on the CPU changed them by 1.9% and 6.0%.
+
 ## Execution
 
 - **Nodes.** On-demand `g6e.8xlarge` (one L40S) for timing and `g6.8xlarge` (one L4) for quality,

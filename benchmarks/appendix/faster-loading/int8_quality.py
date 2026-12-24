@@ -30,7 +30,7 @@ from typing import Any
 from document_kv_cache.benchmark_handoff_derivation import derive_benchmark_handoffs
 from document_kv_cache.benchmark_handoffs import BenchmarkHandoffManifest, generate_benchmark_handoff_bundles
 from document_kv_cache.benchmark_runner import load_benchmark_jsonl
-from document_kv_cache.benchmarks import DatasetScoreContext, benchmark_served_prompt
+from document_kv_cache.benchmarks import DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM, DatasetScoreContext, benchmark_served_prompt
 from document_kv_cache.kv_scale_table import KV_SCALE_TABLE_ENV, scaled_layout_version
 from document_kv_cache.model_profiles import layout_for_model
 from document_kv_cache.quality_v2 import QUALITY_V2_MAX_TOKENS, quality_v2_primary_metric, quality_v2_scorer_registry
@@ -97,7 +97,8 @@ def prepared(generator: Any, lines: Sequence[str], *, dataset: str, methods: Seq
         transfers: dict[tuple[str, str, str], Mapping[str, Any]] = {}
         for dtype, layout in layouts(table).items():
             for method, manifest in write_handoffs(generator, examples_jsonl, dataset, methods, layout, directory / dtype, adapter=adapter).items():
-                transfers |= {(dtype, method, entry.example_id): entry.kv_transfer_params() for entry in manifest.entries}
+                # The request carries the whole prompt, which is what Cachet's vLLM provider requires.
+                transfers |= {(dtype, method, entry.example_id): {**entry.kv_transfer_params(), DOCUMENT_KV_PROMPT_TEXT_MODE_PARAM: "logical"} for entry in manifest.entries}
         yield Batch(directory, examples, prompts, transfers)
 
 
