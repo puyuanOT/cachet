@@ -3046,3 +3046,29 @@ def test_native_probe_connector_does_not_require_vllm_base_config(monkeypatch):
     connector = DocumentKVNativeProbeConnector()
 
     assert isinstance(connector.provider, DocumentKVNativeProvider)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="mincore semantics are Linux-only")
+def test_page_cache_residency_of_a_large_file_adds_up_its_parts(tmp_path, monkeypatch):
+    path, pages = tmp_path / "payload.kv", 23
+    path.write_bytes(b"\x01" * (pages * mmap.PAGESIZE - 5))
+    assert path.read_bytes()
+    calls = []
+    ctypes_module, libc_mmap, libc_munmap, libc_mincore = vllm_native_provider._libc_page_cache_calls()
+
+    def mincore(address, length, vector):
+        calls.append((address, length, len(vector)))
+        return libc_mincore(address, length, vector)
+
+    monkeypatch.setattr(vllm_native_provider, "_MINCORE_PAGES_PER_CALL", 5)
+    monkeypatch.setattr(vllm_native_provider, "_libc_page_cache_calls", lambda: (ctypes_module, libc_mmap, libc_munmap, mincore))
+    with open(path, "rb") as handle:
+        whole = vllm_native_provider._page_cache_residency(handle.fileno())
+        first = min(address for address, _, _ in calls)
+        assert sorted(((address - first) // mmap.PAGESIZE, length, count) for address, length, count in calls) == [
+            *((start, 5 * mmap.PAGESIZE, 5) for start in (0, 5, 10, 15)), (20, 3 * mmap.PAGESIZE - 5, 3),
+        ]
+        monkeypatch.setattr(vllm_native_provider, "_libc_page_cache_calls", lambda: (ctypes_module, libc_mmap, libc_munmap, lambda *_: -1))
+        failed = vllm_native_provider._page_cache_residency(handle.fileno())
+    assert (whole["resident_pages"], whole["total_pages"], whole["resident_fraction"]) == (pages, pages, 1.0)
+    assert failed["method"] is None and failed["unavailable_reason"].startswith("mincore failed")

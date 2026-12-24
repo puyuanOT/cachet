@@ -25,11 +25,11 @@ hardware. ``DOCUMENT_KV_COLD_LOAD_STRATEGY`` selects one:
 matched prefix, block aligned, and leaves the rest of the prompt for vLLM to
 recompute.
 
-Sidecars hold per-chunk SHA-256 digests and name the layer-major shadow. They are
-written next to each payload by ``python -m vllm_kv_injection.cold_load``. The
-handoff's ``payload_chunk_checksum`` is a SHA-256 over those digests, written when
-the handoff is generated, and a sidecar is accepted only when its digests hash to
-it. The loader never recomputes the whole-payload hash, so every chunk it injects
+Sidecars hold per-chunk digests and name the layer-major shadow. They are written
+next to each payload by ``python -m vllm_kv_injection.cold_load``. The handoff's
+``payload_chunk_checksum`` names the digests' hash, SHA-256 or BLAKE3, and is a SHA-256
+over them, written when the handoff is generated. A sidecar is accepted only when its
+digests hash to it. BLAKE3 needs the ``blake3`` package, which vLLM installs. The loader never recomputes the whole-payload hash, so every chunk it injects
 is verified against a digest that the handoff record vouches for.
 """
 
@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hashlib
+import importlib
 import json
 import os
 import queue
@@ -50,7 +51,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from document_kv_cache.engine_protocol import PayloadChunkChecksum, payload_chunk_digests_sha256
+from document_kv_cache.engine_protocol import (
+    PayloadChunkChecksum,
+    payload_chunk_digests_sha256,
+    validate_payload_chunk_digest,
+)
 
 __all__ = [
     "COLD_LOAD_READERS_ENV",
@@ -66,6 +71,7 @@ __all__ = [
     "LayerwiseItem",
     "LayerwiseJob",
     "build_cold_load_sidecar",
+    "chunk_hasher",
     "cold_load_readers_from_env",
     "cold_load_sidecar_path",
     "cold_load_strategy_from_env",
@@ -86,6 +92,8 @@ PARTIAL_LOAD_FRACTION_ENV = "DOCUMENT_KV_PARTIAL_LOAD_FRACTION"
 COLD_LOAD_STRATEGIES = ("serial", "split", "pipelined", "parallel", "layerwise")
 STREAMED_COLD_LOAD_STRATEGIES = frozenset({"pipelined", "parallel"})
 COLD_LOAD_SIDECAR_SCHEMA = "cachet.cold_load_sidecar.v2"
+# Adds chunk_digest; written only when the digests are not SHA-256.
+COLD_LOAD_SIDECAR_SCHEMA_V3 = "cachet.cold_load_sidecar.v3"
 COLD_LOAD_SIDECAR_SUFFIX = ".coldload.json"
 LAYER_MAJOR_SUFFIX = ".layer-major"
 DEFAULT_TOKEN_CHUNK_TOKENS = 64
@@ -131,9 +139,25 @@ def partial_load_tokens(available_tokens: int, *, fraction: float, block_size: i
     return (int(available_tokens * fraction) // block_size) * block_size
 
 
+def chunk_hasher(chunk_digest: str) -> Callable[..., Any]:
+    """The ``hashlib``-style constructor of a chunk digest."""
+
+    validate_payload_chunk_digest(chunk_digest)
+    if chunk_digest == "sha256":
+        return hashlib.sha256
+    try:
+        blake3: Callable[..., Any] = importlib.import_module("blake3").blake3
+    except ImportError as exc:
+        raise RuntimeError("blake3 chunk digests need the blake3 package, which vLLM installs") from exc
+    return blake3
+
+
 @dataclass(frozen=True, slots=True)
 class ColdLoadSidecar:
-    """Per-chunk digests for one payload and, optionally, its layer-major shadow."""
+    """Per-chunk digests for one payload and, optionally, its layer-major shadow.
+
+    The digests are ``chunk_digest``'s, whatever the older field names say.
+    """
 
     payload_bytes: int
     payload_sha256: str
@@ -145,8 +169,10 @@ class ColdLoadSidecar:
     layer_chunk_tokens: int
     layer_chunk_sha256: tuple[tuple[str, ...], ...]
     layer_major_file: str | None = None
+    chunk_digest: str = "sha256"
 
     def __post_init__(self) -> None:
+        validate_payload_chunk_digest(self.chunk_digest)
         for name in (
             "payload_bytes",
             "total_tokens",
@@ -190,12 +216,18 @@ class ColdLoadSidecar:
                 layer_chunk_tokens=self.layer_chunk_tokens,
                 token_chunk_sha256=self.token_chunk_sha256,
                 layer_chunk_sha256=self.layer_chunk_sha256,
+                chunk_digest=self.chunk_digest,
             ),
+            chunk_digest=self.chunk_digest,
         )
 
     def to_record(self) -> dict[str, Any]:
         return {
-            "schema": COLD_LOAD_SIDECAR_SCHEMA,
+            **(
+                {"schema": COLD_LOAD_SIDECAR_SCHEMA}
+                if self.chunk_digest == "sha256"
+                else {"schema": COLD_LOAD_SIDECAR_SCHEMA_V3, "chunk_digest": self.chunk_digest}
+            ),
             "payload_bytes": self.payload_bytes,
             "payload_sha256": self.payload_sha256,
             "total_tokens": self.total_tokens,
@@ -210,8 +242,8 @@ class ColdLoadSidecar:
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> ColdLoadSidecar:
-        if record.get("schema") != COLD_LOAD_SIDECAR_SCHEMA:
-            raise ValueError(f"cold-load sidecar schema must be {COLD_LOAD_SIDECAR_SCHEMA}")
+        if record.get("schema") not in (COLD_LOAD_SIDECAR_SCHEMA, COLD_LOAD_SIDECAR_SCHEMA_V3):
+            raise ValueError(f"cold-load sidecar schema must be {COLD_LOAD_SIDECAR_SCHEMA} or {COLD_LOAD_SIDECAR_SCHEMA_V3}")
         return cls(
             payload_bytes=record["payload_bytes"],
             payload_sha256=record["payload_sha256"],
@@ -223,6 +255,7 @@ class ColdLoadSidecar:
             layer_chunk_tokens=record["layer_chunk_tokens"],
             layer_chunk_sha256=tuple(tuple(digests) for digests in record["layer_chunk_sha256"]),
             layer_major_file=record.get("layer_major_file"),
+            chunk_digest=record["chunk_digest"] if record["schema"] == COLD_LOAD_SIDECAR_SCHEMA_V3 else "sha256",
         )
 
 
@@ -281,6 +314,7 @@ class _ChunkDigester:
         bytes_per_token: int,
         token_chunk_tokens: int,
         layer_chunk_tokens: int,
+        chunk_digest: str = "sha256",
         on_layer_bytes: Callable[[int, int, bytes], None] | None = None,
     ) -> None:
         if bytes_per_token % num_layers:
@@ -293,8 +327,9 @@ class _ChunkDigester:
         self.token_chunk_tokens = token_chunk_tokens
         self.layer_chunk_tokens = layer_chunk_tokens
         self.on_layer_bytes = on_layer_bytes
+        self._new_hasher = chunk_hasher(chunk_digest)
         self.token_digests: list[str] = []
-        self.layer_hashers = [hashlib.sha256() for _ in range(num_layers)]
+        self.layer_hashers = [self._new_hasher() for _ in range(num_layers)]
         self.layer_digests: list[list[str]] = [[] for _ in range(num_layers)]
         self.token = 0
         self.pending = bytearray()
@@ -329,7 +364,7 @@ class _ChunkDigester:
         chunk_tokens, remainder = divmod(len(chunk), self.bytes_per_token)
         if remainder or self.token + chunk_tokens > self.total_tokens:
             raise ValueError(f"payload does not hold exactly {self.total_tokens} tokens")
-        self.token_digests.append(hashlib.sha256(chunk).hexdigest())
+        self.token_digests.append(self._new_hasher(chunk).hexdigest())
         per_layer = self.bytes_per_token // self.num_layers
         for layer in range(self.num_layers):
             layer_bytes = b"".join(
@@ -343,7 +378,7 @@ class _ChunkDigester:
         if self.token % self.layer_chunk_tokens == 0 or self.token == self.total_tokens:
             for layer in range(self.num_layers):
                 self.layer_digests[layer].append(self.layer_hashers[layer].hexdigest())
-                self.layer_hashers[layer] = hashlib.sha256()
+                self.layer_hashers[layer] = self._new_hasher()
 
 
 def payload_chunk_checksum(
@@ -354,6 +389,7 @@ def payload_chunk_checksum(
     bytes_per_token: int,
     token_chunk_tokens: int = DEFAULT_TOKEN_CHUNK_TOKENS,
     layer_chunk_tokens: int = DEFAULT_LAYER_CHUNK_TOKENS,
+    chunk_digest: str = "sha256",
 ) -> PayloadChunkChecksum:
     """Return the handoff ``payload_chunk_checksum`` of a token-major payload in memory.
 
@@ -366,6 +402,7 @@ def payload_chunk_checksum(
         bytes_per_token=bytes_per_token,
         token_chunk_tokens=token_chunk_tokens,
         layer_chunk_tokens=layer_chunk_tokens,
+        chunk_digest=chunk_digest,
     )
     for piece in (payload,) if isinstance(payload, bytes | bytearray | memoryview) else payload:
         digester.update(piece)
@@ -381,7 +418,9 @@ def payload_chunk_checksum(
             layer_chunk_tokens=layer_chunk_tokens,
             token_chunk_sha256=token_digests,
             layer_chunk_sha256=layer_digests,
+            chunk_digest=chunk_digest,
         ),
+        chunk_digest=chunk_digest,
     )
 
 
@@ -396,13 +435,14 @@ def build_cold_load_sidecar(
     token_chunk_tokens: int = DEFAULT_TOKEN_CHUNK_TOKENS,
     layer_chunk_tokens: int = DEFAULT_LAYER_CHUNK_TOKENS,
     write_layer_major: bool = True,
+    chunk_digest: str = "sha256",
 ) -> ColdLoadSidecar:
     """Hash a token-major payload in chunks and optionally write its layer-major shadow.
 
     The shadow stores ``[layer, token, K/V, kv_head, head_dim]``, so one layer of a
     contiguous token range is one contiguous byte range. With
-    ``expected_chunk_checksum`` the chunk sizes come from it, and the digests must
-    hash to it.
+    ``expected_chunk_checksum`` the chunk sizes and digest come from it, and the
+    digests must hash to it.
     """
 
     path = Path(payload_path)
@@ -412,6 +452,7 @@ def build_cold_load_sidecar(
     if expected_chunk_checksum is not None:
         token_chunk_tokens = expected_chunk_checksum.token_chunk_tokens
         layer_chunk_tokens = expected_chunk_checksum.layer_chunk_tokens
+        chunk_digest = expected_chunk_checksum.chunk_digest
     per_layer = bytes_per_token // num_layers
     shadow_name = f"{path.name}{LAYER_MAJOR_SUFFIX}" if write_layer_major else None
     shadow_tmp = path.with_name(f"{shadow_name}.tmp") if shadow_name else None
@@ -433,6 +474,7 @@ def build_cold_load_sidecar(
             bytes_per_token=bytes_per_token,
             token_chunk_tokens=token_chunk_tokens,
             layer_chunk_tokens=layer_chunk_tokens,
+            chunk_digest=chunk_digest,
             on_layer_bytes=write_shadow if shadow_fd is not None else None,
         )
         whole = hashlib.sha256()
@@ -462,6 +504,7 @@ def build_cold_load_sidecar(
         layer_chunk_tokens=layer_chunk_tokens,
         layer_chunk_sha256=layer_digests,
         layer_major_file=shadow_name,
+        chunk_digest=chunk_digest,
     )
     mismatch = None
     if expected_sha256 and payload_sha256 != expected_sha256:
@@ -670,6 +713,7 @@ def parallel_to_device(
     else:
         first_chunk, last_chunk = token_start // chunk_tokens, _chunk_count(token_end, chunk_tokens)
     stats = {"read_ns": 0, "hash_ns": 0, "chunks": 0, "bytes_read": 0}
+    new_hasher = chunk_hasher(sidecar.chunk_digest)
     io.follow_current_stream()
     fd = os.open(path, os.O_RDONLY)
 
@@ -682,7 +726,7 @@ def parallel_to_device(
             _pread_exact(fd, io.pool.view(slot, nbytes), offset)
             read_ns = time.perf_counter_ns() - started_ns
             started_ns = time.perf_counter_ns()
-            digest = hashlib.sha256(io.pool.view(slot, nbytes)).hexdigest()
+            digest = new_hasher(io.pool.view(slot, nbytes)).hexdigest()
             hash_ns = time.perf_counter_ns() - started_ns
             if digest != sidecar.token_chunk_sha256[index]:
                 raise ValueError(f"document KV payload chunk {index} does not match its cold-load digest")
@@ -825,11 +869,12 @@ class LayerwiseJob:
             read_ns = time.perf_counter_ns() - started_ns
             started_ns = time.perf_counter_ns()
             view = self.io.pool.view(slot, nbytes)
+            new_hasher = chunk_hasher(sidecar.chunk_digest)
             for chunk in range(piece.chunk_start, piece.chunk_end):
                 chunk_first = chunk * sidecar.layer_chunk_tokens
                 chunk_last = min(chunk_first + sidecar.layer_chunk_tokens, sidecar.total_tokens)
                 chunk_view = view[(chunk_first - piece.token_start) * per_layer : (chunk_last - piece.token_start) * per_layer]
-                if hashlib.sha256(chunk_view).hexdigest() != sidecar.layer_chunk_sha256[piece.layer][chunk]:
+                if new_hasher(chunk_view).hexdigest() != sidecar.layer_chunk_sha256[piece.layer][chunk]:
                     raise ValueError(
                         f"document KV layer {piece.layer} chunk {chunk} does not match its cold-load digest"
                     )

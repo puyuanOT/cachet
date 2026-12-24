@@ -311,7 +311,13 @@ another strategy for comparison runs, and `--release-cold-load-readers` sets
 (default 8). The plan builds sidecars only for `parallel` and `layerwise`, and
 layer-major copies only for `layerwise`. The release metadata records the
 strategy and readers. Each layer-major copy is as large as its payload (see the
-disk sizing below).
+disk sizing below). `--release-chunk-digest blake3` makes `parallel` and
+`layerwise` loads verify every chunk with BLAKE3 instead of SHA-256, which costs
+the readers less CPU time. The handoffs, sidecars, load telemetry, and release
+metadata name the digest, and the run fails if a load verified another one.
+`--release-kv-scale-table PATH --release-kv-scale-table-sha256 DIGEST` stores and
+loads one byte per KV number instead of bf16, for every method the job serves; see
+[One-Byte Payloads](../../native-engine-integration.md#one-byte-payloads).
 
 The run fails if any planned command fails, the merged evidence gate is not
 ok, or a successful cache load used a strategy or reader count other than the

@@ -30,6 +30,7 @@ from vllm_kv_injection.cold_load import (
     LayerwiseItem,
     LayerwiseJob,
     build_cold_load_sidecar,
+    chunk_hasher,
     cold_load_sidecar_path,
     layer_major_path,
     parallel_to_device,
@@ -301,6 +302,43 @@ def test_sidecar_records_need_the_v2_schema_and_layer_digests(tmp_path):
         ColdLoadSidecar.from_record(record)
 
 
+@pytest.fixture
+def blake3_stand_in(monkeypatch):
+    """BLAKE3 is not a test dependency; another 32-byte hash shows where each digest goes."""
+
+    monkeypatch.setitem(sys.modules, "blake3", SimpleNamespace(blake3=hashlib.sha3_256))
+
+
+def test_a_blake3_sidecar_names_its_digest_and_binds_to_a_blake3_handoff(tmp_path, blake3_stand_in):
+    path = write_payload(tmp_path)
+    checksum = payload_chunk_checksum(PAYLOAD, **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2, chunk_digest="blake3")
+    sidecar = build_cold_load_sidecar(path, **SHAPE, expected_chunk_checksum=checksum)
+
+    assert sidecar.token_chunk_sha256[0] == hashlib.sha3_256(PAYLOAD[: 2 * BYTES_PER_TOKEN]).hexdigest()
+    assert sidecar.chunk_checksum() == checksum != CHUNK_CHECKSUM
+    record = json.loads(cold_load_sidecar_path(path).read_text())
+    assert (record["schema"], record["chunk_digest"]) == ("cachet.cold_load_sidecar.v3", "blake3")
+    assert ColdLoadSidecar.from_record(record) == sidecar
+    bound = {"payload_sha256": hashlib.sha256(PAYLOAD).hexdigest(), **SHAPE}
+    assert read_cold_load_sidecar(path, payload_chunk_checksum=checksum, **bound) == sidecar
+    # The same digests relabelled as SHA-256 hash to another value.
+    with pytest.raises(ValueError, match="do not match the handoff payload_chunk_checksum"):
+        read_cold_load_sidecar(path, payload_chunk_checksum=replace(checksum, chunk_digest="sha256"), **bound)
+
+
+def test_blake3_digests_are_blake3s():
+    blake3 = pytest.importorskip("blake3")
+    # The published digest of the empty input.
+    assert chunk_hasher("blake3")().hexdigest() == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    assert chunk_hasher("blake3")(memoryview(PAYLOAD)).hexdigest() == blake3.blake3(PAYLOAD).hexdigest()
+
+
+def test_blake3_without_its_package_says_what_to_install(monkeypatch):
+    monkeypatch.setitem(sys.modules, "blake3", None)
+    with pytest.raises(RuntimeError, match="need the blake3 package"):
+        chunk_hasher("blake3")
+
+
 def test_sidecar_rejects_shadow_paths_outside_the_payload_directory(tmp_path):
     path = write_payload(tmp_path)
     record = build_sidecar(path).to_record()
@@ -556,6 +594,30 @@ def test_cold_load_strategies_inject_the_same_kv_as_the_serial_path(tmp_path, mo
     assert record["cold_load"]["strategy"] == strategy
     assert record["cold_load"]["configured_strategy"] == strategy
     assert record["counts"]["layers_loaded"] == NUM_LAYERS
+
+
+@pytest.mark.parametrize("strategy", ["parallel", "layerwise"])
+def test_blake3_loads_inject_the_same_kv_and_reject_every_flipped_byte(tmp_path, monkeypatch, blake3_stand_in, strategy):
+    checksum = payload_chunk_checksum(PAYLOAD, **SHAPE, token_chunk_tokens=2, layer_chunk_tokens=2, chunk_digest="blake3")
+
+    def load(directory, flip=None):
+        def prepare(path):
+            sidecar = build_cold_load_sidecar(path, **SHAPE, expected_chunk_checksum=checksum)
+            if flip is not None:
+                read = path if strategy == "parallel" else layer_major_path(path, sidecar)
+                data = bytearray(read.read_bytes())
+                data[flip] ^= 1
+                read.write_bytes(data)
+
+        return load_through_connector(directory, monkeypatch, strategy=strategy, chunk_checksum=checksum, before_load=prepare)
+
+    _, expected, _ = load_through_connector(tmp_path / "serial", monkeypatch, strategy="serial")
+    _, observed, (record,) = load(tmp_path / "clean")
+    assert all(torch.equal(observed[name], cache) for name, cache in expected.items())
+    assert record["cold_load"]["chunk_digest"] == "blake3"
+    for index in range(len(PAYLOAD)):
+        with pytest.raises((ValueError, RuntimeError), match="does not match its cold-load digest|load failed"):
+            load(tmp_path / f"flip-{index}", flip=index)
 
 
 def test_layerwise_load_finishes_before_a_full_cuda_graph_replay(tmp_path, monkeypatch):

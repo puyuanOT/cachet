@@ -3616,6 +3616,7 @@ def test_plan_builds_cold_load_sidecars_between_generation_and_enrichment(tmp_pa
     ("overrides", "message"),
     (
         ({"benchmark_handoff_payload_chunk_checksums": 1}, "payload_chunk_checksums must be a boolean"),
+        ({"benchmark_handoff_payload_chunk_digest": "md5"}, "chunk digest must be one of sha256, blake3"),
         ({"benchmark_handoff_cold_load_sidecars": "shadow"}, "must be one of chunk_digests, layer_major"),
         (
             {"benchmark_handoff_payload_chunk_checksums": False},

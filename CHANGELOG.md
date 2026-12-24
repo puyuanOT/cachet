@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The vLLM provider's check that a benchmark read starts cold (or resident) counts the
+  file's pages on eight threads, which takes a few milliseconds instead of tens.
+- KV payloads can be stored in one byte per number: dtype `int8_scaled`, with one scale
+  per layer, key or value, head, and channel. All payloads of a model share a scale
+  table (`cachet.kv_scale_table` calibrates one and `CACHET_KV_SCALE_TABLE` names it),
+  whose SHA-256 is part of the layout version, so such artifacts have their own
+  identity. The vLLM provider decodes them to bf16 on the GPU. bf16 stays the default.
+  `--release-kv-scale-table` runs the vLLM release benchmark with them.
+- Generating benchmark handoffs takes much less time and writes the same bytes. A
+  payload is hashed once per object instead of at every validation step
+  (`EngineReadyRequest.hashed_payload`), the generator computes the next chunk while
+  the last one is written (`DocumentKVWorkflow.generate_cache(generate_ahead=True)`),
+  and handoffs are written on four threads.
+- Cold loads can verify payload chunks with BLAKE3 instead of SHA-256:
+  `cachet-benchmark-handoff-bundles --payload-chunk-digest blake3`, or
+  `--release-chunk-digest blake3` for the vLLM release benchmark. The handoff's
+  `payload_chunk_checksum` gains `chunk_digest`, and its sidecar uses schema
+  `cachet.cold_load_sidecar.v3`. SHA-256 stays the default, and its handoffs and
+  sidecars are unchanged. BLAKE3 needs the `blake3` package, which vLLM installs.
 - InfoFlow KV (arXiv 2603.05353) and CacheBlend (arXiv 2405.16444) are runnable
   methods for vLLM; see `docs/infoflow-kv.md`. Both store Vanilla KV's bytes and,
   per request, recompute 15% of the cached tokens with full context, overwriting

@@ -1,5 +1,8 @@
+import threading
+
 import pytest
 
+from document_kv_cache import workflow as workflow_module
 from document_kv_cache.admission import AdmissionQueue
 from document_kv_cache.cache import CacheTier, ChunkCache
 from document_kv_cache.engine_protocol import KVLayout, KVStorageLayout
@@ -1617,3 +1620,33 @@ def test_workflow_engine_handoff_rejects_bare_string_adapter_ids():
             layout=one_byte_layout(),
             adapter_ids=("packet-adapter", "packet-adapter"),
         )
+
+
+def test_generating_one_ahead_keeps_the_order_and_passes_on_the_generators_error():
+    threads = set()
+
+    def items():
+        for index in range(5):
+            threads.add(threading.current_thread().name)
+            yield index
+        raise RuntimeError("no more memory")
+
+    seen = []
+    with pytest.raises(RuntimeError, match="no more memory"):
+        for item in workflow_module._one_ahead(items()):
+            seen.append(item)
+    assert seen == [0, 1, 2, 3, 4] and all(name.startswith("cachet-generate") for name in threads)
+    assert list(workflow_module._one_ahead(iter(()))) == []
+
+
+def test_generating_ahead_stores_the_same_shard(tmp_path):
+    documents = (SourceDocument.from_texts(document_id="doc-a", chunks={"one": "abc", "two": "defgh", "three": "ij"}),)
+    config = CacheBuildConfig(model_id="toy-model", lora_id="base", prompt_template_version="v1", dtype="int8", layout_version="toy-v1")
+    refs = {}
+    for ahead in (False, True):
+        shard = tmp_path / f"{ahead}.kvpack"
+        result = DocumentKVWorkflow.with_storage(manifest=InMemoryManifestStore()).generate_cache(
+            documents=documents, generator=EchoGenerator(), config=config, shard_uri=shard, require_registered_method=False, generate_ahead=ahead,
+        )
+        refs[ahead] = [(ref.key, ref.checksum, ref.byte_offset) for ref in result.refs]
+    assert refs[True] == refs[False] and (tmp_path / "True.kvpack").read_bytes() == (tmp_path / "False.kvpack").read_bytes()

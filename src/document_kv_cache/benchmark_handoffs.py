@@ -7,11 +7,14 @@ import dataclasses
 import importlib
 import json
 import math
+import os
 import string
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from document_kv_cache.artifact_identity import (
     UNRESOLVED_IDENTITY,
@@ -43,12 +46,17 @@ from document_kv_cache.benchmarks import (
     is_token_id_sequence,
     validate_v1_dataset,
 )
+from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.engine_protocol import (
+    PAYLOAD_CHUNK_DIGESTS,
+    SCALED_INT8_DTYPE,
+    KVCacheHandle,
     KVKeyPositionEncoding,
     KVLayout,
     KVPayloadAxisOrder,
     KVStorageLayout,
     kv_payload_axis_order_from_value,
+    validate_payload_chunk_digest,
 )
 from document_kv_cache.engine_adapters import (
     EngineAdapterSpec,
@@ -62,6 +70,7 @@ from document_kv_cache.engine_adapters import (
 from document_kv_cache.reuse_contract import ArtifactEncoding, PrefixCoverage, RuntimeOperationHandlerRegistry
 from document_kv_cache.selective_recompute import selection_needs_question
 from document_kv_cache.engine_probe import _validate_local_payload_uri, write_engine_adapter_handoff_bundle
+from document_kv_cache.kv_scale_table import KV_SCALE_TABLE_ENV, scaled_layout_version
 from document_kv_cache.manifest import InMemoryManifestStore
 from document_kv_cache.model_profiles import layout_for_model
 from document_kv_cache.models import (
@@ -141,6 +150,9 @@ __all__ = [
     "manifest_main",
     "main",
 ]
+
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -477,6 +489,8 @@ def generate_benchmark_handoff_bundles(
     prefix: str = BENCHMARK_CACHE_ARTIFACT_PREFIX,
     segment_per_document: bool = False,
     payload_chunk_checksums: bool = False,
+    payload_chunk_digest: str = "sha256",
+    bundle_workers: int = 4,
     disk_root: str | Path | None = None,
     uc_volume_root: str | Path | None = None,
     require_artifact_contract: bool = True,
@@ -496,7 +510,8 @@ def generate_benchmark_handoff_bundles(
     single monolithic prefix chunk (single-document examples are unchanged).
 
     With ``payload_chunk_checksums`` each vLLM handoff records the
-    ``payload_chunk_checksum`` that the ``parallel`` and ``layerwise`` cold-load
+    ``payload_chunk_checksum``, over ``payload_chunk_digest`` digests (``sha256`` or
+    ``blake3``), that the ``parallel`` and ``layerwise`` cold-load
     strategies verify their sidecars against.
 
     Each row's cached prefix comes from its scorer's prompt, using the Quality v2
@@ -508,6 +523,11 @@ def generate_benchmark_handoff_bundles(
         raise TypeError("segment_per_document must be a boolean")
     if type(payload_chunk_checksums) is not bool:
         raise TypeError("payload_chunk_checksums must be a boolean")
+    validate_payload_chunk_digest(payload_chunk_digest)
+    if type(bundle_workers) is not int or bundle_workers <= 0:
+        raise ValueError("bundle_workers must be a positive integer")
+    if payload_chunk_digest != "sha256" and not payload_chunk_checksums:
+        raise ValueError("payload_chunk_digest requires payload_chunk_checksums")
     if scorer_registry is None:
         scorer_registry = quality_v2_scorer_registry()
     if not isinstance(scorer_registry, DatasetScorerRegistry):
@@ -773,20 +793,11 @@ def generate_benchmark_handoff_bundles(
         shard_uri=shard_uri_text,
         align_bytes=align_bytes,
         require_registered_method=require_artifact_contract,
+        generate_ahead=True,
     )
 
-    entries: list[BenchmarkHandoffEntry] = []
-    handoff_json_paths: list[str] = []
-    payload_uris: list[str] = []
-    for target, (
-        sglang_page_keys,
-        runtime_prefix_text,
-    ) in zip(
-        bundle_targets,
-        runtime_metadata,
-        strict=True,
-    ):
-        ready = workflow.prepare_for_engine(
+    def prepare(target: _BenchmarkHandoffBundleTarget) -> EngineReadyRequest:
+        return workflow.prepare_for_engine(
             target.request,
             layout=layout,
             metadata={
@@ -799,6 +810,8 @@ def generate_benchmark_handoff_bundles(
             kv_gpu_bytes_per_payload_byte=kv_gpu_bytes_per_payload_byte,
             require_registered_method=require_artifact_contract,
         )
+
+    def write(target: _BenchmarkHandoffBundleTarget, ready: EngineReadyRequest) -> KVCacheHandle:
         if payload_chunk_checksums:
             handle = ready.handle
             ready = dataclasses.replace(
@@ -810,17 +823,17 @@ def generate_benchmark_handoff_bundles(
                         total_tokens=handle.total_tokens,
                         num_layers=handle.layout.num_layers,
                         bytes_per_token=handle.layout.bytes_per_token,
+                        chunk_digest=payload_chunk_digest,
                     ),
                 ),
             )
-        adapter_request = build_engine_adapter_request(
-            ready,
-            spec=resolved_adapter_spec,
-            operation_handlers=operation_handlers,
-            method_registry=registry,
-        )
         write_engine_adapter_handoff_bundle(
-            adapter_request,
+            build_engine_adapter_request(
+                ready,
+                spec=resolved_adapter_spec,
+                operation_handlers=operation_handlers,
+                method_registry=registry,
+            ),
             target.handoff_json,
             payload_uri=target.payload_uri,
             require_external_payload_uri=True,
@@ -828,30 +841,28 @@ def generate_benchmark_handoff_bundles(
             operation_handlers=operation_handlers,
             method_registry=registry,
         )
-        entries.append(
-            BenchmarkHandoffEntry(
-                dataset=target.example.dataset,
-                example_id=target.example.example_id,
-                request_id=target.request.request_id,
-                handoff_json=target.handoff_json,
-                payload_uri=target.payload_uri,
-                prompt_text_mode="runtime",
-                runtime_prefix_text=runtime_prefix_text,
-                sglang_hicache_page_keys=sglang_page_keys,
-                cache_method=ready.handle.cache_method,
-                artifact_id=(
-                    ""
-                    if ready.handle.artifact_identity is None
-                    else ready.handle.artifact_identity.artifact_id
-                ),
-                document_wrap=document_wrap,
-                question_token_ids=(
-                    _token_ids_for_generator(generator, target.example.query) if needs_question else ()
-                ),
-            )
+        return ready.handle
+
+    handles = list(_in_order(write, ((target, prepare(target)) for target in bundle_targets), workers=bundle_workers))
+    entries = [
+        BenchmarkHandoffEntry(
+            dataset=target.example.dataset,
+            example_id=target.example.example_id,
+            request_id=target.request.request_id,
+            handoff_json=target.handoff_json,
+            payload_uri=target.payload_uri,
+            prompt_text_mode="runtime",
+            runtime_prefix_text=runtime_prefix_text,
+            sglang_hicache_page_keys=sglang_page_keys,
+            cache_method=handle.cache_method,
+            artifact_id="" if handle.artifact_identity is None else handle.artifact_identity.artifact_id,
+            document_wrap=document_wrap,
+            question_token_ids=_token_ids_for_generator(generator, target.example.query) if needs_question else (),
         )
-        handoff_json_paths.append(target.handoff_json)
-        payload_uris.append(target.payload_uri)
+        for target, handle, (sglang_page_keys, runtime_prefix_text) in zip(bundle_targets, handles, runtime_metadata, strict=True)
+    ]
+    handoff_json_paths = [target.handoff_json for target in bundle_targets]
+    payload_uris = [target.payload_uri for target in bundle_targets]
 
     manifest = BenchmarkHandoffManifest(entries=tuple(entries))
     if manifest_json is not None:
@@ -864,6 +875,21 @@ def generate_benchmark_handoff_bundles(
         payload_uris=tuple(payload_uris),
         cache_refs=tuple(cache_generation.refs),
     )
+
+
+def _in_order(function: Callable[..., _T], items: Iterable[tuple[Any, ...]], *, workers: int) -> Iterator[_T]:
+    """``function(*item)`` on ``workers`` threads, in order, holding at most that many items besides the next."""
+
+    with ThreadPoolExecutor(workers, thread_name_prefix="cachet-handoff") as pool:
+        pending: deque[Future[_T]] = deque()
+        for item in items:
+            pending.append(pool.submit(function, *item))
+            # The items hold whole payloads; keep none of them longer than its thread does.
+            del item
+            if len(pending) == workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
 
 
 def load_benchmark_kv_chunk_generator(factory_path: str) -> KVChunkGenerator:
@@ -1126,7 +1152,13 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tensor-parallel-size", type=int, default=1)
     parser.add_argument("--pipeline-parallel-size", type=int, default=1)
     parser.add_argument("--layout-version", help="Override the built-in model profile layout version.")
-    parser.add_argument("--dtype", help="Override the built-in model profile dtype.")
+    parser.add_argument(
+        "--dtype",
+        help=(
+            f"Override the built-in model profile dtype. {SCALED_INT8_DTYPE} stores one byte per number, with the "
+            f"scale table {KV_SCALE_TABLE_ENV} names (see document_kv_cache.kv_scale_table)."
+        ),
+    )
     parser.add_argument("--num-layers", type=int, help="Manual layout layer count for custom models.")
     parser.add_argument("--block-size", type=int, help="Override the built-in model profile block size.")
     parser.add_argument("--bytes-per-token", type=int, help="Manual layout bytes per token for custom models.")
@@ -1172,6 +1204,12 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
             "Record each vLLM handoff's payload_chunk_checksum, which the parallel and "
             "layerwise cold-load strategies require to verify their sidecars."
         ),
+    )
+    parser.add_argument(
+        "--payload-chunk-digest",
+        choices=PAYLOAD_CHUNK_DIGESTS,
+        default="sha256",
+        help="Hash of each payload chunk. blake3 costs the loader less CPU time and needs the blake3 package.",
     )
     parser.add_argument("--disk-root", help="Optional disk root for relative kvpack shard URIs.")
     parser.add_argument("--uc-volume-root", help="Optional UC Volume root for relative kvpack shard URIs.")
@@ -1237,6 +1275,7 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
             prefix=args.prefix,
             segment_per_document=args.segment_per_document,
             payload_chunk_checksums=args.payload_chunk_checksums,
+            payload_chunk_digest=args.payload_chunk_digest,
             disk_root=args.disk_root,
             uc_volume_root=args.uc_volume_root,
             require_artifact_contract=not args.allow_uncontracted_artifact,
@@ -1303,12 +1342,18 @@ def _bundle_layout_from_args(args: argparse.Namespace) -> KVLayout:
             payload_axis_order=args.payload_axis_order,
         )
     try:
+        layout_version = args.layout_version
+        if args.dtype == SCALED_INT8_DTYPE and layout_version is None:
+            table_path = os.environ.get(KV_SCALE_TABLE_ENV, "").strip()
+            if not table_path:
+                raise ValueError(f"--dtype {SCALED_INT8_DTYPE} needs {KV_SCALE_TABLE_ENV} to name a scale table")
+            layout_version = scaled_layout_version(layout_for_model(args.model_id).layout_version, table_path)
         return layout_for_model(
             args.model_id,
             dtype=args.dtype,
             lora_id=args.lora_id,
             block_size=args.block_size,
-            layout_version=args.layout_version,
+            layout_version=layout_version,
             kv_stride_bytes=args.kv_stride_bytes,
             shares_kv_storage=True if args.shares_kv_storage else None,
             storage_layout=args.storage_layout,

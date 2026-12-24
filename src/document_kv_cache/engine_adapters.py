@@ -16,6 +16,7 @@ from document_kv_cache.artifact_identity import ArtifactIdentity, TokenContract
 from document_kv_cache.cache import CacheTier
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.engine_protocol import (
+    SCALED_INT8_DTYPE,
     KVLayout,
     KVPayloadAxisOrder,
     KVSegment,
@@ -62,6 +63,7 @@ _VLLM_RUNTIME_DTYPES = (
     "fp8_e4m3",
     "fp8_e5m2",
     "int8",
+    SCALED_INT8_DTYPE,
     "uint8",
 )
 _VLLM_REROPE_DTYPES = tuple(

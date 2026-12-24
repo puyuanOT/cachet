@@ -26,7 +26,7 @@ from document_kv_cache._native_probe_metadata import (
     validate_known_native_delegate_metadata,
 )
 from document_kv_cache.engine_adapters import PayloadMode, ServingBackend
-from document_kv_cache.engine_protocol import dtype_byte_width
+from document_kv_cache.engine_protocol import PAYLOAD_CHUNK_DIGESTS, dtype_byte_width, validate_payload_chunk_digest
 from document_kv_cache.methods import CACHET_ARTIFACT_EXECUTION, default_method_registry
 from document_kv_cache.native_probe_factories import (
     builtin_native_probe_factory_path,
@@ -501,6 +501,7 @@ class BenchmarkPlanConfig:
     benchmark_handoff_cache_method: str | None = None
     benchmark_handoff_segment_per_document: bool = False
     benchmark_handoff_payload_chunk_checksums: bool = False
+    benchmark_handoff_payload_chunk_digest: str = "sha256"
     benchmark_handoff_cold_load_sidecars: str | None = None
     benchmark_handoff_generator_version: str = "unresolved"
     isolated_arm_jobs: bool = False
@@ -735,6 +736,9 @@ class BenchmarkPlanConfig:
             raise ValueError("benchmark_handoff_segment_per_document must be a boolean")
         if type(self.benchmark_handoff_payload_chunk_checksums) is not bool:
             raise ValueError("benchmark_handoff_payload_chunk_checksums must be a boolean")
+        validate_payload_chunk_digest(self.benchmark_handoff_payload_chunk_digest)
+        if self.benchmark_handoff_payload_chunk_digest != "sha256" and not self.benchmark_handoff_payload_chunk_checksums:
+            raise ValueError("benchmark_handoff_payload_chunk_digest requires benchmark_handoff_payload_chunk_checksums")
         if (
             self.benchmark_handoff_payload_chunk_checksums
             and self.benchmark_handoff_backend != ServingBackend.VLLM
@@ -1114,6 +1118,7 @@ def benchmark_job_plan_to_record(plan: BenchmarkJobPlan) -> dict[str, Any]:
         "benchmark_handoff_cache_method": plan.config.benchmark_handoff_cache_method,
         "benchmark_handoff_segment_per_document": plan.config.benchmark_handoff_segment_per_document,
         "benchmark_handoff_payload_chunk_checksums": plan.config.benchmark_handoff_payload_chunk_checksums,
+        "benchmark_handoff_payload_chunk_digest": plan.config.benchmark_handoff_payload_chunk_digest,
         "benchmark_handoff_cold_load_sidecars": plan.config.benchmark_handoff_cold_load_sidecars,
         "benchmark_handoff_generator_version": plan.config.benchmark_handoff_generator_version,
         "isolated_arm_jobs": plan.config.isolated_arm_jobs,
@@ -1283,6 +1288,8 @@ def _benchmark_handoff_bundle_command(
         argv = (*argv, "--segment-per-document")
     if config.benchmark_handoff_payload_chunk_checksums:
         argv = (*argv, "--payload-chunk-checksums")
+    if config.benchmark_handoff_payload_chunk_digest != "sha256":
+        argv = (*argv, "--payload-chunk-digest", config.benchmark_handoff_payload_chunk_digest)
     if config.benchmark_handoff_dtype is not None:
         argv = (*argv, "--dtype", config.benchmark_handoff_dtype)
     if config.benchmark_handoff_sglang_hicache_page_size is not None:
@@ -2795,6 +2802,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Record each generated vLLM handoff's payload_chunk_checksum.",
     )
     parser.add_argument(
+        "--benchmark-handoff-payload-chunk-digest",
+        choices=PAYLOAD_CHUNK_DIGESTS,
+        default="sha256",
+        help="Hash of each payload chunk, sha256 or blake3.",
+    )
+    parser.add_argument(
         "--benchmark-handoff-cold-load-sidecars",
         choices=COLD_LOAD_SIDECAR_MODES,
         help=(
@@ -3185,6 +3198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             benchmark_handoff_cache_method=args.benchmark_handoff_cache_method,
             benchmark_handoff_segment_per_document=args.benchmark_handoff_segment_per_document,
             benchmark_handoff_payload_chunk_checksums=args.benchmark_handoff_payload_chunk_checksums,
+            benchmark_handoff_payload_chunk_digest=args.benchmark_handoff_payload_chunk_digest,
             benchmark_handoff_cold_load_sidecars=args.benchmark_handoff_cold_load_sidecars,
             benchmark_handoff_generator_version=args.benchmark_handoff_generator_version,
             benchmark_output_json=args.benchmark_output_json

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
 from dataclasses import dataclass, field
@@ -29,8 +30,12 @@ __all__ = [
     "KVLayout",
     "KVSegment",
     "KVCacheHandle",
+    "PAYLOAD_CHUNK_DIGESTS",
+    "SCALED_INT8_DTYPE",
     "PayloadChunkChecksum",
     "payload_chunk_digests_sha256",
+    "scale_table_sha256",
+    "validate_payload_chunk_digest",
 ]
 
 
@@ -46,9 +51,28 @@ DTYPE_BYTE_WIDTHS: Mapping[str, int] = MappingProxyType(
         "fp8_e4m3": 1,
         "fp8_e5m2": 1,
         "int8": 1,
+        "int8_scaled": 1,
         "uint8": 1,
     }
 )
+
+
+SCALED_INT8_DTYPE = "int8_scaled"
+_SCALED_INT8_LAYOUT_VERSION = re.compile(r".+\+int8:([0-9a-f]{64})")
+
+
+def scale_table_sha256(dtype: str, layout_version: str) -> str | None:
+    """The scale table an ``int8_scaled`` layout's version names; None for any other dtype.
+
+    See :mod:`document_kv_cache.kv_scale_table`.
+    """
+
+    if dtype.lower() != SCALED_INT8_DTYPE:
+        return None
+    match = _SCALED_INT8_LAYOUT_VERSION.fullmatch(layout_version)
+    if match is None:
+        raise ValueError(f"{SCALED_INT8_DTYPE} layouts need a layout_version that ends in '+int8:<SHA-256 of the scale table>'")
+    return match.group(1)
 
 
 class AttentionMechanism(StrEnum):
@@ -206,6 +230,7 @@ class KVLayout:
         _validate_nonempty_string("layout_version", self.layout_version)
         _validate_nonempty_string("dtype", self.dtype)
         dtype_byte_width(self.dtype)
+        scale_table_sha256(self.dtype, self.layout_version)
         _validate_positive_integer("num_layers", self.num_layers)
         _validate_positive_integer("block_size", self.block_size)
         _validate_positive_integer("bytes_per_token", self.bytes_per_token)
@@ -371,6 +396,7 @@ class KVSegment:
                 raise ValueError("segment.token_contract token_count must match segment.token_count")
 
 
+PAYLOAD_CHUNK_DIGESTS = ("sha256", "blake3")
 _PAYLOAD_CHUNK_CHECKSUM_KEYS = frozenset({"token_chunk_tokens", "layer_chunk_tokens", "sha256"})
 _PAYLOAD_CHUNK_DIGESTS_DOMAIN = b"cachet.payload_chunk_digests.v1\x00"
 
@@ -383,12 +409,14 @@ class PayloadChunkChecksum:
     payload and, for each layer, consecutive ``layer_chunk_tokens``-token chunks of
     that layer's bytes. ``sha256`` is :func:`payload_chunk_digests_sha256` over
     them, so a loader that verifies chunks one at a time can trust digests stored
-    beside the payload only when they hash to it.
+    beside the payload only when they hash to it. ``chunk_digest`` names the hash of
+    each chunk: ``sha256``, or ``blake3``, which a loader checks in less CPU time.
     """
 
     token_chunk_tokens: int
     layer_chunk_tokens: int
     sha256: str
+    chunk_digest: str = "sha256"
 
     def validate(self) -> None:
         _validate_positive_integer("payload_chunk_checksum.token_chunk_tokens", self.token_chunk_tokens)
@@ -396,6 +424,7 @@ class PayloadChunkChecksum:
         if self.layer_chunk_tokens % self.token_chunk_tokens:
             raise ValueError("payload_chunk_checksum.layer_chunk_tokens must be a multiple of token_chunk_tokens")
         _validate_sha256("payload_chunk_checksum.sha256", self.sha256)
+        validate_payload_chunk_digest(self.chunk_digest)
 
     def validate_for_layout(self, layout: KVLayout, *, payload_checksum: str) -> None:
         self.validate()
@@ -411,21 +440,29 @@ class PayloadChunkChecksum:
             "token_chunk_tokens": self.token_chunk_tokens,
             "layer_chunk_tokens": self.layer_chunk_tokens,
             "sha256": self.sha256,
+            # Omitted for SHA-256, whose records predate the choice.
+            **({} if self.chunk_digest == "sha256" else {"chunk_digest": self.chunk_digest}),
         }
 
     @classmethod
     def from_record(cls, record: object) -> PayloadChunkChecksum:
         if not isinstance(record, Mapping):
             raise TypeError("payload_chunk_checksum must be a mapping")
-        if set(record) != _PAYLOAD_CHUNK_CHECKSUM_KEYS:
+        if set(record) - {"chunk_digest"} != _PAYLOAD_CHUNK_CHECKSUM_KEYS:
             raise ValueError("payload_chunk_checksum must have exactly " + ", ".join(sorted(_PAYLOAD_CHUNK_CHECKSUM_KEYS)))
         checksum = cls(
             token_chunk_tokens=record["token_chunk_tokens"],
             layer_chunk_tokens=record["layer_chunk_tokens"],
             sha256=record["sha256"],
+            chunk_digest=record.get("chunk_digest", "sha256"),
         )
         checksum.validate()
         return checksum
+
+
+def validate_payload_chunk_digest(name: object) -> None:
+    if name not in PAYLOAD_CHUNK_DIGESTS:
+        raise ValueError(f"payload chunk digest must be one of {', '.join(PAYLOAD_CHUNK_DIGESTS)}, not {name!r}")
 
 
 def payload_chunk_digests_sha256(
@@ -437,9 +474,15 @@ def payload_chunk_digests_sha256(
     layer_chunk_tokens: int,
     token_chunk_sha256: Sequence[str],
     layer_chunk_sha256: Sequence[Sequence[str]],
+    chunk_digest: str = "sha256",
 ) -> str:
-    """Return the SHA-256 that a :class:`PayloadChunkChecksum` holds for these digests."""
+    """Return the SHA-256 that a :class:`PayloadChunkChecksum` holds for these digests.
 
+    ``chunk_digest`` names the hash the digests were made with, whatever the parameters'
+    names say. Digests of one kind never hash to the value of another.
+    """
+
+    validate_payload_chunk_digest(chunk_digest)
     for name, value in (
         ("total_tokens", total_tokens),
         ("num_layers", num_layers),
@@ -456,16 +499,18 @@ def payload_chunk_digests_sha256(
         raise ValueError(f"expected {num_layers} layers of {layer_chunks} layer chunk digests")
     digests = [*token_chunk_sha256, *(digest for layer in layer_chunk_sha256 for digest in layer)]
     if any(not isinstance(digest, str) or len(digest) != 64 for digest in digests):
-        raise ValueError("chunk digests must be lowercase SHA-256 hex digests")
+        raise ValueError("chunk digests must be lowercase hex digests of 32 bytes")
     joined = "".join(digests)
     try:
         raw = bytes.fromhex(joined)
     except ValueError:
-        raise ValueError("chunk digests must be lowercase SHA-256 hex digests") from None
+        raise ValueError("chunk digests must be lowercase hex digests of 32 bytes") from None
     # fromhex accepts uppercase digits and whitespace; the round trip rejects both.
     if raw.hex() != joined:
-        raise ValueError("chunk digests must be lowercase SHA-256 hex digests")
+        raise ValueError("chunk digests must be lowercase hex digests of 32 bytes")
     hasher = hashlib.sha256(_PAYLOAD_CHUNK_DIGESTS_DOMAIN)
+    if chunk_digest != "sha256":
+        hasher.update(chunk_digest.encode("ascii") + b"\x00")
     hasher.update(
         struct.pack(">5Q", total_tokens, num_layers, bytes_per_token, token_chunk_tokens, layer_chunk_tokens)
     )

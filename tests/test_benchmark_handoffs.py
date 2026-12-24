@@ -1,5 +1,6 @@
 import hashlib
 import json
+import threading
 
 import pytest
 
@@ -778,6 +779,39 @@ def test_generate_benchmark_handoff_bundles_can_record_payload_chunk_checksums(t
     assert len(set(checksums)) == 2
 
 
+def test_handoffs_are_written_in_order_with_a_bounded_number_in_memory():
+    lock, waiting, held, most = threading.Lock(), threading.Event(), 0, 0
+
+    def prepare():
+        nonlocal held, most
+        for index in range(9):
+            with lock:
+                held += 1
+                most = max(most, held)
+            yield (index,)
+
+    def write(index):
+        nonlocal held
+        # The first item finishes last; the results still come back in order.
+        waiting.wait(5) if index == 0 else None
+        if index == 2:
+            waiting.set()
+        with lock:
+            held -= 1
+        return index * 10
+
+    assert list(public_benchmark_handoffs._in_order(write, prepare(), workers=3)) == [index * 10 for index in range(9)]
+    assert most <= 4
+
+    def fail(index):
+        if index == 1:
+            raise ValueError("handoff 1")
+        return index
+
+    with pytest.raises(ValueError, match="handoff 1"):
+        list(public_benchmark_handoffs._in_order(fail, ((index,) for index in range(5)), workers=2))
+
+
 def test_generate_benchmark_handoff_bundles_records_payload_chunk_checksums_only_for_vllm(tmp_path):
     input_path = tmp_path / "bio.jsonl"
     input_path.write_text(json.dumps(record("bio-1")) + "\n", encoding="utf-8")
@@ -792,6 +826,14 @@ def test_generate_benchmark_handoff_bundles_records_payload_chunk_checksums_only
             align_bytes=1,
             require_artifact_contract=False,
             payload_chunk_checksums=True,
+        )
+    with pytest.raises(ValueError, match="payload_chunk_digest requires payload_chunk_checksums"):
+        generate_benchmark_handoff_bundles(
+            input_path,
+            output_dir=tmp_path / "bundles",
+            generator=AlignedGenerator(),
+            layout=toy_one_byte_layout(),
+            payload_chunk_digest="blake3",
         )
     with pytest.raises(TypeError, match="payload_chunk_checksums must be a boolean"):
         generate_benchmark_handoff_bundles(

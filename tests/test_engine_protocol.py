@@ -112,7 +112,7 @@ def test_payload_chunk_digests_sha256_rejects_wrong_counts_and_malformed_digests
     with pytest.raises(ValueError, match="num_layers must be positive"):
         payload_chunk_digests_sha256(**{**CHUNK_GEOMETRY, "num_layers": 0}, **CHUNK_DIGESTS)
     for malformed in ("A" * 64, "a" * 63, "a" * 62 + " a", "g" * 64, 7):
-        with pytest.raises(ValueError, match="lowercase SHA-256"):
+        with pytest.raises(ValueError, match="lowercase hex digests"):
             payload_chunk_digests_sha256(
                 **CHUNK_GEOMETRY,
                 token_chunk_sha256=["a" * 64, malformed],
@@ -136,6 +136,22 @@ def test_payload_chunk_checksum_records_round_trip_and_reject_malformed_values()
         PayloadChunkChecksum.from_record({**record, "token_chunk_tokens": True})
     with pytest.raises(ValueError, match="sha256 must be a lowercase SHA-256"):
         PayloadChunkChecksum.from_record({**record, "sha256": "F" * 64})
+
+
+def test_payload_chunk_checksums_name_a_chunk_digest_other_than_sha256():
+    checksum = PayloadChunkChecksum(token_chunk_tokens=64, layer_chunk_tokens=256, sha256="0" * 64, chunk_digest="blake3")
+    record = checksum.to_record()
+
+    assert record == {"token_chunk_tokens": 64, "layer_chunk_tokens": 256, "sha256": "0" * 64, "chunk_digest": "blake3"}
+    assert PayloadChunkChecksum.from_record(record) == checksum
+    with pytest.raises(ValueError, match="must be one of sha256, blake3"):
+        PayloadChunkChecksum.from_record({**record, "chunk_digest": "md5"})
+    digests = {
+        "total_tokens": 1, "num_layers": 1, "bytes_per_token": 1, "token_chunk_tokens": 1, "layer_chunk_tokens": 1,
+        "token_chunk_sha256": ("0" * 64,), "layer_chunk_sha256": (("1" * 64,),),
+    }
+    assert payload_chunk_digests_sha256(**digests) == payload_chunk_digests_sha256(**digests, chunk_digest="sha256")
+    assert payload_chunk_digests_sha256(**digests) != payload_chunk_digests_sha256(**digests, chunk_digest="blake3")
 
 
 def chunk_checksummed_handle(**overrides) -> KVCacheHandle:

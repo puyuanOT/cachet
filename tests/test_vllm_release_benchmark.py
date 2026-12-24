@@ -7,9 +7,11 @@ writes provider-shaped load telemetry for cache requests.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
+import struct
 import sys
 import threading
 import time
@@ -25,7 +27,7 @@ from document_kv_cache._benchmark_cli import merge_isolated_main
 from document_kv_cache._hardware_targets import validate_gpu_fingerprint_for_hardware_target
 from document_kv_cache import attuner as attuner_module
 from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, AdapterIdentity, ArtifactIdentity, method_config_digest
-from document_kv_cache.benchmark_plan import ISOLATED_ARM_COMMAND_PREFIX, ISOLATED_ARM_MERGE_COMMAND
+from document_kv_cache.benchmark_plan import ISOLATED_ARM_COMMAND_PREFIX, ISOLATED_ARM_MERGE_COMMAND, build_v1_benchmark_plan
 from document_kv_cache.benchmarks import (
     BASELINE_PREFILL_ARM,
     CACHE_REUSE_ARM,
@@ -345,14 +347,14 @@ def _metadata() -> dict[str, object]:
     }
 
 
-def _stub_cold_load_block(env: dict[str, str]) -> dict | None:
+def _stub_cold_load_block(env: dict[str, str], chunk_digest: str = "sha256") -> dict | None:
     """The cold_load block the provider records for each load under ``env``."""
 
     strategy = env[COLD_LOAD_STRATEGY_ENV]
     if strategy == "serial":
         return None
     readers = env.get(COLD_LOAD_READERS_ENV)
-    return {"strategy": strategy, **({} if readers is None else {"readers": int(readers)})}
+    return {"strategy": strategy, "chunk_digest": chunk_digest, **({} if readers is None else {"readers": int(readers)})}
 
 
 def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True, **release_options):
@@ -376,7 +378,7 @@ def _patch_release_runtime(monkeypatch, root: Path, *, attest: bool = True, **re
             config.server_port,
             telemetry_jsonl,
             attest=attest,
-            cold_load=_stub_cold_load_block(release_server_env(config.release_benchmark)),
+            cold_load=_stub_cold_load_block(release_server_env(config.release_benchmark), config.release_benchmark.chunk_digest),
         )
         servers.append((log_path.name, server))
         return server
@@ -870,6 +872,25 @@ def test_serial_release_records_chunk_checksums_without_building_sidecars(serial
     assert all(set(entry) == {"payload"} for entry in cache_server.payload_residencies)
     assert run.metadata["release_benchmark"]["cold_load_strategy"] == "serial"
     assert run.metadata["release_benchmark"]["cold_load_readers"] is None
+
+
+def test_release_runs_and_gates_one_byte_payloads_with_blake3_digests(tmp_path, monkeypatch):
+    table = tmp_path / "table.f32"
+    table.write_bytes(struct.pack("<f", 0.5) * (36 * 2 * 8 * 128))
+    digest = hashlib.sha256(table.read_bytes()).hexdigest()
+    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path, chunk_digest="blake3", kv_scale_table=str(table), kv_scale_table_sha256=digest)
+    # BLAKE3 is not a test dependency; the commands find this stand-in beside the test's generator.
+    (tmp_path / "blake3.py").write_text("from hashlib import sha3_256 as blake3\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", f"{tmp_path}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+    metadata = _metadata()
+    results = run_vllm_release_benchmark(config, metadata)
+
+    assert all(result.ok for result in results)
+    assert json.loads(config.release_evidence_gate_path.read_text(encoding="utf-8"))["ok"] is True
+    body = servers[1][1].requests[-1]
+    handoff = json.loads(Path(body["kv_transfer_params"][DOCUMENT_KV_HANDOFF_JSON_PARAM]).read_text(encoding="utf-8"))["handle"]
+    assert (handoff["layout"]["dtype"], handoff["layout"]["bytes_per_token"]) == ("int8_scaled", 73728)
+    assert handoff["artifact_identity"]["layout_version"].endswith(f"+int8:{digest}") and handoff["payload_chunk_checksum"]["chunk_digest"] == "blake3"
 
 
 @requires_page_cache_control
@@ -1520,6 +1541,45 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
     }
     metadata = release.to_metadata()
     assert (metadata["cold_load_strategy"], metadata["cold_load_readers"]) == (strategy, effective_readers)
+    assert plan_config.benchmark_handoff_payload_chunk_digest == "sha256" and "chunk_digest" not in metadata
+
+
+def test_release_scale_table_makes_every_side_use_one_byte_kv(tmp_path):
+    digest = "a" * 64
+    config = _release_config(tmp_path, kv_scale_table="dbfs:/Volumes/c/s/v/table.f32", kv_scale_table_sha256=digest)
+    release = config.release_benchmark
+    plan_config = build_release_benchmark_plan_config(
+        config, engine_version="0.30.0", generator_version="5.24.0", package_revisions=("vllm=0.30.0",), hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run", runtime_version="databricks-runtime-16.4", serving_platform="databricks",
+    )
+    assert (plan_config.model_dtype, plan_config.benchmark_handoff_dtype, plan_config.runtime_kv_dtype) == ("bfloat16", "int8_scaled", "int8_scaled")
+    assert plan_config.layout_version == f"qwen3-v1+int8:{digest}"
+    server, generator = release_server_env(release), vllm_smoke.release_generator_env(config)
+    assert server["CACHET_KV_SCALE_TABLE"] == generator["CACHET_KV_SCALE_TABLE"] == "/dbfs/Volumes/c/s/v/table.f32"
+    assert generator["CACHET_TRANSFORMERS_TORCH_DTYPE"] == "bfloat16"
+    assert release.to_metadata()["kv_scale_table"] == {"path": "dbfs:/Volumes/c/s/v/table.f32", "sha256": digest}
+    further = VLLMReleaseBenchmarkConfig.further_arm(release, {"cache_method": "infoflow_kv"})
+    assert further.handoff_layout == release.handoff_layout and further.handoff_layout.bytes_per_token * 2 == 147456
+
+
+def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp_path):
+    config = _release_config(tmp_path, chunk_digest="blake3")
+    release = config.release_benchmark
+    plan_config = build_release_benchmark_plan_config(
+        config, engine_version="0.30.0", generator_version="5.24.0", package_revisions=("vllm=0.30.0",), hardware_fingerprint="nvidia:NVIDIA L4",
+        runtime_id="release-e2e:run", runtime_version="databricks-runtime-16.4", serving_platform="databricks",
+    )
+    plan = build_v1_benchmark_plan(plan_config)
+    generate = [command for command in plan.commands if command.name.startswith("generate-")]
+    assert generate and all(command.argv[command.argv.index("--payload-chunk-digest") + 1] == "blake3" for command in generate)
+    assert release.to_metadata()["chunk_digest"] == "blake3"
+
+    telemetry = tmp_path / "telemetry.jsonl"
+    telemetry.write_text("".join(
+        json.dumps({"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "success": True, "request_id": name, "cold_load": {"strategy": "layerwise", "readers": 8, **digest}}) + "\n"
+        for name, digest in (("ok", {"chunk_digest": "blake3"}), ("older", {}))
+    ), encoding="utf-8")
+    assert release_cold_load_strategy_issues(release, telemetry) == ["older verified sha256 chunk digests"]
 
 
 @pytest.mark.parametrize(
@@ -1530,6 +1590,10 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
         ({"cold_load_strategy": "split", "cold_load_readers": 8}, "applies only to the pipelined, parallel and"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": 0}, "cold_load_readers must be a positive integer"),
         ({"cold_load_strategy": "layerwise", "cold_load_readers": True}, "cold_load_readers must be a positive integer"),
+        ({"chunk_digest": "md5"}, "chunk digest must be one of sha256, blake3"),
+        ({"kv_scale_table": "/t.f32"}, "kv_scale_table and kv_scale_table_sha256 go together"),
+        ({"kv_scale_table": "/t.f32", "kv_scale_table_sha256": "x"}, "kv_scale_table_sha256 must be a SHA-256"),
+        ({"cold_load_strategy": "serial", "chunk_digest": "blake3"}, "applies only to the parallel and layerwise"),
     ),
 )
 def test_release_config_validates_the_cold_load_strategy(tmp_path, options, message):
