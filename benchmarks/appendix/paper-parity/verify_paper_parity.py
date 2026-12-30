@@ -35,6 +35,7 @@ GAP_ARMS = (FULL, "vanilla_prefill", "infoflow_kv")
 # A check's dataset cell is {"ids": [...], "cachet": {arm: [F1]}, "authors": {arm: [F1]}}, in one order.
 # KV Packet's also has "counts", {side: {arm: [[true positives, false positives, false negatives]]}}.
 # A gap cell is {dataset: {"ids": [...], arm: [F1]}}, its ids in the same order in every cell.
+# "gap_prompts_keeping_answers" is {dataset: [ids]}: the prompts whose cut documents still hold an accepted answer.
 # "gap_metric" is {setup: {metric: {dataset: {arm: [F1]}}}}: the same answers under each setup's own metric.
 
 
@@ -153,10 +154,46 @@ def gap_statistics(gap: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
     return out
 
 
+def kept_answer_shares(gap: Mapping[str, Any], kept: Mapping[str, Sequence[str]]) -> dict[str, float]:
+    """The closed share of the short-document cell and its base on the prompts that keep their answers."""
+
+    shares = {}
+    for name in ("authors_setup", "short_documents"):
+        means = []
+        for arm in GAP_ARMS:
+            means.append(statistics.fmean([score for dataset in kept for i, score in zip(gap[name][dataset]["ids"], gap[name][dataset][arm], strict=True) if i in set(kept[dataset])]))
+        shares[name] = _r(closed_share(*means))
+    return {**shares, "change": _r(shares["short_documents"] - shares["authors_setup"])}
+
+
+def document_comparison(gap: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
+    """Not registered: large pages against small documents at one wording, length, and token count."""
+
+    pages, small = "prompt_on_authors_documents", "long_context"
+    cells = {name: {arm: [score for dataset in PLAN["gap"]["questions"] for score in gap[name][dataset][arm]] for arm in GAP_ARMS} for name in (pages, small)}
+    shares = {name: closed_share(*(statistics.fmean(cell[arm]) for arm in GAP_ARMS)) for name, cell in cells.items()}
+    out: dict[str, Any] = {"registered": False, "change": _r(shares[small] - shares[pages])}
+    rng, draws = random.Random(f"{SEED}:document-comparison"), []
+    for _ in range(resamples):
+        offset, chosen = 0, []
+        for size in PLAN["gap"]["questions"].values():
+            chosen += [offset + index for index in rng.choices(range(size), k=size)]
+            offset += size
+        drawn = {name: closed_share(*(sum(map(cell[arm].__getitem__, chosen)) for arm in GAP_ARMS)) for name, cell in cells.items()}
+        draws.append(drawn[small] - drawn[pages])
+    if resamples:
+        out["ci95"] = interval(draws)
+    return out
+
+
 def derive(record: Mapping[str, Any], *, resamples: int) -> dict[str, Any]:
     out: dict[str, Any] = {"checks": {name: check_statistics(name, check, resamples=resamples) for name, check in record["checks"].items()}}
     if "gap" in record:
         out["gap"] = gap_statistics(record["gap"], resamples=resamples)
+    if "gap_prompts_keeping_answers" in record:
+        out["gap_prompts_keeping_answers"] = kept_answer_shares(record["gap"], record["gap_prompts_keeping_answers"])
+    if {"prompt_on_authors_documents", "long_context"} <= set(record.get("gap", {})):
+        out["document_comparison"] = document_comparison(record["gap"], resamples=resamples)
     if "gap_metric" in record:
         out["gap_metric"] = {
             setup: {

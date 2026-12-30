@@ -541,3 +541,32 @@ def test_the_verifier_checks_the_whole_record(verifier, monkeypatch):
     niah["ids"].pop()
     record["closed_record_sha256"] = verifier.closed_sha256(record)
     assert any("niah holds 499 examples" in issue for issue in verifier.verify(record))
+
+
+def test_the_unregistered_comparisons_are_labelled_and_recomputed(verifier):
+    gap = {name: _gap_cell(share, seed) for name, share, seed in (("authors_setup", 0.9, 1), ("short_documents", 0.7, 2), ("prompt_on_authors_documents", 0.95, 3), ("long_context", 0.4, 4))}
+    comparison = verifier.document_comparison(gap, resamples=200)
+    assert comparison["registered"] is False and comparison["change"] == pytest.approx(-0.55, abs=0.02) and comparison["ci95"][0] < comparison["change"] < comparison["ci95"][1]
+    # Prompts that lost their answer are left out of both cells.
+    kept = {dataset: [str(index) for index in range(100)] for dataset in PLAN["gap"]["questions"]}
+    for dataset in kept:
+        gap["short_documents"][dataset]["infoflow_kv"][150] = -50.0
+    assert verifier.kept_answer_shares(gap, kept)["change"] == pytest.approx(-0.2, abs=0.02)
+
+
+def test_the_committed_record_verifies_and_gives_the_readmes_numbers(verifier):
+    record = json.loads((EVIDENCE_DIR / "paper-parity.json").read_text(encoding="utf-8"))
+    assert verifier.verify(record, bootstrap=False) == []
+    assert {name: check["matches"] for name, check in record["derived"]["checks"].items()} == dict.fromkeys(("infoflow_kv", "kv_packet", "attuner_local", "attuner_true"), True)
+    readme = (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
+    assert record["closed_record_sha256"] in readme and f"{record['gpu_hours']['total']:.2f}\nGPU-hours" in readme
+
+    def signed(value: float) -> str:
+        return f"{value:+.3f}".replace("-", "\u2212")
+
+    for name, check in record["derived"]["checks"].items():
+        method = verifier.CHECKS[name]
+        for dataset, cell in check[method]["datasets"].items():
+            means = check["means"][dataset]
+            row = f"| {means['cachet'][method]:.3f} / {means['authors'][method]:.3f} | {signed(cell['difference'])} [{signed(cell['ci95'][0])}, {signed(cell['ci95'][1])}] |"
+            assert row in readme, (name, dataset, row)

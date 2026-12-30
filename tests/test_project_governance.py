@@ -1089,6 +1089,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/paper-parity/attuner_retrain_job.py",
         "appendix/paper-parity/campaign-plan.json",
         "appendix/paper-parity/gap_inputs.py",
+        "appendix/paper-parity/paper-parity.json",
         "appendix/paper-parity/paper_inputs.py",
         "appendix/paper-parity/parity_job.py",
         "appendix/paper-parity/score_paper_answers.py",

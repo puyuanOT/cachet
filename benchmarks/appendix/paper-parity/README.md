@@ -1,8 +1,7 @@
 # Do Cachet's Methods Match Their Papers' Code?
 
-Status: **KV Packet and InfoFlow KV match their authors' code, and the gap test is done;
-Attuner's retraining is accepted, and its comparison in Cachet is running.** Everything but the results was fixed before any run. Results are
-added below it without changing any of it.
+Status: **complete. KV Packet, InfoFlow KV, and Attuner in Cachet all match their authors'
+code.** Everything up to the [results](#results) was fixed before any run and has not changed.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -138,10 +137,10 @@ equally. Every result is published whatever it shows.
 
 [`campaign-plan.json`](campaign-plan.json) holds these settings and every input's digest.
 
-## Results So Far
+## Results
 
-**Cachet's KV Packet and InfoFlow KV match their authors' code.** Every registered condition
-holds. Mean per-example F1, with each method's paired difference (Cachet minus the authors'
+**All three methods match their authors' code,** Attuner with both of its adapters. Every
+registered condition holds, on the first attempt. Mean per-example F1, with each method's paired difference (Cachet minus the authors'
 code) and its 95% interval:
 
 | Method, dataset | Examples | Full prefill, Cachet / authors | Difference | Method, Cachet / authors | Difference [95% interval] |
@@ -155,6 +154,8 @@ code) and its 95% interval:
 | KV Packet, NIAH | 500 | 0.846 / 0.857 | −0.011 | 0.715 / 0.711 | +0.004 [−0.006, +0.015] |
 | KV Packet, Biography | 500 | 0.971 / 0.979 | −0.008 | 0.844 / 0.844 | +0.000 [−0.011, +0.011] |
 | KV Packet, all | 2,000 | | | | +0.003 [−0.005, +0.011] |
+| Attuner, local positions, MuSiQue | 2,417 | 0.614 / 0.610 | +0.004 | 0.597 / 0.586 | +0.011 [−0.000, +0.022] |
+| Attuner, true positions, MuSiQue | 2,417 | 0.614 / 0.610 | +0.004 | 0.589 / 0.577 | +0.012 [+0.000, +0.023] |
 
 - The limits were ±0.03 for full prefill, ±0.05 per dataset, and ±0.03 for all datasets.
 - InfoFlow KV also chooses the authors' tokens: the median overlap is 0.934 (0.938, 0.924, and
@@ -163,7 +164,19 @@ code) and its 95% interval:
   ±0.019 on HotpotQA and ±0.024 on MuSiQue, within the ±0.025 limit. No KV Packet score was
   read before full prefill had passed on all four datasets.
 - All 1,194 cached loads of InfoFlow KV's runs covered every whole block, and all 2,000 of KV
-  Packet's covered their whole prefix.
+  Packet's and 4,834 of Attuner's covered their whole prefix.
+- Attuner scores slightly higher in Cachet, by less than half of what plain reuse does. That
+  was expected [before its scores were read](#attuner-before-any-adapter-score-in-cachet), and
+  it is within the margin.
+
+[`paper-parity.json`](paper-parity.json) holds every example's scores on both sides, KV Packet's
+token counts, each run's checks, and these statistics. `closed_record_sha256`
+`2fb709fb65b0a9ba2ffd79f35de4caf3d0e6c3056e6a82529cfd794b0140d667`. The phase took 59.21
+GPU-hours of its 100, 43.06 of them for Attuner's retraining.
+
+```bash
+python benchmarks/appendix/paper-parity/verify_paper_parity.py
+```
 
 ### Why InfoFlow KV Gains Less On Quality v2
 

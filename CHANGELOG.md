@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- KV Packet, InfoFlow KV, and Attuner, served by Cachet on their papers' own benchmarks,
+  match the authors' code within pre-registered margins; see
+  `benchmarks/appendix/paper-parity/`. InfoFlow KV gains less on Quality v2 than in its
+  authors' setup because Quality v2's prompts hold many small documents, not because of
+  the metric, the wording, or a shorter context.
 - Attuner adapters trained on documents at local positions, as in the paper, can be served:
   `python -m cachet.attuner merge --document-positions segment_start` records it in the
   adapter's identity, and the vLLM provider then counts each segment's key positions from
