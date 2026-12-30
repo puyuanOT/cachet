@@ -123,10 +123,12 @@ def one_ahead(items: Iterator[Batch]) -> Iterator[Batch]:
             yield item
 
 
-def serve(llm: Any, batches: Iterator[Batch], *, arms: Sequence[str], sampling: Any) -> Iterator[dict[str, Any]]:
-    """One row per example and arm."""
+def serve(llm: Any, batches: Iterator[Batch], *, arms: Sequence[str], sampling: Any, max_model_len: int) -> Iterator[dict[str, Any]]:
+    """One row per example and arm. vLLM would cut an answer short at ``max_model_len`` without an error, so a prompt must leave room for a whole one."""
 
     for batch in one_ahead(batches):
+        if any(len(prompt) + QUALITY_V2_MAX_TOKENS > max_model_len for prompt in batch.prompts.values()):
+            raise SystemExit(f"a prompt leaves no room for a whole answer in {max_model_len} tokens")
         for example in batch.examples:
             for arm in arms:
                 prompt = batch.prompts[KV_PACKET if arm == KV_PACKET else FULL, example.example_id]
@@ -171,7 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--telemetry-jsonl", required=True, type=Path)
     parser.add_argument("--batch", type=int, default=16)
-    parser.add_argument("--max-model-len", type=int, default=8192)
+    parser.add_argument("--max-model-len", type=int, default=8704)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.5)
     args = parser.parse_args(argv)
     arms = args.arms.split(",")
@@ -202,7 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return SamplingParams(temperature=0, max_tokens=QUALITY_V2_MAX_TOKENS, extra_args=None if transfer is None else {"kv_transfer_params": transfer})
 
     with args.output.open("w", encoding="utf-8") as handle:
-        for row in serve(llm, batches, arms=arms, sampling=sampling):
+        for row in serve(llm, batches, arms=arms, sampling=sampling, max_model_len=args.max_model_len):
             handle.write(json.dumps(row) + "\n")
             handle.flush()
     telemetry = [json.loads(line) for line in args.telemetry_jsonl.read_text(encoding="utf-8").splitlines()]

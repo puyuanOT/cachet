@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 POSITIONS = {"local": "segment_start", "true": "true_positions"}
-MAX_MODEL_LEN = 8192
+MAX_MODEL_LEN = 8704
 
 
 def load_harness(path: Path) -> Any:
@@ -79,6 +79,8 @@ def teachers(harness: Any, args: argparse.Namespace) -> None:
     from vllm import LLM, SamplingParams
 
     examples = harness.load_examples(args.data_dir / f"{args.dataset}.tokens.npz", args.data_dir / f"{args.dataset}.ids.json")
+    if any(len(example.prompt) + harness.MAX_NEW_TOKENS > MAX_MODEL_LEN for example in examples):
+        raise SystemExit(f"a prompt leaves no room for a whole answer in {MAX_MODEL_LEN} tokens")
     llm = LLM(model=str(args.model_dir), dtype="bfloat16", max_model_len=MAX_MODEL_LEN, gpu_memory_utilization=0.9, enable_prefix_caching=False)
     outputs = llm.generate([{"prompt_token_ids": example.prompt} for example in examples], SamplingParams(temperature=0, max_tokens=harness.MAX_NEW_TOKENS))
     with args.output.open("w", encoding="utf-8") as handle:

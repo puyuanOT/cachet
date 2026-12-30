@@ -98,11 +98,13 @@ def test_every_arm_is_served_for_every_example_and_payloads_are_deleted(tmp_path
             example = SimpleNamespace(example_id=f"e{number}", dataset="hotpotqa", references=("Ada",), metadata={})
             yield quality.Batch(directory, [example], {("full_prefill", example.example_id): [number]}, {(arm, example.example_id): arm for arm in ("vanilla_prefill", "infoflow_kv_50")})
 
-    rows = list(quality.serve(LLM(), batches(), arms=["full_prefill", "vanilla_prefill", "infoflow_kv_50"], sampling=lambda transfer: transfer))
+    rows = list(quality.serve(LLM(), batches(), arms=["full_prefill", "vanilla_prefill", "infoflow_kv_50"], sampling=lambda transfer: transfer, max_model_len=257))
 
     assert [transfer for _, transfer in asked] == [None, "vanilla_prefill", "infoflow_kv_50"] * 2 and len({salt for salt, _ in asked}) == 6
     assert [(row["score"], round(row["f1"], 3)) for row in rows[:3]] == [(1.0, 1.0), (0.0, 0.667), (1.0, 1.0)]
     assert "text" not in rows[0] and not list(tmp_path.iterdir())
+    with pytest.raises(SystemExit, match="no room for a whole answer"):
+        next(quality.serve(LLM(), batches(), arms=["full_prefill"], sampling=lambda transfer: transfer, max_model_len=256))
 
 
 def test_a_request_that_did_not_load_or_recompute_fails_the_run():
