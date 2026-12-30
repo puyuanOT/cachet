@@ -1,6 +1,6 @@
 # Faster Loading Of Stored KV Payloads
 
-Status: **profile done; serving runs pending.** What is measured, the rules, and the budget
+Status: **loader comparison done; host-memory runs and 8-bit quality pending.** What is measured, the rules, and the budget
 were fixed before any run. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
@@ -106,6 +106,32 @@ L40S with 8 readers. The loader ran alone, without vLLM:
   last is written, and writes handoffs on four threads. Its files are identical byte for byte.
 
 [`loader-profile.json`](loader-profile.json) holds every timed job.
+
+## What The Loader Comparison Shows
+
+Vanilla KV's median TTFT at 16K tokens, in seconds, over the HotpotQA and MuSiQue inputs. Each column
+adds one change to the one before it, on the same nodes. All 16 benchmark passes met the release
+benchmark's own checks:
+
+| Payloads | Concurrency | Today | + BLAKE3 | + int8 | + faster cold-read check | Full prefill |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local disk | 1 | 0.60 | 0.51 | 0.30 | 0.29 | 1.13 |
+| Local disk | 2 | 1.48 | 1.47 | 0.55 | 0.53 | 1.47 |
+| Local disk | 4 | 3.86 | 3.85 | 1.46 | 1.45 | 1.87 |
+| Host memory | 1 | 0.38 | 0.36 | 0.27 | 0.25 | 1.14 |
+| Host memory | 2 | 0.69 | 0.64 | 0.45 | 0.43 | 1.43 |
+| Host memory | 4 | 1.31 | 1.26 | 0.90 | 0.82 | 1.86 |
+
+- **BLAKE3 is adopted.** It is 1.17× [1.16, 1.18] faster for one request at a time from disk, and
+  slower nowhere. In every other cell it gains less than 9%.
+- **int8 is fast enough; its quality is not known yet.** On top of BLAKE3 it is 1.73× to 2.68×
+  faster from disk and 1.31× to 1.43× from host memory. At concurrency 4 from disk, bf16 payloads
+  make Vanilla KV half as fast as full prefill. With int8 it is 1.28× faster than full prefill.
+- **The faster cold-read check is not adopted.** Its best cell gains 9.6%, under the rule's 10%, so the
+  code is back to the check it had. It only ever ran in benchmarks.
+
+Both jobs ran the same four loaders, so each interval resamples two jobs. It covers differences
+between these two nodes and inputs, not between nodes in general.
 
 ## Amendments Before Any Serving Run (2026-12-23)
 
