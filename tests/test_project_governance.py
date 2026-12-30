@@ -1093,6 +1093,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/faster-loading/loader-profile.json",
         "appendix/faster-loading/loader_passes.py",
         "appendix/faster-loading/loader_profile.py",
+        "appendix/faster-loading/verify_faster_loading.py",
         "appendix/final-method-comparison/README.md",
         "appendix/final-method-comparison/campaign-plan.json",
         "appendix/final-method-comparison/comparison_runner.py",

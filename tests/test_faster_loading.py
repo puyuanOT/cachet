@@ -254,3 +254,80 @@ def test_loader_passes_run_in_order_from_a_pinned_file_and_stop_at_a_failure(tmp
     assert log.read_text() == "a b c bad " and (tmp_path / "STOP").exists()
     with pytest.raises(SystemExit, match="not started"):
         run("d")
+
+
+@pytest.fixture(scope="module")
+def verifier():
+    return _module("verify_faster_loading", EVIDENCE_DIR / "verify_faster_loading.py")
+
+
+def _timings(seconds: float) -> dict:
+    return {f"e{index}": [[seconds * (1 + index / 1000), 5.0], [seconds * (1 + index / 500), 5.0]] for index in range(32)}
+
+
+def _loaders(verifier, **slower) -> dict:
+    """Every variant 20% faster than the one before it, unless ``slower`` scales one variant's times."""
+
+    order, jobs = ("today", *(variant for _, variant in verifier.CHANGES)), {}
+    for job in ("hotpotqa", "musique"):
+        jobs[job] = {
+            variant: {residency: {level: {"full_prefill": _timings(1.0), "cache": _timings(0.8**step * slower.get(f"{variant}_{residency}_{level}", 1.0))} for level in verifier.LEVELS} for residency in verifier.RESIDENCIES}
+            for step, variant in enumerate(order)
+        }
+    return jobs
+
+
+def test_a_change_is_adopted_only_if_it_is_fast_enough_and_slows_no_cell(verifier):
+    adopted = verifier.derive({"loaders": _loaders(verifier)}, resamples=100)["adopted"]
+    assert adopted == {"blake3_chunk_digests": True, "int8_payloads": None, "cold_read_check": True}
+    one_slow_cell = verifier.derive({"loaders": _loaders(verifier, blake3_cold_2=1.35)}, resamples=100)["adopted"]
+    assert one_slow_cell["blake3_chunk_digests"] is False
+    # Faster only at concurrency 2, or by less than 10%, is not enough.
+    small = {f"blake3_{residency}_{level}": 1.25 * (0.8 if level == "2" else 0.95) for residency in verifier.RESIDENCIES for level in verifier.LEVELS}
+    assert verifier.derive({"loaders": _loaders(verifier, **small)}, resamples=100)["adopted"]["blake3_chunk_digests"] is False
+
+
+def _quality(losses: dict[tuple[str, str], int]) -> dict:
+    sizes, methods = {"hotpotqa": 1000, "musique": 1000, "niah": 300}, PLAN["int8_quality_rule"]["methods"]
+    out: dict = {}
+    for method in methods:
+        for name, size in sizes.items():
+            if name == "niah" and method not in PLAN["amended_before_serving_runs"]["niah_quality_methods"]:
+                continue
+            old = [1.0] * size
+            new = [0.0] * losses.get((method, name), 0) + [1.0] * (size - losses.get((method, name), 0))
+            out.setdefault(method, {})[name] = {"ids": [f"{name}-{index}" for index in range(size)], "bfloat16": old, "int8_scaled": new, "same_answers": size}
+    return out
+
+
+def test_int8_needs_every_methods_quality_on_both_sets(verifier):
+    keeps = lambda losses: verifier.quality_statistics(_quality(losses), resamples=400)["keeps_quality"]  # noqa: E731
+    assert keeps({}) is True
+    # 1.2% of the 2,000 development examples stays inside the margin, 2% does not, wherever they fall.
+    assert keeps({("attuner", "hotpotqa"): 24}) is True and keeps({("attuner", "hotpotqa"): 40}) is False
+    assert keeps({("kv_packet", "niah"): 1}) is True and keeps({("kv_packet", "niah"): 6}) is False
+
+
+def test_the_verifier_checks_the_whole_loader_record(verifier, monkeypatch):
+    monkeypatch.setattr(verifier, "RESAMPLES", 100)
+    methods = PLAN["latency"]["methods"]
+    host = {job.removesuffix("-16384.jsonl"): {level: {arm: _timings(1.0 if arm == "full_prefill" else 0.4) for arm in ("full_prefill", *methods)} for level in verifier.LEVELS} for job in PLAN["latency"]["inputs_sha256"]}
+    record = {
+        "record_type": verifier.RECORD_TYPE, "campaign_plan_sha256": hashlib.sha256((EVIDENCE_DIR / "campaign-plan.json").read_bytes()).hexdigest(),
+        "loaders": _loaders(verifier), "host_memory": host, "int8_quality": _quality({}),
+    }
+
+    def close():
+        record["closed_record_sha256"] = verifier.closed_sha256(record)
+
+    record["derived"] = verifier.derive(record, resamples=100)
+    close()
+    assert verifier.verify(record) == [] and verifier.verify(record, bootstrap=False) == []
+    assert record["derived"]["adopted"]["int8_payloads"] is True and record["derived"]["host_memory"]["full_prefill_over_method"]["4"]["attuner"]["ratio"] == 2.5
+    record["derived"]["adopted"]["int8_payloads"] = False
+    close()
+    assert verifier.verify(record) == ["adopted differs from the values derived from the rows"]
+    record["int8_quality"]["kv_packet"].pop("niah")
+    record["loaders"]["hotpotqa"]["today"]["cold"]["1"]["cache"].popitem()
+    close()
+    assert verifier.verify(record) == ["loaders: hotpotqa must time every variant, residency, and level on the same examples", "int8_quality: kv_packet must cover hotpotqa, musique, niah"]
