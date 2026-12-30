@@ -8,6 +8,8 @@ node and checked:
 - ``train``: ``script`` (``attuner_training.py``), ``harness``, ``tokens``, ``ids``, and ``teachers…``; with
   ``dataset`` and ``positions``. It runs in a second environment with the versions the first adapters had.
 - ``teachers``: ``script``, ``harness``, ``tokens``, and ``ids``; with ``dataset``.
+- ``kv_packet``: ``script`` (``kv_packet_training.py``), ``prompts``, ``ids``, ``wrapped``, and ``teachers``; with
+  ``passes`` for the timing pilot only. It runs in the same environment as ``train``.
 - ``quality``: ``script`` (``development_quality.py``) and ``input``; with ``dataset``, ``arms``, and optionally
   ``end``, ``env``, ``files_env`` (variables that name a copied file), and ``merge``, which builds
   Attuner's merged checkpoint from ``adapter.pt`` and ``adapter_config.json`` and serves it.
@@ -130,6 +132,12 @@ def training_command(node: Any, step: Mapping[str, Any], files: Mapping[str, Pat
     return [node.trainer(), str(files["script"]), "train", *shared, "--positions", step["positions"], *answers, "--output", str(out)]
 
 
+def kv_packet_command(node: Any, step: Mapping[str, Any], files: Mapping[str, Path], out: Path, work: Path) -> list[str]:
+    named = [value for name in ("prompts", "ids", "wrapped", "teachers") for value in (f"--{name}", str(files[name]))]
+    command = [node.trainer(), str(files["script"]), "train", "--model-dir", str(node.base_checkpoint()), *named, "--output", str(out)]
+    return command if step.get("passes") is None else [*command, "--passes", str(step["passes"])]
+
+
 def merged_checkpoint(node: Any, merge: Mapping[str, Any], files: Mapping[str, Path], out: Path, work: Path) -> Path:
     """Merge the adapter into the pinned base checkpoint with Cachet's own tool, and keep its sidecar."""
 
@@ -159,6 +167,9 @@ def quality_command(node: Any, step: Mapping[str, Any], files: Mapping[str, Path
     return command if step.get("end") is None else [*command, "--end", str(step["end"])]
 
 
+COMMANDS = {"train": training_command, "teachers": training_command, "kv_packet": kv_packet_command, "quality": quality_command}
+
+
 def perform(node: Any, step: Mapping[str, Any], output_dir: Path) -> None:
     kept = output_dir / step["name"]
     if (kept / "complete.json").exists():
@@ -169,7 +180,7 @@ def perform(node: Any, step: Mapping[str, Any], output_dir: Path) -> None:
         directory.mkdir(parents=True)
     files = {name: fetch(spec, node.local) for name, spec in step["files"].items()}
     started = time.time()
-    command = (quality_command if step["kind"] == "quality" else training_command)(node, step, files, out, work)
+    command = COMMANDS[step["kind"]](node, step, files, out, work)
     node.run(command, {**step.get("env", {}), **{variable: str(files[name]) for variable, name in step.get("files_env", {}).items()}})
     copied = {path.name: keep(path, kept / path.name) for path in sorted(out.iterdir())}
     complete = {"step": dict(step), "elapsed_s": round(time.time() - started, 1), "files": copied, "versions": node.versions, "gpu": node.gpu}
@@ -185,7 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--step", action="append", required=True, type=json.loads)
     parser.add_argument("--local-root", default="/local_disk0/better-quality", type=Path)
     args = parser.parse_args(argv)
-    if len({step["name"] for step in args.step}) != len(args.step) or any(step["kind"] not in ("train", "teachers", "quality") for step in args.step):
+    if len({step["name"] for step in args.step}) != len(args.step) or any(step["kind"] not in COMMANDS for step in args.step):
         parser.error("steps need different names and a known kind")
     stop = args.output_dir / "STOP"
     if stop.exists():

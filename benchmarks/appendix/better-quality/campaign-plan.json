@@ -54,7 +54,12 @@
    "concurrency": 1,
    "payloads": "local disk",
    "metric": "median TTFT, full prefill over the method",
-   "interval_above": 1.0
+   "interval_above": 1.0,
+   "pooled_inputs": [
+    "hotpotqa-16384.jsonl",
+    "musique-16384.jsonl"
+   ],
+   "interval_unit": "example within input, both inputs together"
   },
   "latency_inputs_sha256": {
    "hotpotqa-8192.jsonl": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
@@ -96,7 +101,17 @@
    "positions": "the carried ones",
    "carried_if": "16,000 beats 4,000 at the same positions",
    "new_teacher_answers": "vLLM, greedy full prefill, up to 256 tokens",
-   "max_capped_fraction": 0.25
+   "max_capped_fraction": 0.25,
+   "inputs_sha256": {
+    "train-hotpotqa-added.tokens.npz": "ec9adc4ada669e25adaf29452e7182dc19469b0171fe41aacff55e14d77810b7",
+    "train-hotpotqa-added.ids.json": "20cbdf162c85a87e8a1749715ef55d4e057ea922971a6cecc831ca0e09f5e685",
+    "train-hotpotqa-16k.tokens.npz": "2b8c9746c0c6c83e63ecdb5d43702f9deb95bb897d26749789cee6afa5a8319f",
+    "train-hotpotqa-16k.ids.json": "d38a2b8b22e0c4f7af3fde0e2efc42c75d289febe9f90dad3dd3a8c6c90dba16",
+    "train-musique-added.tokens.npz": "1f64c175701c0b7ca92ccf82d343a0d9b43a7b017d6f1cff0afaee79ba35cf49",
+    "train-musique-added.ids.json": "8f7d9f256fe92bb4b72177421bc7f1a856d67f650cc2ced2631c63821e252c14",
+    "train-musique-16k.tokens.npz": "9dc02f8f3ffe9fa003d33b4f12b1227bffbd2ea699c5c6b09420f3529db89f52",
+    "train-musique-16k.ids.json": "3ce73f59d53da049b638e70dc3474769ec40980e881123cfa4e3842bb516558a"
+   }
   },
   "inputs_sha256": {
    "train-hotpotqa.tokens.npz": "3aaa2d2859f89a8f3b2fa081652c8d3924c1762fdb5f8cea514a98a8e65a18f6",
@@ -134,7 +149,13 @@
   "prompts": "Cachet's Quality v2 prompts, each document wrapped as Cachet serves it",
   "timing_pilot_example_passes": 200,
   "compared_with": "the authors' adapters",
-  "dropped_first_if_over_budget": true
+  "dropped_first_if_over_budget": true,
+  "script": "kv_packet_training.py",
+  "script_sha256": "be26a39c63174e760d206a3edb915c64ec1c2afa0b2febe6884d01acd37a3c4f",
+  "inputs_sha256": {
+   "train-hotpotqa-wrapped.npz": "c0783298777ac22d13061a256994f2065044af0bd2b9f3e5eed724b3e011c730",
+   "train-musique-wrapped.npz": "3781e0d652ef586ca983fb67552eb752f4819cea35484fae7b04ec1b14352178"
+  }
  },
  "execution": {
   "node_type": "g6e.8xlarge",

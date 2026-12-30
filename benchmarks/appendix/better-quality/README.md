@@ -35,7 +35,7 @@ paired F1 difference lies above 0.
 development example. The ratios read the same payload files, so they differ only in how much they
 recompute. "Faster than full prefill" is judged at 16K tokens with one request at a time and
 payloads on local disk: the 95% interval of full prefill's median time to first token over the
-method's must lie above 1. Latency is measured on HotpotQA at 8K, 16K, and 32K tokens and on
+method's must lie above 1, over both 16K inputs together. Latency is measured on HotpotQA at 8K, 16K, and 32K tokens and on
 MuSiQue at 16K, on the final comparison's inputs. It waits for the faster-loading phase's loader
 and the faster-recompute phase's code, because the answer depends on both. F1 does not wait.
 
@@ -57,6 +57,8 @@ teacher answers. The recipe is the authors': 8 header and 8 trailer vectors per 
 30 passes over 512 examples. We make the same 240 updates, which is 3.84 passes over 4,000. A
 timing run of 200 single-example passes comes first, because this training has not been timed here.
 It is last, and the first to be dropped if the phase runs over budget.
+[`kv_packet_training.py`](kv_packet_training.py) trains on the KV that Cachet serves: on a tiny
+Qwen3, its logits match those from Cachet's own per-document KV.
 
 Every ratio, position mode, and adapter has its own configuration digest, so no artifact of one is
 ever served as another's.
@@ -85,6 +87,6 @@ on-demand L40S nodes (`g6e.8xlarge`), at most six at once across all phases.
 | [`development_quality.py`](development_quality.py) | Serves the development examples through Cachet and scores them |
 | [`training_inputs.py`](training_inputs.py) | Builds the 16,000-example training sets on CPU |
 | [`attuner_training.py`](attuner_training.py) | Trains at local or true positions with the canary's pinned trainer, and writes new teacher answers |
+| [`kv_packet_training.py`](kv_packet_training.py) | Trains KV Packet's vectors on Cachet's prompts; the plan pins its SHA-256 |
 | [`development_job.py`](development_job.py) | The Databricks job that runs them |
-
-KV Packet's training script is added, and its SHA-256 recorded here, before that training starts.
+| [`verify_better_quality.py`](verify_better_quality.py) | Recomputes every statistic and decision from the evidence record, `better-quality.json`, which is added with the results. It was written before any score existed |
