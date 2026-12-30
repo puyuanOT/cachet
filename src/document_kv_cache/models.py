@@ -60,6 +60,9 @@ class CacheGenerationMethod(StrEnum):
     ATTUNER = "attuner"
     CACHEBLEND = "cacheblend"
     INFOFLOW_KV = "infoflow_kv"
+    INFOFLOW_KV_25 = "infoflow_kv_25"
+    INFOFLOW_KV_35 = "infoflow_kv_35"
+    INFOFLOW_KV_50 = "infoflow_kv_50"
     CUSTOM = "custom"
 
 

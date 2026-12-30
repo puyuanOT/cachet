@@ -12,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from document_kv_cache import selective_recompute as sr_contract
 from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, AdapterIdentity, method_config_digest
 from document_kv_cache.attuner import AttunerChunkGenerator
 from document_kv_cache.benchmark_handoff_derivation import VANILLA_PAYLOAD_METHODS, derive_benchmark_handoffs
@@ -371,6 +372,7 @@ def test_vllm_ops_refuse_models_they_do_not_support():
 INFOFLOW, CACHEBLEND = CacheGenerationMethod.INFOFLOW_KV, CacheGenerationMethod.CACHEBLEND
 VANILLA, ATTUNER = CacheGenerationMethod.VANILLA_PREFILL, CacheGenerationMethod.ATTUNER
 SELECTIVE = (INFOFLOW, CACHEBLEND)
+HIGHER_RATIOS = {method: ratio for method, ratio in sr_contract.INFOFLOW_KV_RATIOS.items() if method != INFOFLOW}
 BLOCK_SIZE = 16
 
 
@@ -504,8 +506,9 @@ class Served:
 
         ids = torch.tensor(self.request.prompt_token_ids[: self.tokens])
         vanilla, recomputed = (vanilla_cache(decoder, ids, self.segments) for _ in range(2))
-        if method == INFOFLOW:
-            positions, _ = infoflow(decoder, recomputed, ids, torch.tensor(self.question_ids), first_segment_tokens=self.segments[0], ratio=0.15)
+        if method in sr_contract.INFOFLOW_KV_RATIOS:
+            ratio = sr_contract.INFOFLOW_KV_RATIOS[method]
+            positions, _ = infoflow(decoder, recomputed, ids, torch.tensor(self.question_ids), first_segment_tokens=self.segments[0], ratio=ratio)
         else:
             positions = cacheblend(decoder, recomputed, ids, ratio=0.15)
         return positions, vanilla, recomputed
@@ -582,7 +585,7 @@ def test_derived_handoffs_equal_the_methods_own(tmp_path, hf_model, method):
     derived, identity = derive_benchmark_handoffs(
         vanilla.manifest, cache_method=method, output_dir=tmp_path / "derived",
         adapter_identity=_reader_adapter() if method == ATTUNER else None,
-        question_token_ids=(lambda dataset, example_id: vanilla.question_ids) if method == INFOFLOW else None,
+        question_token_ids=(lambda dataset, example_id: vanilla.question_ids) if method in sr_contract.INFOFLOW_KV_RATIOS else None,
     )
 
     (entry,) = derived.entries
@@ -606,6 +609,38 @@ def test_handoffs_are_derived_only_from_vanilla_and_with_what_the_method_needs(t
         with pytest.raises(ValueError, match=message):
             derive_benchmark_handoffs(manifest, cache_method=method, output_dir=tmp_path / "out", **options)
     assert not (tmp_path / "out").exists()
+
+
+def test_each_infoflow_ratio_is_a_method_of_its_own():
+    published = sr_contract.INFOFLOW_KV_TOKEN_SELECTORS[INFOFLOW]
+    assert published == sr_contract.INFOFLOW_KV_TOKEN_SELECTOR
+    assert sr_contract.infoflow_kv_selection(INFOFLOW) == dict(INFOFLOW_KV_SELECTION)
+    digests = {method: method_config_digest(selective_recompute_method_config(method)) for method in sr_contract.INFOFLOW_KV_RATIOS}
+    assert len(set(digests.values())) == len(digests)
+    assert len({(s.strategy_id, s.config_digest) for s in sr_contract.INFOFLOW_KV_TOKEN_SELECTORS.values()}) == len(digests)
+    for method, ratio in sr_contract.INFOFLOW_KV_RATIOS.items():
+        assert selective_recompute_method_config(method)["selection"]["ratio"] == ratio
+        assert sr_contract.infoflow_kv_method(sr_contract.INFOFLOW_KV_TOKEN_SELECTORS[method]) == method
+    with pytest.raises(ValueError, match="not one of InfoFlow KV's token selectors"):
+        sr_contract.infoflow_kv_method(sr_contract.CACHEBLEND_TOKEN_SELECTOR)
+
+
+def test_one_server_recomputes_each_ratios_own_share(tmp_path, hf_model, served_decoder):
+    methods = (INFOFLOW, *HIGHER_RATIOS)
+    requests = [Served(tmp_path / method.value, hf_model, method, first_block=3 + 40 * index) for index, method in enumerate(methods)]
+    pages = new_pages()
+    connector = provider_for(served_decoder, tmp_path)
+    counts = []
+    for method, served in zip(methods, requests, strict=True):
+        run_step(connector, pages, schedule(connector, served))
+        positions, _, expected = served.reference(served_decoder, method)
+        counts.append(len(positions))
+        assert_same_cache(served.cached(pages), expected.layers, atol=1e-4)
+    assert counts == sorted(set(counts))
+    records = recompute_records(tmp_path)
+    assert [(record["cache_method"], record["recomputed_tokens"]) for record in records] == [
+        (method.value, count) for method, count in zip(methods, counts, strict=True)
+    ]
 
 
 def test_only_infoflow_handoffs_name_the_question(tmp_path, hf_model):

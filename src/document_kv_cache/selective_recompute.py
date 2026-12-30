@@ -41,12 +41,19 @@ __all__ = [
     "CACHEBLEND_TOKEN_SELECTOR",
     "FULL_CONTEXT_RECOMPUTATION",
     "FULL_CONTEXT_RECOMPUTER",
+    "INFOFLOW_KV_RATIOS",
     "INFOFLOW_KV_SELECTION",
     "INFOFLOW_KV_TOKEN_SELECTOR",
+    "INFOFLOW_KV_TOKEN_SELECTORS",
     "SelectiveRecomputeChunkGenerator",
     "build_cacheblend_chunk_generator",
+    "build_infoflow_kv_25_chunk_generator",
+    "build_infoflow_kv_35_chunk_generator",
+    "build_infoflow_kv_50_chunk_generator",
     "build_infoflow_kv_chunk_generator",
     "builtin_operation_handlers",
+    "infoflow_kv_method",
+    "infoflow_kv_selection",
     "selection_needs_question",
     "selective_recompute_method_config",
 ]
@@ -59,6 +66,16 @@ INFOFLOW_KV_SELECTION: Mapping[str, Any] = MappingProxyType(
         "score": "question_attention_head_mean_l2",
         "scoring_layers": (22, 23, 24, 25),
         "eligible": "after_first_segment",
+    }
+)
+# InfoFlow KV with a larger share of the cached tokens recomputed. Each is a method of its own,
+# so its artifacts, requests, and results are never taken for the published 15%.
+INFOFLOW_KV_RATIOS: Mapping[CacheGenerationMethod, float] = MappingProxyType(
+    {
+        CacheGenerationMethod.INFOFLOW_KV: 0.15,
+        CacheGenerationMethod.INFOFLOW_KV_25: 0.25,
+        CacheGenerationMethod.INFOFLOW_KV_35: 0.35,
+        CacheGenerationMethod.INFOFLOW_KV_50: 0.5,
     }
 )
 CACHEBLEND_SELECTION: Mapping[str, Any] = MappingProxyType(
@@ -86,11 +103,25 @@ def _plain(config: Mapping[str, Any]) -> dict[str, Any]:
     return {key: list(value) if isinstance(value, tuple) else value for key, value in config.items()}
 
 
+def infoflow_kv_selection(method: CacheGenerationMethod | str) -> dict[str, Any]:
+    """One InfoFlow KV method's selection: the published configuration at the method's own ratio."""
+
+    return {**INFOFLOW_KV_SELECTION, "ratio": INFOFLOW_KV_RATIOS[CacheGenerationMethod(method)]}
+
+
 INFOFLOW_KV_TOKEN_SELECTOR = _descriptor("cachet.infoflow_kv.question_attention", INFOFLOW_KV_SELECTION)
+INFOFLOW_KV_TOKEN_SELECTORS: Mapping[CacheGenerationMethod, RuntimeOperationDescriptor] = MappingProxyType(
+    {
+        method: INFOFLOW_KV_TOKEN_SELECTOR
+        if method == CacheGenerationMethod.INFOFLOW_KV
+        else _descriptor(f"cachet.{method.value}.question_attention", infoflow_kv_selection(method))
+        for method in INFOFLOW_KV_RATIOS
+    }
+)
 CACHEBLEND_TOKEN_SELECTOR = _descriptor("cachet.cacheblend.key_change", CACHEBLEND_SELECTION)
 FULL_CONTEXT_RECOMPUTER = _descriptor("cachet.full_context_recompute", FULL_CONTEXT_RECOMPUTATION)
-_SELECTIONS = {
-    CacheGenerationMethod.INFOFLOW_KV: INFOFLOW_KV_SELECTION,
+_SELECTIONS: Mapping[CacheGenerationMethod, Mapping[str, Any]] = {
+    **{method: infoflow_kv_selection(method) for method in INFOFLOW_KV_RATIOS},
     CacheGenerationMethod.CACHEBLEND: CACHEBLEND_SELECTION,
 }
 
@@ -111,7 +142,16 @@ def selective_recompute_method_config(method: CacheGenerationMethod | str) -> di
 def selection_needs_question(reuse_plan: ReusePlan) -> bool:
     """Whether the plan's selector reads the question, which the request must then name."""
 
-    return reuse_plan.token_selector == INFOFLOW_KV_TOKEN_SELECTOR
+    return reuse_plan.token_selector in INFOFLOW_KV_TOKEN_SELECTORS.values()
+
+
+def infoflow_kv_method(selector: RuntimeOperationDescriptor) -> CacheGenerationMethod:
+    """The InfoFlow KV method whose token selector this is."""
+
+    for method, descriptor in INFOFLOW_KV_TOKEN_SELECTORS.items():
+        if descriptor == selector:
+            return method
+    raise ValueError(f"{selector.strategy_id!r} is not one of InfoFlow KV's token selectors")
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +169,7 @@ def builtin_operation_handlers() -> RuntimeOperationHandlerRegistry:
 
     registry = RuntimeOperationHandlerRegistry()
     for phase, descriptor, function in (
-        (RuntimeOperationPhase.TOKEN_SELECT, INFOFLOW_KV_TOKEN_SELECTOR, "handle_infoflow_selection"),
+        *((RuntimeOperationPhase.TOKEN_SELECT, selector, "handle_infoflow_selection") for selector in INFOFLOW_KV_TOKEN_SELECTORS.values()),
         (RuntimeOperationPhase.TOKEN_SELECT, CACHEBLEND_TOKEN_SELECTOR, "handle_cacheblend_selection"),
         (RuntimeOperationPhase.TOKEN_RECOMPUTE, FULL_CONTEXT_RECOMPUTER, "handle_recomputation"),
     ):
@@ -181,6 +221,24 @@ def build_infoflow_kv_chunk_generator() -> SelectiveRecomputeChunkGenerator:
     """Build the InfoFlow KV generator from the ``CACHET_TRANSFORMERS_*`` variables, as for Vanilla KV."""
 
     return _build(CacheGenerationMethod.INFOFLOW_KV)
+
+
+def build_infoflow_kv_25_chunk_generator() -> SelectiveRecomputeChunkGenerator:
+    """InfoFlow KV's generator for artifacts whose requests recompute 25% of the cached tokens."""
+
+    return _build(CacheGenerationMethod.INFOFLOW_KV_25)
+
+
+def build_infoflow_kv_35_chunk_generator() -> SelectiveRecomputeChunkGenerator:
+    """InfoFlow KV's generator for artifacts whose requests recompute 35% of the cached tokens."""
+
+    return _build(CacheGenerationMethod.INFOFLOW_KV_35)
+
+
+def build_infoflow_kv_50_chunk_generator() -> SelectiveRecomputeChunkGenerator:
+    """InfoFlow KV's generator for artifacts whose requests recompute 50% of the cached tokens."""
+
+    return _build(CacheGenerationMethod.INFOFLOW_KV_50)
 
 
 def build_cacheblend_chunk_generator() -> SelectiveRecomputeChunkGenerator:

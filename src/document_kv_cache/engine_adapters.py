@@ -44,7 +44,7 @@ from document_kv_cache.reuse_contract import (
 from document_kv_cache.selective_recompute import (
     CACHEBLEND_TOKEN_SELECTOR,
     FULL_CONTEXT_RECOMPUTER,
-    INFOFLOW_KV_TOKEN_SELECTOR,
+    INFOFLOW_KV_TOKEN_SELECTORS,
     builtin_operation_handlers,
 )
 from document_kv_cache.storage import local_path
@@ -1104,7 +1104,7 @@ def vllm_adapter_spec() -> EngineAdapterSpec:
         supported_runtime_operations=tuple(
             RuntimeOperationSupport(phase=phase, strategy_id=descriptor.strategy_id, version=descriptor.version)
             for phase, descriptor in (
-                (RuntimeOperationPhase.TOKEN_SELECT, INFOFLOW_KV_TOKEN_SELECTOR),
+                *((RuntimeOperationPhase.TOKEN_SELECT, selector) for selector in INFOFLOW_KV_TOKEN_SELECTORS.values()),
                 (RuntimeOperationPhase.TOKEN_SELECT, CACHEBLEND_TOKEN_SELECTOR),
                 (RuntimeOperationPhase.TOKEN_RECOMPUTE, FULL_CONTEXT_RECOMPUTER),
             )

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- InfoFlow KV can recompute a larger share of the cached tokens: `infoflow_kv_25`,
+  `infoflow_kv_35`, and `infoflow_kv_50` are methods of their own beside the published 15%
+  (`infoflow_kv`), whose identity and artifacts are unchanged. None is validated yet.
 - InfoFlow KV (arXiv 2603.05353) and CacheBlend (arXiv 2405.16444) are runnable
   methods for vLLM; see `docs/infoflow-kv.md`. Both store Vanilla KV's bytes and,
   per request, recompute 15% of the cached tokens with full context, overwriting
