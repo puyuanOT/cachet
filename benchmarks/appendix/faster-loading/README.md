@@ -1,6 +1,6 @@
 # Faster Loading Of Stored KV Payloads
 
-Status: **loader comparison done; host-memory runs and 8-bit quality pending.** What is measured, the rules, and the budget
+Status: **loader comparison and host-memory runs done; 8-bit quality pending.** What is measured, the rules, and the budget
 were fixed before any run. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
@@ -132,6 +132,28 @@ benchmark's own checks:
 
 Both jobs ran the same four loaders, so each interval resamples two jobs. It covers differences
 between these two nodes and inputs, not between nodes in general.
+
+## What Host Memory Does For Every Method
+
+Median TTFT at 16K tokens in seconds, with payloads already in host memory and today's loader, over all
+four 16K inputs. Below each time is how many times faster it is than full prefill, with its 95%
+interval. All 48 benchmark cells met the release benchmark's own checks:
+
+| Concurrency | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.14 | 0.38 | 0.38 | 0.37 | 0.82 |
+| | | 2.98 [2.94, 3.07] | 2.97 [2.88, 3.02] | 3.09 [3.04, 3.12] | 1.39 [1.37, 1.41] |
+| 2 | 1.45 | 0.69 | 0.70 | 0.69 | 1.59 |
+| | | 2.11 [1.90, 2.44] | 2.08 [1.88, 2.42] | 2.09 [1.89, 2.42] | 0.91 [0.82, 1.05] |
+| 4 | 1.82 | 1.30 | 1.31 | 1.30 | 3.06 |
+| | | 1.41 [1.38, 1.44] | 1.40 [1.38, 1.42] | 1.40 [1.37, 1.44] | 0.60 [0.59, 0.60] |
+
+- **Vanilla KV, KV Packet, and Attuner are faster than full prefill at every concurrency.** From disk, in
+  the final comparison, they were about even with it at concurrency 2 and half as fast at 4. The
+  three stay within 5% of each other.
+- **InfoFlow KV gains too, but recomputation now dominates.** It takes 0.44 s more than Vanilla KV for
+  one request, and the cost grows with concurrency: at 4 it is still slower than full prefill. Faster
+  loading cannot fix that; the faster-recompute phase has to.
 
 ## Amendments Before Any Serving Run (2026-12-23)
 
