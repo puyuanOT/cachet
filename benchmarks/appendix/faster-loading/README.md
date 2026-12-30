@@ -148,9 +148,12 @@ The rules are unchanged. The profile and the code settled what steps 2 and 3 run
   of memory: vLLM's share, the generator preparing the next batch, and a 4.5 GB payload staged
   for its load no longer fit together. Its HotpotQA runs (Vanilla KV and InfoFlow KV, and
   Attuner) and its MuSiQue run (KV Packet) are complete. No quality difference had been read.
-  Jobs already running were left to finish, and nothing new was started. Prepared for a rerun,
-  if approved: a smaller share for vLLM, no preparation while serving, and the longest prompts
-  first.
+  Jobs already running were left to finish, and nothing new was started. The second quality job
+  then finished its MuSiQue runs (Vanilla KV and InfoFlow KV, and Attuner) and its HotpotQA run
+  (KV Packet), and ran out of memory on its NIAH run in the same way.
+- **On 2026-12-30 the user approved one more rerun of the two NIAH runs,** still before any quality
+  difference had been read. vLLM gets 0.38 of the GPU instead of 0.5, a batch is prepared only
+  after the one before it is served, and each job serves its two longest prompts first.
 - **What int8 adds to a prompt's KV is less than bf16's own rounding.** In that check, quantizing
   a prompt's KV changed its keys by 0.5% and its values by 1.8%, while running the same bf16
   forward pass twice on the CPU changed them by 1.9% and 6.0%.
