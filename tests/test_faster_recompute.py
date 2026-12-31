@@ -113,6 +113,17 @@ def test_the_profile_times_the_whole_and_each_stage(profile):
     assert summary["authors_whole_s"] == 0.4 and set(summary["ours_whole_s"]) == set(profile.LEADS)
 
 
+def test_the_readme_quotes_the_profile(profile):
+    record = json.loads((EVIDENCE_DIR / "recompute-profile.json").read_text(encoding="utf-8"))
+    assert record["inputs_sha256"] == PLAN["profile"]["contexts_sha256"] and record["repeats"] == PLAN["profile"]["repeats"]
+    assert profile.summarize(record) == record["summary"]
+    readme, summary = (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8"), record["summary"]
+    today = summary["ours_whole_s"]["today"]
+    assert f"| Cachet today | {today:.3f} |" in readme
+    for label, seconds in (("FlashInfer's attention", summary["ours_whole_s"]["flashinfer"]), ("Both", summary["ours_whole_s"]["both"]), ("The authors' code", summary["authors_whole_s"])):
+        assert f"| {label} | {seconds:.3f} | {1 - seconds / today:.0%} less |" in readme
+
+
 def test_the_readme_states_the_plans_rules():
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
     rule, budget = PLAN["acceptance_rule"], PLAN["budget"]

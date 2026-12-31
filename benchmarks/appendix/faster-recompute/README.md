@@ -1,7 +1,8 @@
 # Faster Recomputation For InfoFlow KV
 
-Status: **pre-registered; runs pending.** This file fixes what is measured, the rules, and
-the budget before any run. Results are added below them without changing any of them.
+Status: **profile done; the leads it was to choose from gain too little, so the next step waits for
+a decision.** What is measured, the rules, and the budget were fixed before any run. Results are
+added below them without changing any of them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -46,7 +47,39 @@ The faster code is accepted only if all of these hold:
 above. Cachet stays at the handoff boundary: no scheduler, decode loop, or block manager is
 added. Every result is published whatever it shows.
 
+## What The Profile Shows
+
+Median seconds to choose and recompute 15% of ten 16K contexts (about 2,460 tokens each), three times
+each, on one L40S. Every time waits for the GPU at both ends:
+
+| | Whole | Against today |
+| --- | ---: | ---: |
+| Cachet today | 0.450 | |
+| Reading a layer as one slice | 0.451 | 0% |
+| FlashInfer's attention | 0.415 | 8% less |
+| Both | 0.414 | 8% less |
+| The authors' code | 0.342 | 24% less |
+
+- **The two leads gain 8% together, not the 20% the stop rule asks for,** and miss 0.30 s. The third
+  lead, starting before the load ends, hides load time but does not shorten this measure.
+- **Attention is two thirds of the time:** 0.31 s of today's 0.45 s. Repeated KV heads and dense masks,
+  which FlashInfer avoids, cost little of it. Reading vLLM's pages takes 0.014 s in all.
+- **The authors do the same work in 24% less time on the same GPU,** so time is there to gain, but not
+  where these leads looked.
+- **Two costs were not on the list.** Both codes split the rows in two or three chunks, and each chunk
+  attends to every key up to its last row; with eight chunks about a quarter of that work would go. And
+  Cachet computes each layer's rotary factors again, 0.034 s in all, though they are the same for every
+  layer. If attention time follows the work, both together would give about 0.32 s. That is an estimate,
+  not a measurement.
+- **FlashInfer's rounding moves a few choices.** On these random pages it chose 2,417 of today's 2,472
+  tokens for the first context. The rule asks for exactly the same tokens, so scoring would have to stay
+  on today's attention, which takes little time, with FlashInfer in the recomputation only.
+
+[`recompute-profile.json`](recompute-profile.json) holds every timed run.
+
 ## Run Notes
+
+- **AWS had no node** for the first attempt of the profile's rerun. Its 0.31 GPU-hours count.
 
 - **The profile's first job (2026-12-31) failed in Cachet's half, before any time was recorded.** The
   FlashInfer lead packed its mask and passed it as `custom_mask`, which FlashInfer packs again, so the
