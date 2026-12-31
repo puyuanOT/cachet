@@ -1103,6 +1103,16 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/paper-parity/score_paper_answers.py",
         "appendix/paper-parity/serve_paper_prompts.py",
         "appendix/paper-parity/verify_paper_parity.py",
+        "appendix/faster-loading/README.md",
+        "appendix/faster-loading/campaign-plan.json",
+        "appendix/faster-loading/development_inputs.py",
+        "appendix/faster-loading/faster-loading.json",
+        "appendix/faster-loading/int8_job.py",
+        "appendix/faster-loading/int8_quality.py",
+        "appendix/faster-loading/loader-profile.json",
+        "appendix/faster-loading/loader_passes.py",
+        "appendix/faster-loading/loader_profile.py",
+        "appendix/faster-loading/verify_faster_loading.py",
         "appendix/final-method-comparison/README.md",
         "appendix/final-method-comparison/campaign-plan.json",
         "appendix/final-method-comparison/comparison_runner.py",
@@ -1146,6 +1156,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-quality-v2-canary",
         "appendix/attuner-vllm-canary",
         "appendix/better-quality",
+        "appendix/faster-loading",
         "appendix/final-method-comparison",
         "appendix/paper-parity",
         "appendix/infoflow-kv-upstream-reproduction",
@@ -1765,7 +1776,7 @@ def test_poetry_lockfile_tracks_direct_runtime_pins():
 
     assert lock["extras"] == {
         "databricks": ["databricks-sdk"],
-        "test": ["pytest"],
+        "test": ["blake3", "pytest"],
     }
 
 

@@ -3,7 +3,7 @@
 This appendix holds four sealed result folders, four latency results folders,
 one cold-load probe, four KV Packet canary folders, one Attuner reproduction, two
 Attuner canaries, one InfoFlow KV reproduction, one InfoFlow KV canary, the
-final method comparison, one paper-parity study, and one quality study:
+final method comparison, one paper-parity study, one quality study, and one loader study:
 
 | Folder | Contents |
 | --- | --- |
@@ -28,6 +28,7 @@ final method comparison, one paper-parity study, and one quality study:
 | [`final-method-comparison/`](final-method-comparison/) | The final comparison of full prefill, Vanilla KV, KV Packet, Attuner, InfoFlow KV, and CacheBlend on vLLM 0.30.0: `quality.json`, every Quality v2 example in every arm; `latency.json`, 8K, 16K, and 32K prompts on an L40S; `quality-v2-report-infoflow-kv.json`, InfoFlow KV's sealed report; and their verifier. No cache method matches full prefill on HotpotQA or MuSiQue; Attuner, InfoFlow KV, and KV Packet close 43% to 60% of Vanilla KV's gap, and InfoFlow KV and CacheBlend cost 32% to 75% more TTFT than Vanilla KV. |
 | [`better-quality/`](better-quality/) | Higher recompute ratios for InfoFlow KV, local positions and more training data for Attuner, and KV Packet retrained on Cachet's prompts, chosen on development examples outside Quality v2's test sets. With its campaign plan, training-data builder, trainers, evaluation harness, and verifier; runs in progress. |
 | [`paper-parity/`](paper-parity/) | KV Packet, InfoFlow KV, and Attuner served by Cachet on their papers' own benchmarks and compared example by example with the authors' code, Attuner's retraining on Qwen3-4B, and one-factor tests of why InfoFlow KV gains less on Quality v2. All three methods match their authors' code within the registered margins. InfoFlow KV gains less on Quality v2 because its prompts hold many small documents. `paper-parity.json` with its verifier, pre-registration, scripts, and campaign plan. It is not sealed. |
+| [`faster-loading/`](faster-loading/) | Where the loader's time goes, and which changes to it make every cache method's first token faster. `faster-loading.json`: BLAKE3 chunk digests and 8-bit payloads pass their rules. Together they make Vanilla KV's first token 1.4 to 2.7 times faster at 16K tokens, and 8-bit payloads cost no method more than 0.0034 on either quality set. From host memory, Vanilla KV, KV Packet, and Attuner are 1.4 to 3.1 times faster than full prefill at 16K tokens. With its campaign plan, profile, and verifier. |
 
 The campaign folder is valid only when it contains exactly the canonical
 `README.md`, `campaign-report.json`, and `benchmark-publication-gate.json`, the
