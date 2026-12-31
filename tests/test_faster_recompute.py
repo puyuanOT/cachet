@@ -31,11 +31,22 @@ def profile():
     return module
 
 
-def kernel(query, key, value, *, custom_mask, causal, kv_layout):
-    """FlashInfer's documented contract: ``[tokens, heads, head_dim]``, grouped KV heads, and a little-endian packed mask."""
+def pack(bits):
+    """``flashinfer.quantization.packbits`` with little-endian bit order."""
 
-    assert causal is False and kv_layout == "NHD" and custom_mask.dtype == torch.uint8 and custom_mask.dim() == 1
-    bits = (custom_mask[:, None] >> torch.arange(8, dtype=torch.uint8)) & 1
+    flat = bits.flatten().bool()
+    padded = torch.nn.functional.pad(flat, (0, -len(flat) % 8)).view(-1, 8).to(torch.uint8)
+    return (padded << torch.arange(8, dtype=torch.uint8)).sum(dim=1, dtype=torch.uint8)
+
+
+def kernel(query, key, value, *, custom_mask=None, packed_custom_mask=None, causal, kv_layout):
+    """``flashinfer.single_prefill_with_kv_cache`` 0.6.18: ``[tokens, heads, head_dim]``, grouped KV heads, and a mask it packs itself unless it is given packed."""
+
+    assert causal is False and kv_layout == "NHD"
+    packed = pack(custom_mask) if packed_custom_mask is None else packed_custom_mask
+    # The GPU kernel does not check this: it reads past the end of a shorter mask.
+    assert packed.dtype == torch.uint8 and packed.shape == (-(-len(query) * len(key) // 8),)
+    bits = (packed[:, None] >> torch.arange(8, dtype=torch.uint8)) & 1
     mask = bits.flatten()[: len(query) * len(key)].view(len(query), len(key)).bool()
     groups = query.shape[1] // key.shape[1]
     keys, values = (part.transpose(0, 1).repeat_interleave(groups, dim=0) for part in (key, value))
@@ -77,6 +88,18 @@ def test_a_second_context_never_reuses_the_first_ones_mask(profile):
     keys, values = torch.randn(2, 20, 2, 8, dtype=torch.float64)
     for positions in (torch.tensor([2, 5, 9]), torch.tensor([4, 11, 19])):
         assert torch.allclose(attend(rows, keys, values, positions), sr.cached_attention(rows, keys, values, positions), atol=1e-12)
+
+
+def test_the_profile_compares_each_lead_with_todays_code_first(profile, monkeypatch):
+    options = {"device": torch.device("cpu"), "dtype": torch.float64, "kv_heads": KV_HEADS, "head_dim": HEAD_DIM, "scoring_layers": SCORING}
+    agrees = profile.agreement(TinyDecoder(), [CONTEXT], kernel=kernel, **options)
+    assert set(agrees) == set(profile.LEADS) and all(cell["same_tokens"] == cell["tokens"] == 12 and cell["kv_relative_error"] < 1e-9 for cell in agrees.values())
+
+    def ignores_its_mask(query, key, value, *, packed_custom_mask, causal, kv_layout):
+        return kernel(query, key, value, packed_custom_mask=torch.full_like(packed_custom_mask, 255), causal=causal, kv_layout=kv_layout)
+
+    wrong = profile.agreement(TinyDecoder(), [CONTEXT], kernel=ignores_its_mask, **options)
+    assert wrong["flashinfer"]["kv_relative_error"] > 1e-3 and wrong["slice_read"]["kv_relative_error"] < 1e-9
 
 
 def test_the_profile_times_the_whole_and_each_stage(profile):

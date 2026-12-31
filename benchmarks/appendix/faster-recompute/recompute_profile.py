@@ -96,7 +96,7 @@ def flashinfer_attention(kernel: Callable[..., Any]) -> Callable[..., Any]:
 
     def attend(query: Any, key: Any, value: Any, query_positions: Any) -> Any:
         return torch.cat([
-            kernel(query[start:end].contiguous(), key[:visible].contiguous(), value[:visible].contiguous(), custom_mask=mask, causal=False, kv_layout="NHD").flatten(1)
+            kernel(query[start:end].contiguous(), key[:visible].contiguous(), value[:visible].contiguous(), packed_custom_mask=mask, causal=False, kv_layout="NHD").flatten(1)
             for start, end, visible, mask in packed(query_positions)
         ])
 
@@ -182,6 +182,34 @@ def recompute(ops: Any, pages: Sequence[Any], slots: Any, context: dict[str, Any
     return selection
 
 
+def agreement(ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtype: Any, kv_heads: int, head_dim: int, kernel: Callable[..., Any] | None, scoring_layers: Sequence[int] = SCORING_LAYERS) -> dict[str, Any]:
+    """Each lead against today's code on the first context, from the same pages: tokens chosen by both, and the relative error of the KV written."""
+
+    import torch
+
+    context, results = contexts[0], {}
+    tokens = sum(map(len, context["segments"])) // BLOCK_SIZE * BLOCK_SIZE
+    slots = torch.arange(BLOCK_SIZE, BLOCK_SIZE + tokens, device=device)
+    for lead, parts in LEADS.items():
+        if kernel is None and "attention" in parts:
+            continue
+        generator = torch.Generator(device=device).manual_seed(0)
+        pages = [torch.randn((tokens // BLOCK_SIZE + 1, kv_heads, BLOCK_SIZE, 2 * head_dim), dtype=dtype, device=device, generator=generator) for _ in range(ops.num_layers)]
+        with applied(parts, kernel):
+            selection = recompute(ops, pages, slots, context, device, scoring_layers)
+        results[lead] = set(selection.positions.tolist()), [page.float().cpu() for page in pages]
+        del pages
+    chosen, written = results["today"]
+    size = sum(float(page.square().sum()) for page in written)
+    return {
+        lead: {
+            "same_tokens": len(chosen & mine), "tokens": len(chosen),
+            "kv_relative_error": (sum(float((a - b).square().sum()) for a, b in zip(pages, written, strict=True)) / size) ** 0.5,
+        }
+        for lead, (mine, pages) in results.items()
+    }
+
+
 def measure_ours(
     ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtype: Any, kv_heads: int, head_dim: int, kernel: Callable[..., Any] | None,
     synchronize: Callable[[], None], repeats: int, scoring_layers: Sequence[int] = SCORING_LAYERS,
@@ -223,12 +251,13 @@ def ours(args: argparse.Namespace) -> dict[str, Any]:
 
     llm = LLM(model=MODEL, revision=REVISION, tokenizer_revision=REVISION, dtype="bfloat16", max_model_len=4096, enforce_eager=True, gpu_memory_utilization=0.4)
     config, device = loaded_vllm_model().config, torch.device("cuda", 0)
-    rows = measure_ours(
-        VLLMQwen3Ops(loaded_vllm_model()), read_contexts(args.inputs), device=device, dtype=torch.bfloat16, kv_heads=config.num_key_value_heads, head_dim=config.head_dim,
-        kernel=flashinfer.single_prefill_with_kv_cache, synchronize=lambda: torch.cuda.synchronize(device), repeats=args.repeats,
-    )
+    ops, contexts = VLLMQwen3Ops(loaded_vllm_model()), read_contexts(args.inputs)
+    shared = {"device": device, "dtype": torch.bfloat16, "kv_heads": config.num_key_value_heads, "head_dim": config.head_dim, "kernel": flashinfer.single_prefill_with_kv_cache}
+    agrees = agreement(ops, contexts, **shared)
+    print("agreement with today's code:", json.dumps(agrees), flush=True)
+    rows = measure_ours(ops, contexts, **shared, synchronize=lambda: torch.cuda.synchronize(device), repeats=args.repeats)
     del llm
-    return {"rows": rows, "torch": torch.__version__, "flashinfer": flashinfer.__version__}
+    return {"rows": rows, "agreement": agrees, "torch": torch.__version__, "flashinfer": flashinfer.__version__}
 
 
 def authors(args: argparse.Namespace) -> dict[str, Any]:

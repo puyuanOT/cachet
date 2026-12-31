@@ -46,6 +46,15 @@ The faster code is accepted only if all of these hold:
 above. Cachet stays at the handoff boundary: no scheduler, decode loop, or block manager is
 added. Every result is published whatever it shows.
 
+## Run Notes
+
+- **The profile's first job (2026-12-31) failed in Cachet's half, before any time was recorded.** The
+  FlashInfer lead packed its mask and passed it as `custom_mask`, which FlashInfer packs again, so the
+  GPU kernel read past the mask's end. The tests' stand-in kernel had copied the same misreading. The
+  lead now uses `packed_custom_mask`, the stand-in follows FlashInfer's source and checks the mask's
+  length, and the job first compares each lead's tokens and KV with today's code on the GPU. It is
+  rerun once, as the rules allow. The failed attempt and its stopped retry used 0.39 GPU-hours.
+
 ## Execution
 
 - **Nodes.** On-demand `g6e.8xlarge` (one L40S) for timing and `g6.8xlarge` (one L4) for the
