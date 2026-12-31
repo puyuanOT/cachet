@@ -1,6 +1,6 @@
 # Better Quality From InfoFlow KV, Attuner, And KV Packet
 
-Status: **running; InfoFlow KV's development scores are in.** What is tried, the rules, and the budget
+Status: **running; InfoFlow KV's development scores are in, and Attuner keeps true positions.** What is tried, the rules, and the budget
 were fixed here before any GPU job. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
@@ -85,6 +85,11 @@ Development scores of InfoFlow KV's ratios over the 2,000 examples, all served f
 
 Every higher ratio beats 15%: by 0.050 [0.037, 0.062], 0.082 [0.068, 0.096], and 0.110 [0.094, 0.126]. None
 reaches full prefill; 50% is 0.025 [0.013, 0.037] below it. Which one goes on waits for the latency curve.
+
+**Attuner keeps true positions.** Trained on the same 4,000 examples per dataset, local positions score F1
+0.588 on HotpotQA and 0.166 on MuSiQue, against 0.597 and 0.161 at true positions. The difference over
+all 2,000 is −0.002 [−0.013, +0.009], so local does not beat true. Change 3 therefore trains at true
+positions, and its adapters need no new injection mode.
 
 ## Run Notes
 
