@@ -1,6 +1,6 @@
 # Better Quality From InfoFlow KV, Attuner, And KV Packet
 
-Status: **running; InfoFlow KV's development scores are in, and Attuner keeps true positions.** What is tried, the rules, and the budget
+Status: **every development score is in; InfoFlow KV's latency curve is left.** What is tried, the rules, and the budget
 were fixed here before any GPU job. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
@@ -90,6 +90,29 @@ reaches full prefill; 50% is 0.025 [0.013, 0.037] below it. Which one goes on wa
 0.588 on HotpotQA and 0.166 on MuSiQue, against 0.597 and 0.161 at true positions. The difference over
 all 2,000 is −0.002 [−0.013, +0.009], so local does not beat true. Change 3 therefore trains at true
 positions, and its adapters need no new injection mode.
+
+**Attuner goes on with 16,000 examples per dataset, and KV Packet with the retrained adapters.** Each
+beats the version it replaces:
+
+| | HotpotQA F1 | MuSiQue F1 | F1, all | Against the version before |
+| --- | ---: | ---: | ---: | ---: |
+| Attuner, 4,000 examples | 0.597 | 0.161 | 0.379 | |
+| Attuner, 16,000 examples | 0.633 | 0.200 | 0.417 | +0.038 [+0.024, +0.052] |
+| KV Packet, the authors' adapters | 0.506 | 0.163 | 0.335 | |
+| KV Packet, retrained | 0.557 | 0.152 | 0.354 | +0.020 [+0.005, +0.034] |
+
+- **Attuner gains on both datasets.** Four times the data came with four times the optimizer steps, so
+  this does not say which of the two helps.
+- **KV Packet gains on HotpotQA only.** MuSiQue's −0.011 [−0.027, +0.004] is not clearly a loss. The rule
+  is over both datasets, so both retrained adapters go on.
+
+Three comparisons the plan does not register, for context, over all 2,000 examples:
+
+- **At equal training data Attuner leads KV Packet** by 0.025 [0.008, 0.042]. That is the comparison the
+  retraining was for.
+- Attuner on 16,000 examples beats InfoFlow KV at 15% by 0.039 [0.019, 0.059], and is about level with it at
+  25% (−0.010 [−0.030, +0.009]).
+- It is still 0.095 [0.076, 0.114] below full prefill.
 
 ## Run Notes
 
