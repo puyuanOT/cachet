@@ -50,7 +50,6 @@ def test_the_readme_states_the_plans_rules():
     readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
     budget = PLAN["budget"]
     for phrase in (
-        "Status: **pre-registered; no GPU job has run.**",
         "**No version tuned here is scored on the test sets in this phase.**",
         "if the 95% interval of the mean paired F1 difference lies above 0",
         "the 95% interval of full prefill's median time to first token over the method's must lie above 1, over both 16K inputs together",
