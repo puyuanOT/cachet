@@ -13,12 +13,14 @@
   (`EngineReadyRequest.hashed_payload`), the generator computes the next chunk while
   the last one is written (`DocumentKVWorkflow.generate_cache(generate_ahead=True)`),
   and handoffs are written on four threads.
-- Cold loads can verify payload chunks with BLAKE3 instead of SHA-256:
-  `cachet-benchmark-handoff-bundles --payload-chunk-digest blake3`, or
-  `--release-chunk-digest blake3` for the vLLM release benchmark. The handoff's
+- New vLLM handoffs with payload chunk checksums use BLAKE3 chunk digests by default,
+  which `parallel` and `layerwise` loads check faster than SHA-256. The handoff's
   `payload_chunk_checksum` gains `chunk_digest`, and its sidecar uses schema
-  `cachet.cold_load_sidecar.v3`. SHA-256 stays the default, and its handoffs and
-  sidecars are unchanged. BLAKE3 needs the `blake3` package, which vLLM installs.
+  `cachet.cold_load_sidecar.v3`; earlier Cachet versions refuse both. Making and loading
+  them needs the `blake3` package, which vLLM installs. `--payload-chunk-digest sha256`
+  (`cachet-benchmark-handoff-bundles`) and `--release-chunk-digest sha256` (the vLLM
+  release benchmark) keep SHA-256, whose handoffs and sidecars are unchanged. Existing
+  SHA-256 payloads load as before.
 - InfoFlow KV (arXiv 2603.05353) and CacheBlend (arXiv 2405.16444) are runnable
   methods for vLLM; see `docs/infoflow-kv.md`. Both store Vanilla KV's bytes and,
   per request, recompute 15% of the cached tokens with full context, overwriting

@@ -148,7 +148,7 @@ def chunk_hasher(chunk_digest: str) -> Callable[..., Any]:
     try:
         blake3: Callable[..., Any] = importlib.import_module("blake3").blake3
     except ImportError as exc:
-        raise RuntimeError("blake3 chunk digests need the blake3 package, which vLLM installs") from exc
+        raise RuntimeError("blake3 chunk digests need the blake3 package, which vLLM installs; install it, or make handoffs with sha256 digests") from exc
     return blake3
 
 

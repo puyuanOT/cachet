@@ -30,6 +30,7 @@ __all__ = [
     "KVLayout",
     "KVSegment",
     "KVCacheHandle",
+    "DEFAULT_PAYLOAD_CHUNK_DIGEST",
     "PAYLOAD_CHUNK_DIGESTS",
     "SCALED_INT8_DTYPE",
     "PayloadChunkChecksum",
@@ -397,6 +398,8 @@ class KVSegment:
 
 
 PAYLOAD_CHUNK_DIGESTS = ("sha256", "blake3")
+# What new handoffs use. A stored record that names no digest was made with SHA-256.
+DEFAULT_PAYLOAD_CHUNK_DIGEST = "blake3"
 _PAYLOAD_CHUNK_CHECKSUM_KEYS = frozenset({"token_chunk_tokens", "layer_chunk_tokens", "sha256"})
 _PAYLOAD_CHUNK_DIGESTS_DOMAIN = b"cachet.payload_chunk_digests.v1\x00"
 

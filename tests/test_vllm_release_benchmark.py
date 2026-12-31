@@ -347,7 +347,7 @@ def _metadata() -> dict[str, object]:
     }
 
 
-def _stub_cold_load_block(env: dict[str, str], chunk_digest: str = "sha256") -> dict | None:
+def _stub_cold_load_block(env: dict[str, str], chunk_digest: str) -> dict | None:
     """The cold_load block the provider records for each load under ``env``."""
 
     strategy = env[COLD_LOAD_STRATEGY_ENV]
@@ -878,10 +878,7 @@ def test_release_runs_and_gates_one_byte_payloads_with_blake3_digests(tmp_path, 
     table = tmp_path / "table.f32"
     table.write_bytes(struct.pack("<f", 0.5) * (36 * 2 * 8 * 128))
     digest = hashlib.sha256(table.read_bytes()).hexdigest()
-    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path, chunk_digest="blake3", kv_scale_table=str(table), kv_scale_table_sha256=digest)
-    # BLAKE3 is not a test dependency; the commands find this stand-in beside the test's generator.
-    (tmp_path / "blake3.py").write_text("from hashlib import sha3_256 as blake3\n", encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", f"{tmp_path}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+    config, servers, _budget_checks = _patch_release_runtime(monkeypatch, tmp_path, kv_scale_table=str(table), kv_scale_table_sha256=digest)
     metadata = _metadata()
     results = run_vllm_release_benchmark(config, metadata)
 
@@ -915,7 +912,7 @@ def test_release_benchmark_fails_when_a_cache_load_falls_back_from_the_declared_
         telemetry = config.release_telemetry_path(CACHE_REUSE_ARM)
         telemetry.parent.mkdir(parents=True, exist_ok=True)
         loads = (
-            {"request_id": "cmpl-a-0", "cold_load": {"strategy": "layerwise", "readers": 8}},
+            {"request_id": "cmpl-a-0", "cold_load": {"strategy": "layerwise", "readers": 8, "chunk_digest": "blake3"}},
             {"request_id": "cmpl-b-0", "cold_load": {"strategy": "serial", "configured_strategy": "layerwise"}},
         )
         telemetry.write_text(
@@ -1541,7 +1538,8 @@ def test_release_cold_load_strategy_sets_the_plan_server_and_metadata(
     }
     metadata = release.to_metadata()
     assert (metadata["cold_load_strategy"], metadata["cold_load_readers"]) == (strategy, effective_readers)
-    assert plan_config.benchmark_handoff_payload_chunk_digest == "sha256" and "chunk_digest" not in metadata
+    assert plan_config.benchmark_handoff_payload_chunk_digest == "blake3"
+    assert metadata.get("chunk_digest") == (None if sidecars is None else "blake3")
 
 
 def test_release_scale_table_makes_every_side_use_one_byte_kv(tmp_path):
@@ -1562,8 +1560,9 @@ def test_release_scale_table_makes_every_side_use_one_byte_kv(tmp_path):
     assert further.handoff_layout == release.handoff_layout and further.handoff_layout.bytes_per_token * 2 == 147456
 
 
-def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp_path):
-    config = _release_config(tmp_path, chunk_digest="blake3")
+@pytest.mark.parametrize(("digest", "named", "other"), (("blake3", {"chunk_digest": "blake3"}, {}), ("sha256", {}, {"chunk_digest": "blake3"})))
+def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp_path, digest, named, other):
+    config = _release_config(tmp_path, chunk_digest=digest)
     release = config.release_benchmark
     plan_config = build_release_benchmark_plan_config(
         config, engine_version="0.30.0", generator_version="5.24.0", package_revisions=("vllm=0.30.0",), hardware_fingerprint="nvidia:NVIDIA L4",
@@ -1571,15 +1570,16 @@ def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp
     )
     plan = build_v1_benchmark_plan(plan_config)
     generate = [command for command in plan.commands if command.name.startswith("generate-")]
-    assert generate and all(command.argv[command.argv.index("--payload-chunk-digest") + 1] == "blake3" for command in generate)
-    assert release.to_metadata()["chunk_digest"] == "blake3"
+    assert generate and all(command.argv[command.argv.index("--payload-chunk-digest") + 1] == digest for command in generate)
+    # Like a stored handoff, metadata that names no digest means SHA-256.
+    assert release.to_metadata().get("chunk_digest", "sha256") == digest
 
     telemetry = tmp_path / "telemetry.jsonl"
     telemetry.write_text("".join(
-        json.dumps({"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "success": True, "request_id": name, "cold_load": {"strategy": "layerwise", "readers": 8, **digest}}) + "\n"
-        for name, digest in (("ok", {"chunk_digest": "blake3"}), ("older", {}))
+        json.dumps({"record_type": VLLM_NATIVE_PROVIDER_LOAD_RECORD_TYPE, "success": True, "request_id": name, "cold_load": {"strategy": "layerwise", "readers": 8, **block}}) + "\n"
+        for name, block in (("ok", named), ("other", other))
     ), encoding="utf-8")
-    assert release_cold_load_strategy_issues(release, telemetry) == ["older verified sha256 chunk digests"]
+    assert release_cold_load_strategy_issues(release, telemetry) == [f"other verified {other.get('chunk_digest', 'sha256')} chunk digests"]
 
 
 @pytest.mark.parametrize(
@@ -1593,7 +1593,7 @@ def test_release_chunk_digest_reaches_the_handoff_command_and_the_load_check(tmp
         ({"chunk_digest": "md5"}, "chunk digest must be one of sha256, blake3"),
         ({"kv_scale_table": "/t.f32"}, "kv_scale_table and kv_scale_table_sha256 go together"),
         ({"kv_scale_table": "/t.f32", "kv_scale_table_sha256": "x"}, "kv_scale_table_sha256 must be a SHA-256"),
-        ({"cold_load_strategy": "serial", "chunk_digest": "blake3"}, "applies only to the parallel and layerwise"),
+        ({"cold_load_strategy": "serial", "chunk_digest": "sha256"}, "applies only to the parallel and layerwise"),
     ),
 )
 def test_release_config_validates_the_cold_load_strategy(tmp_path, options, message):
@@ -1619,7 +1619,7 @@ def test_release_cold_load_strategy_issues_name_each_load_that_did_not_use_it(tm
         )
 
     write_loads(
-        {"request_id": "ok", "cold_load": {"strategy": "layerwise", "readers": 8}},
+        {"request_id": "ok", "cold_load": {"strategy": "layerwise", "readers": 8, "chunk_digest": "blake3"}},
         {"request_id": "fell-back", "cold_load": {"strategy": "serial", "configured_strategy": "layerwise"}},
         {"request_id": "readers", "cold_load": {"strategy": "layerwise", "readers": 4}},
         {"request_id": "no-block"},

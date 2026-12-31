@@ -180,6 +180,15 @@ metric, and the difference is int8 minus bf16, with its 95% interval. The rule a
 
 Every request in these runs loaded its whole payload, and every InfoFlow KV request recomputed its tokens.
 
+## What Became The Default
+
+Decided on 2026-12-30, after these results:
+
+- **BLAKE3 is the default** for new vLLM handoffs with payload chunk checksums. SHA-256 payloads load
+  as before, and `--payload-chunk-digest sha256` still makes them.
+- **bf16 stays the default.** int8 is opt-in, because each model needs its own calibrated scale table and
+  SGLang cannot read it. The recomputation, quality, and final-run phases that follow use it.
+
 ## Evidence
 
 [`faster-loading.json`](faster-loading.json) holds every request's timings and every example's scores.

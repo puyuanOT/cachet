@@ -1756,7 +1756,7 @@ def test_poetry_lockfile_tracks_direct_runtime_pins():
 
     assert lock["extras"] == {
         "databricks": ["databricks-sdk"],
-        "test": ["pytest"],
+        "test": ["blake3", "pytest"],
     }
 
 

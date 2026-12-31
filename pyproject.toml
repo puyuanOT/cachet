@@ -37,6 +37,7 @@ databricks = [
   "databricks-sdk==0.170.0",
 ]
 test = [
+  "blake3==1.0.12",
   "pytest==9.2.0",
 ]
 

@@ -744,7 +744,8 @@ def toy_one_byte_layout() -> KVLayout:
     )
 
 
-def test_generate_benchmark_handoff_bundles_can_record_payload_chunk_checksums(tmp_path):
+@pytest.mark.parametrize(("options", "digest"), (({}, "blake3"), ({"payload_chunk_digest": "sha256"}, "sha256")))
+def test_generate_benchmark_handoff_bundles_can_record_payload_chunk_checksums(tmp_path, options, digest):
     input_path = tmp_path / "bio.jsonl"
     input_path.write_text(
         json.dumps(record("bio-1")) + "\n" + json.dumps(record("bio-2")) + "\n",
@@ -759,6 +760,7 @@ def test_generate_benchmark_handoff_bundles_can_record_payload_chunk_checksums(t
         align_bytes=1,
         require_artifact_contract=False,
         payload_chunk_checksums=True,
+        **options,
     )
 
     checksums = []
@@ -772,6 +774,7 @@ def test_generate_benchmark_handoff_bundles_can_record_payload_chunk_checksums(t
             total_tokens=handoff_record["handle"]["total_tokens"],
             num_layers=1,
             bytes_per_token=1,
+            chunk_digest=digest,
         )
         assert handoff_record["handle"]["payload_chunk_checksum"] == expected.to_record()
         assert build_engine_kv_injection_plan(handoff_record, expected_backend="vllm").payload_chunk_checksum == expected
@@ -833,7 +836,7 @@ def test_generate_benchmark_handoff_bundles_records_payload_chunk_checksums_only
             output_dir=tmp_path / "bundles",
             generator=AlignedGenerator(),
             layout=toy_one_byte_layout(),
-            payload_chunk_digest="blake3",
+            payload_chunk_digest="sha256",
         )
     with pytest.raises(TypeError, match="payload_chunk_checksums must be a boolean"):
         generate_benchmark_handoff_bundles(
@@ -1880,6 +1883,7 @@ def test_bundle_main_can_record_payload_chunk_checksums(tmp_path, monkeypatch, c
         total_tokens=handle["total_tokens"],
         num_layers=1,
         bytes_per_token=1,
+        chunk_digest="blake3",
     ).to_record()
 
 

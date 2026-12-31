@@ -26,7 +26,12 @@ from document_kv_cache._native_probe_metadata import (
     validate_known_native_delegate_metadata,
 )
 from document_kv_cache.engine_adapters import PayloadMode, ServingBackend
-from document_kv_cache.engine_protocol import PAYLOAD_CHUNK_DIGESTS, dtype_byte_width, validate_payload_chunk_digest
+from document_kv_cache.engine_protocol import (
+    DEFAULT_PAYLOAD_CHUNK_DIGEST,
+    PAYLOAD_CHUNK_DIGESTS,
+    dtype_byte_width,
+    validate_payload_chunk_digest,
+)
 from document_kv_cache.methods import CACHET_ARTIFACT_EXECUTION, default_method_registry
 from document_kv_cache.native_probe_factories import (
     builtin_native_probe_factory_path,
@@ -501,7 +506,7 @@ class BenchmarkPlanConfig:
     benchmark_handoff_cache_method: str | None = None
     benchmark_handoff_segment_per_document: bool = False
     benchmark_handoff_payload_chunk_checksums: bool = False
-    benchmark_handoff_payload_chunk_digest: str = "sha256"
+    benchmark_handoff_payload_chunk_digest: str = DEFAULT_PAYLOAD_CHUNK_DIGEST
     benchmark_handoff_cold_load_sidecars: str | None = None
     benchmark_handoff_generator_version: str = "unresolved"
     isolated_arm_jobs: bool = False
@@ -737,7 +742,7 @@ class BenchmarkPlanConfig:
         if type(self.benchmark_handoff_payload_chunk_checksums) is not bool:
             raise ValueError("benchmark_handoff_payload_chunk_checksums must be a boolean")
         validate_payload_chunk_digest(self.benchmark_handoff_payload_chunk_digest)
-        if self.benchmark_handoff_payload_chunk_digest != "sha256" and not self.benchmark_handoff_payload_chunk_checksums:
+        if self.benchmark_handoff_payload_chunk_digest != DEFAULT_PAYLOAD_CHUNK_DIGEST and not self.benchmark_handoff_payload_chunk_checksums:
             raise ValueError("benchmark_handoff_payload_chunk_digest requires benchmark_handoff_payload_chunk_checksums")
         if (
             self.benchmark_handoff_payload_chunk_checksums
@@ -1287,9 +1292,7 @@ def _benchmark_handoff_bundle_command(
     if config.benchmark_handoff_segment_per_document:
         argv = (*argv, "--segment-per-document")
     if config.benchmark_handoff_payload_chunk_checksums:
-        argv = (*argv, "--payload-chunk-checksums")
-    if config.benchmark_handoff_payload_chunk_digest != "sha256":
-        argv = (*argv, "--payload-chunk-digest", config.benchmark_handoff_payload_chunk_digest)
+        argv = (*argv, "--payload-chunk-checksums", "--payload-chunk-digest", config.benchmark_handoff_payload_chunk_digest)
     if config.benchmark_handoff_dtype is not None:
         argv = (*argv, "--dtype", config.benchmark_handoff_dtype)
     if config.benchmark_handoff_sglang_hicache_page_size is not None:
@@ -2804,8 +2807,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--benchmark-handoff-payload-chunk-digest",
         choices=PAYLOAD_CHUNK_DIGESTS,
-        default="sha256",
-        help="Hash of each payload chunk, sha256 or blake3.",
+        default=DEFAULT_PAYLOAD_CHUNK_DIGEST,
+        help="Hash of each payload chunk (default %(default)s).",
     )
     parser.add_argument(
         "--benchmark-handoff-cold-load-sidecars",

@@ -29,6 +29,7 @@ from document_kv_cache.databricks_job import (
     _validated_spark_env_vars,
     build_single_node_gpu_cluster,
 )
+from document_kv_cache.engine_protocol import DEFAULT_PAYLOAD_CHUNK_DIGEST
 from document_kv_cache.quality_v2 import QUALITY_V2_MAX_TOKENS
 from document_kv_cache.vllm_smoke import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
@@ -382,7 +383,7 @@ def _runner_parameters(config: DatabricksVLLMSmokeJobConfig) -> list[str]:
             parameters.append("--release-force-output-length")
         if release.input_tokens_target is not None:
             parameters.extend(["--release-input-tokens-target", str(release.input_tokens_target)])
-        if release.chunk_digest != "sha256":
+        if release.chunk_digest != DEFAULT_PAYLOAD_CHUNK_DIGEST:
             parameters.extend(["--release-chunk-digest", release.chunk_digest])
         if release.kv_scale_table:
             parameters.extend(["--release-kv-scale-table", release.kv_scale_table, "--release-kv-scale-table-sha256", release.kv_scale_table_sha256])

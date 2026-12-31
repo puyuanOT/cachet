@@ -48,6 +48,7 @@ from document_kv_cache.benchmarks import (
 )
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.engine_protocol import (
+    DEFAULT_PAYLOAD_CHUNK_DIGEST,
     PAYLOAD_CHUNK_DIGESTS,
     SCALED_INT8_DTYPE,
     KVCacheHandle,
@@ -489,7 +490,7 @@ def generate_benchmark_handoff_bundles(
     prefix: str = BENCHMARK_CACHE_ARTIFACT_PREFIX,
     segment_per_document: bool = False,
     payload_chunk_checksums: bool = False,
-    payload_chunk_digest: str = "sha256",
+    payload_chunk_digest: str = DEFAULT_PAYLOAD_CHUNK_DIGEST,
     bundle_workers: int = 4,
     disk_root: str | Path | None = None,
     uc_volume_root: str | Path | None = None,
@@ -510,8 +511,8 @@ def generate_benchmark_handoff_bundles(
     single monolithic prefix chunk (single-document examples are unchanged).
 
     With ``payload_chunk_checksums`` each vLLM handoff records the
-    ``payload_chunk_checksum``, over ``payload_chunk_digest`` digests (``sha256`` or
-    ``blake3``), that the ``parallel`` and ``layerwise`` cold-load
+    ``payload_chunk_checksum``, over ``payload_chunk_digest`` digests (``blake3`` or
+    ``sha256``), that the ``parallel`` and ``layerwise`` cold-load
     strategies verify their sidecars against.
 
     Each row's cached prefix comes from its scorer's prompt, using the Quality v2
@@ -526,7 +527,7 @@ def generate_benchmark_handoff_bundles(
     validate_payload_chunk_digest(payload_chunk_digest)
     if type(bundle_workers) is not int or bundle_workers <= 0:
         raise ValueError("bundle_workers must be a positive integer")
-    if payload_chunk_digest != "sha256" and not payload_chunk_checksums:
+    if payload_chunk_digest != DEFAULT_PAYLOAD_CHUNK_DIGEST and not payload_chunk_checksums:
         raise ValueError("payload_chunk_digest requires payload_chunk_checksums")
     if scorer_registry is None:
         scorer_registry = quality_v2_scorer_registry()
@@ -1208,8 +1209,8 @@ def bundle_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--payload-chunk-digest",
         choices=PAYLOAD_CHUNK_DIGESTS,
-        default="sha256",
-        help="Hash of each payload chunk. blake3 costs the loader less CPU time and needs the blake3 package.",
+        default=DEFAULT_PAYLOAD_CHUNK_DIGEST,
+        help="Hash of each payload chunk (default %(default)s). blake3 costs the loader less CPU time and needs the blake3 package.",
     )
     parser.add_argument("--disk-root", help="Optional disk root for relative kvpack shard URIs.")
     parser.add_argument("--uc-volume-root", help="Optional UC Volume root for relative kvpack shard URIs.")

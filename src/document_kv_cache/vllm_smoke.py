@@ -72,6 +72,7 @@ from document_kv_cache.engine_adapters import (
 )
 from document_kv_cache.engine_probe import _validate_local_payload_uri
 from document_kv_cache.engine_protocol import (
+    DEFAULT_PAYLOAD_CHUNK_DIGEST,
     PAYLOAD_CHUNK_DIGESTS,
     SCALED_INT8_DTYPE,
     KVLayout,
@@ -355,7 +356,7 @@ class VLLMReleaseBenchmarkConfig:
     limit_per_dataset: int = RELEASE_LIMIT_PER_DATASET
     warmups: int = 1
     cold_load_strategy: str = RELEASE_COLD_LOAD_STRATEGY
-    chunk_digest: str = "sha256"
+    chunk_digest: str = DEFAULT_PAYLOAD_CHUNK_DIGEST
     kv_scale_table: str = ""
     kv_scale_table_sha256: str = ""
     cold_load_readers: int | None = None
@@ -398,7 +399,7 @@ class VLLMReleaseBenchmarkConfig:
         if self.cold_load_strategy not in COLD_LOAD_STRATEGIES:
             raise ValueError(f"release cold_load_strategy must be one of {', '.join(COLD_LOAD_STRATEGIES)}")
         validate_payload_chunk_digest(self.chunk_digest)
-        if self.chunk_digest != "sha256" and self.cold_load_sidecars is None:
+        if self.chunk_digest != DEFAULT_PAYLOAD_CHUNK_DIGEST and self.cold_load_sidecars is None:
             raise ValueError("release chunk_digest applies only to the parallel and layerwise strategies")
         if bool(self.kv_scale_table) != bool(self.kv_scale_table_sha256):
             raise ValueError("release kv_scale_table and kv_scale_table_sha256 go together")
@@ -558,7 +559,7 @@ class VLLMReleaseBenchmarkConfig:
             metadata["input_tokens_target"] = self.input_tokens_target
         if self.payload_residency != "cold":
             metadata["payload_residency"] = self.payload_residency
-        if self.chunk_digest != "sha256":
+        if self.chunk_digest != "sha256" and self.cold_load_sidecars is not None:
             metadata["chunk_digest"] = self.chunk_digest
         if self.kv_scale_table:
             metadata["kv_scale_table"] = {"path": self.kv_scale_table, "sha256": self.kv_scale_table_sha256}
@@ -3029,8 +3030,8 @@ def _add_release_benchmark_arguments(parser: argparse.ArgumentParser, *, raw_dat
     parser.add_argument(
         "--release-chunk-digest",
         choices=PAYLOAD_CHUNK_DIGESTS,
-        default="sha256",
-        help="Hash that parallel and layerwise loads verify each payload chunk with (default sha256).",
+        default=DEFAULT_PAYLOAD_CHUNK_DIGEST,
+        help="Hash that parallel and layerwise loads verify each payload chunk with (default %(default)s).",
     )
     parser.add_argument(
         "--release-kv-scale-table",
