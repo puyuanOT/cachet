@@ -15,6 +15,9 @@ ADAPTER_IDENTITY_RECORD_TYPE = "document_kv.adapter_identity.v1"
 ADAPTER_KIND_PROMPT_SLOTS = "prompt_slots"
 ADAPTER_KIND_READER_LORA = "reader_lora"
 ADAPTER_KINDS = frozenset({ADAPTER_KIND_PROMPT_SLOTS, ADAPTER_KIND_READER_LORA})
+# A reader adapter trained on documents that each start at position 0. Without it a reader
+# adapter reads documents at their true positions in the prompt.
+DOCUMENT_POSITIONS_SEGMENT_START = "segment_start"
 TOKEN_CONTRACT_RECORD_TYPE = "document_kv.token_contract.v1"
 RUNTIME_IDENTITY_RECORD_TYPE = "document_kv.runtime_identity.v2"
 UNRESOLVED_IDENTITY = "unresolved"
@@ -25,6 +28,7 @@ __all__ = [
     "ADAPTER_IDENTITY_RECORD_TYPE",
     "ADAPTER_KIND_PROMPT_SLOTS",
     "ADAPTER_KIND_READER_LORA",
+    "DOCUMENT_POSITIONS_SEGMENT_START",
     "ADAPTER_KINDS",
     "TOKEN_CONTRACT_RECORD_TYPE",
     "RUNTIME_IDENTITY_RECORD_TYPE",
@@ -157,9 +161,13 @@ class AdapterIdentity:
       The artifacts hold the base model's KV, and the engine must serve the
       checkpoint with the adapter merged in, whose file digest is
       ``merged_checkpoint_sha256``. It uses no prompt slots.
+      ``document_positions="segment_start"`` marks an adapter trained to read each
+      segment's keys at positions counted from the segment's own start, which is how
+      they are then injected. The rest of the prompt keeps its true positions.
 
-    A ``prompt_slots`` record omits ``kind`` so identities written before kinds
-    existed keep their artifact ids.
+    A ``prompt_slots`` record omits ``kind``, and a record at true positions omits
+    ``document_positions``, so identities written before either existed keep their
+    artifact ids.
     """
 
     adapter_sha256: str
@@ -176,6 +184,7 @@ class AdapterIdentity:
     base_model_id: str | None = None
     base_model_revision: str | None = None
     merged_checkpoint_sha256: str | None = None
+    document_positions: str | None = None
 
     def __post_init__(self) -> None:
         _validate_sha256("adapter_sha256", self.adapter_sha256)
@@ -197,6 +206,8 @@ class AdapterIdentity:
         if self.header_slots + self.trailer_slots == 0:
             raise ValueError("an adapter must have at least one header or trailer slot")
         reader_fields = [name for name in _READER_LORA_ADAPTER_FIELDS[4:] if getattr(self, name) is not None]
+        if self.document_positions is not None:
+            reader_fields.append("document_positions")
         if reader_fields:
             raise ValueError(f"a prompt_slots adapter takes no reader fields: {reader_fields}")
 
@@ -232,6 +243,8 @@ class AdapterIdentity:
         if self.base_model_revision == UNRESOLVED_IDENTITY:
             raise ValueError("base_model_revision must be a resolved revision")
         _validate_sha256("merged_checkpoint_sha256", self.merged_checkpoint_sha256)
+        if self.document_positions not in (None, DOCUMENT_POSITIONS_SEGMENT_START):
+            raise ValueError(f"document_positions must be {DOCUMENT_POSITIONS_SEGMENT_START!r} or None")
 
     def to_record(self) -> dict[str, Any]:
         names = _PROMPT_SLOT_ADAPTER_FIELDS if self.kind == ADAPTER_KIND_PROMPT_SLOTS else _READER_LORA_ADAPTER_FIELDS
@@ -239,6 +252,8 @@ class AdapterIdentity:
         for name in names:
             value = getattr(self, name)
             record[name] = list(value) if isinstance(value, tuple) else value
+        if self.document_positions is not None:
+            record["document_positions"] = self.document_positions
         return record
 
     @classmethod
@@ -250,7 +265,11 @@ class AdapterIdentity:
         if record["kind"] != ADAPTER_KIND_READER_LORA:
             # A prompt_slots record never names its kind, so each identity has one record.
             raise ValueError(f"adapter record kind must be {ADAPTER_KIND_READER_LORA!r} when present")
-        values = _closed_record(record, record_type=ADAPTER_IDENTITY_RECORD_TYPE, fields=set(_READER_LORA_ADAPTER_FIELDS))
+        values = _closed_record(
+            record, record_type=ADAPTER_IDENTITY_RECORD_TYPE, fields=set(_READER_LORA_ADAPTER_FIELDS), optional_fields={"document_positions"}
+        )
+        if values.get("document_positions", "") is None:
+            raise ValueError("an adapter record at true positions omits document_positions")
         for name in ("target_modules", "layers"):
             if isinstance(values[name], list):
                 values[name] = tuple(values[name])

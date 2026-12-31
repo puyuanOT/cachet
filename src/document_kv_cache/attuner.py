@@ -3,8 +3,8 @@
 Attuner (arXiv 2609.36722) trains a LoRA on the query projections so a model can
 read KV computed for each document alone by the unmodified base model. Keys and
 values never pass through the adapter, so the artifacts are Vanilla KV's: the
-base model's pre-RoPE per-document KV, re-roped to each token's true position at
-injection. Serving merges the adapter into the weights.
+base model's pre-RoPE per-document KV, re-roped at injection to the positions the
+adapter was trained on. Serving merges the adapter into the weights.
 
 This module
 
@@ -31,6 +31,7 @@ from typing import Any
 
 from document_kv_cache.artifact_identity import (
     ADAPTER_KIND_READER_LORA,
+    DOCUMENT_POSITIONS_SEGMENT_START,
     AdapterIdentity,
     canonical_json_sha256,
     method_config_digest,
@@ -171,14 +172,17 @@ def merge_attuner_adapter(
     base_model_id: str,
     base_model_revision: str,
     source: str,
+    document_positions: str | None = None,
 ) -> AdapterIdentity:
     """Merge a trained Attuner adapter into a base checkpoint and write its sidecar.
 
     ``adapter_dir`` holds ``adapter.pt`` (``"<layer>.q_proj.lora_a"`` and
     ``"<layer>.q_proj.lora_b"`` tensors) and ``adapter_config.json`` (``rank``,
     ``alpha``, ``layers`` as an inclusive ``[first, last]`` range, and ``target``),
-    as the Attuner training harness writes them. Every other base file is copied
-    unchanged. Requires torch and safetensors.
+    as the Attuner training harness writes them; the authors' trainer writes the range
+    as ``layer_start`` and ``layer_end``. ``document_positions`` is ``"segment_start"``
+    for an adapter trained on documents at local positions, the paper's method. Every
+    other base file is copied unchanged. Requires torch and safetensors.
     """
 
     import torch
@@ -190,7 +194,7 @@ def merge_attuner_adapter(
     config = json.loads((adapter_path / ATTUNER_ADAPTER_CONFIG_FILE).read_text(encoding="utf-8"))
     if config.get("target") != ATTUNER_TARGET_MODULE:
         raise ValueError(f"Attuner adapters target {ATTUNER_TARGET_MODULE}, not {config.get('target')!r}")
-    first, last = config["layers"]
+    first, last = config["layers"] if "layers" in config else (config["layer_start"], config["layer_end"])
     layers = tuple(range(int(first), int(last) + 1))
     rank, alpha = int(config["rank"]), float(config["alpha"])
     weights_file = adapter_path / ATTUNER_ADAPTER_WEIGHTS_FILE
@@ -230,6 +234,7 @@ def merge_attuner_adapter(
         base_model_id=base_model_id,
         base_model_revision=base_model_revision,
         merged_checkpoint_sha256=_files_digest(files),
+        document_positions=document_positions,
     )
     record = {"record_type": READER_ADAPTER_CHECKPOINT_RECORD_TYPE, "adapter": adapter.to_record(), "files": files}
     (staging / READER_ADAPTER_SIDECAR).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -325,6 +330,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     merge.add_argument("--base-model-id", required=True)
     merge.add_argument("--base-model-revision", required=True)
     merge.add_argument("--source", required=True, help="where the adapter came from, recorded in its identity")
+    merge.add_argument(
+        "--document-positions",
+        choices=(DOCUMENT_POSITIONS_SEGMENT_START,),
+        help="for an adapter trained on documents that each start at position 0; omit for true positions",
+    )
     verify = commands.add_parser("verify", help="check a merged checkpoint against its sidecar")
     verify.add_argument("--checkpoint-dir", required=True, type=Path)
     verify.add_argument("--expected-sha256")
@@ -337,6 +347,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_model_id=args.base_model_id,
             base_model_revision=args.base_model_revision,
             source=args.source,
+            document_positions=args.document_positions,
         )
     else:
         adapter = verify_reader_adapter_checkpoint(args.checkpoint_dir, expected_sha256=args.expected_sha256)
