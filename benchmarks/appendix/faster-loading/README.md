@@ -1,7 +1,8 @@
 # Faster Loading Of Stored KV Payloads
 
-Status: **loader comparison and host-memory runs done; 8-bit quality pending.** What is measured, the rules, and the budget
-were fixed before any run. Results are added below them without changing any of them.
+Status: **complete; BLAKE3 chunk digests and 8-bit payloads pass their rules.** What is measured, the
+rules, and the budget were fixed before any run. Results are added below them without changing any
+of them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -124,7 +125,7 @@ benchmark's own checks:
 
 - **BLAKE3 is adopted.** It is 1.17× [1.16, 1.18] faster for one request at a time from disk, and
   slower nowhere. In every other cell it gains less than 9%.
-- **int8 is fast enough; its quality is not known yet.** On top of BLAKE3 it is 1.73× to 2.68×
+- **int8 is fast enough,** and it keeps quality (below), so it is adopted too. On top of BLAKE3 it is 1.73× to 2.68×
   faster from disk and 1.31× to 1.43× from host memory. At concurrency 4 from disk, bf16 payloads
   make Vanilla KV half as fast as full prefill. With int8 it is 1.28× faster than full prefill.
 - **The faster cold-read check is not adopted.** Its best cell gains 9.6%, under the rule's 10%, so the
@@ -142,9 +143,9 @@ interval. All 48 benchmark cells met the release benchmark's own checks:
 | Concurrency | Full prefill | Vanilla KV | KV Packet | Attuner | InfoFlow KV |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 1.14 | 0.38 | 0.38 | 0.37 | 0.82 |
-| | | 2.98 [2.94, 3.07] | 2.97 [2.88, 3.02] | 3.09 [3.04, 3.12] | 1.39 [1.37, 1.41] |
+| | | 2.99 [2.94, 3.07] | 2.97 [2.88, 3.02] | 3.09 [3.04, 3.12] | 1.39 [1.37, 1.40] |
 | 2 | 1.45 | 0.69 | 0.70 | 0.69 | 1.59 |
-| | | 2.11 [1.90, 2.44] | 2.08 [1.88, 2.42] | 2.09 [1.89, 2.42] | 0.91 [0.82, 1.05] |
+| | | 2.11 [1.90, 2.44] | 2.08 [1.88, 2.41] | 2.09 [1.89, 2.42] | 0.91 [0.82, 1.05] |
 | 4 | 1.82 | 1.30 | 1.31 | 1.30 | 3.06 |
 | | | 1.41 [1.38, 1.44] | 1.40 [1.38, 1.42] | 1.40 [1.37, 1.44] | 0.60 [0.59, 0.60] |
 
@@ -154,6 +155,37 @@ interval. All 48 benchmark cells met the release benchmark's own checks:
 - **InfoFlow KV gains too, but recomputation now dominates.** It takes 0.44 s more than Vanilla KV for
   one request, and the cost grows with concurrency: at 4 it is still slower than full prefill. Faster
   loading cannot fix that; the faster-recompute phase has to.
+
+## What 8-Bit Payloads Do To Quality
+
+Every method served each example from bf16 and from int8 payloads. The score is Quality v2's primary
+metric, and the difference is int8 minus bf16, with its 95% interval. The rule allows a lower end of
+−0.02:
+
+| Method | HotpotQA, bf16 / int8 | MuSiQue, bf16 / int8 | Difference, 2,000 examples | NIAH, bf16 / int8 | Difference, 300 prompts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vanilla KV | 0.250 / 0.246 | 0.024 / 0.022 | −0.0030 [−0.0075, +0.0015] | 0.993 / 0.990 | −0.0033 [−0.0100, +0.0000] |
+| KV Packet | 0.425 / 0.429 | 0.106 / 0.104 | +0.0010 [−0.0040, +0.0060] | 1.000 / 1.000 | +0.0000 [+0.0000, +0.0000] |
+| Attuner | 0.520 / 0.514 | 0.116 / 0.117 | −0.0025 [−0.0060, +0.0010] | | |
+| InfoFlow KV | 0.506 / 0.510 | 0.115 / 0.117 | +0.0030 [−0.0025, +0.0085] | | |
+
+- **int8 is adopted.** On either set, no method drops by more than 0.0034, and no interval reaches
+  below −0.0100. Single datasets move a little more: Attuner loses 0.006 on HotpotQA.
+- **Scores hold, but wording often changes.** On HotpotQA 83% to 96% of the answers are the same text from
+  both, and on MuSiQue 79% to 92%, except Vanilla KV's, where only 36% are. No run repeated bf16 against
+  itself, so how much of that is int8 and how much is ordinary rounding is not known.
+- **What this does not cover:** Biography, any model but Qwen3-4B-Instruct-2507, and Quality v2's own test
+  sets, which the final run will use. The scores here are not comparable with the final comparison's,
+  because these are training-split questions.
+
+Every request in these runs loaded its whole payload, and every InfoFlow KV request recomputed its tokens.
+
+## Evidence
+
+[`faster-loading.json`](faster-loading.json) holds every request's timings and every example's scores.
+[`verify_faster_loading.py`](verify_faster_loading.py) recomputes each ratio, interval, and decision from
+them; it was committed before any int8 score was read. The phase used 39.42 of its 45 GPU-hours, 14 of
+them on four jobs that failed, two of which had finished three runs each that are used here.
 
 ## Amendments Before Any Serving Run (2026-12-23)
 

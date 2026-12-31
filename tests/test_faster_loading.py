@@ -142,6 +142,28 @@ def test_the_plan_pins_the_inputs_it_reuses():
     assert PLAN["profile"]["probe_sha256"] == hashlib.sha256((APPENDIX / "vllm-0300-l40s-cold-load-probe" / "cold_load_probe.py").read_bytes()).hexdigest()
 
 
+def test_the_record_holds_and_the_readme_quotes_it(verifier):
+    record = json.loads(verifier.RECORD.read_text(encoding="utf-8"))
+    assert verifier.verify(record, bootstrap=False) == []
+    derived, readme = record["derived"], (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
+    assert derived["adopted"] == {"blake3_chunk_digests": True, "int8_payloads": True, "cold_read_check": False}
+    loaders, host, quality = derived["loaders"]["median_ttft_s"], derived["host_memory"], derived["int8_quality"]["methods"]
+    for residency, label in (("cold", "Local disk"), ("resident", "Host memory")):
+        for level, times in loaders[residency].items():
+            row = [times[name] for name in ("today", "blake3", "blake3_int8", "blake3_int8_fast_check", "full_prefill")]
+            assert f"| {label} | {level} | " + " | ".join(f"{value:.2f}" for value in row) + " |" in readme
+    methods = PLAN["latency"]["methods"]
+    for level, times in host["median_ttft_s"].items():
+        assert f"| {level} | " + " | ".join(f"{times[arm]:.2f}" for arm in ("full_prefill", *methods)) + " |" in readme
+        cells = [host["full_prefill_over_method"][level][method] for method in methods]
+        assert " | ".join(f"{cell['ratio']:.2f} [{cell['ci95'][0]:.2f}, {cell['ci95'][1]:.2f}]" for cell in cells) in readme
+    for method, label in (("vanilla_prefill", "Vanilla KV"), ("kv_packet", "KV Packet"), ("attuner", "Attuner"), ("infoflow_kv", "InfoFlow KV")):
+        scores = [f"{quality[method]['datasets'][name]['bfloat16']:.3f} / {quality[method]['datasets'][name]['int8_scaled']:.3f}" for name in ("hotpotqa", "musique")]
+        difference = quality[method]["sets"]["development"]
+        numbers = [f"{'+' if value >= 0 else '−'}{abs(value):.4f}" for value in (difference["difference"], *difference["ci95"])]
+        assert f"| {label} | " + " | ".join(scores) + f" | {numbers[0]} [{numbers[1]}, {numbers[2]}] |" in readme
+
+
 def test_the_profile_record_gives_the_times_the_readme_quotes(profile):
     record = json.loads((EVIDENCE_DIR / "loader-profile.json").read_text(encoding="utf-8"))
     assert record["script_sha256"] == hashlib.sha256((EVIDENCE_DIR / "loader_profile.py").read_bytes()).hexdigest()
