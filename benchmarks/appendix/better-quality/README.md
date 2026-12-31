@@ -1,7 +1,7 @@
 # Better Quality From InfoFlow KV, Attuner, And KV Packet
 
-Status: **pre-registered; no GPU job has run.** What is tried, the rules, and the budget are
-fixed here first. Results are added below them without changing any of them.
+Status: **running; InfoFlow KV's development scores are in.** What is tried, the rules, and the budget
+were fixed here before any GPU job. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -71,6 +71,33 @@ ever served as another's.
 - Inputs, scripts, and adapters are copied by SHA-256 and checked. Adapters, teacher answers, and
   rows are copied to the Volume and read back before the next step starts.
 - A failed job is rerun once after its cause is found. A second failure stops the phase.
+
+## Results So Far
+
+Development scores of InfoFlow KV's ratios over the 2,000 examples, all served from the same payloads:
+
+| | Full prefill | Vanilla KV | 15% | 25% | 35% | 50% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| F1, HotpotQA | 0.755 | 0.312 | 0.583 | 0.644 | 0.682 | 0.717 |
+| F1, MuSiQue | 0.270 | 0.043 | 0.172 | 0.210 | 0.237 | 0.258 |
+| F1, all | 0.512 | 0.178 | 0.378 | 0.427 | 0.460 | 0.487 |
+| Exact match, all | 0.438 | 0.137 | 0.311 | 0.353 | 0.382 | 0.407 |
+
+Every higher ratio beats 15%: by 0.050 [0.037, 0.062], 0.082 [0.068, 0.096], and 0.110 [0.094, 0.126]. None
+reaches full prefill; 50% is 0.025 [0.013, 0.037] below it. Which one goes on waits for the latency curve.
+
+## Run Notes
+
+- **AWS had no node** for the first attempt of Attuner's MuSiQue job (2026-12-30). Its 0.28 GPU-hours count.
+- **New teacher answers** (2026-12-30): 4 of 12,000 on HotpotQA and none of 12,000 on MuSiQue hit the
+  256-token limit, far below the 25% rule.
+- **The local-position adapters are scored with a wheel from
+  [`cursor/better-quality-with-parity-efc5`](https://github.com/puyuanOT/cachet/tree/cursor/better-quality-with-parity-efc5)**
+  at `92f3e9c`: this branch merged with [#589](https://github.com/puyuanOT/cachet/pull/589), which adds the
+  injection at local positions and was not on main yet. The evaluation script is the same file.
+- **KV Packet's training started before change 3 finished** (2026-12-31), because nodes were free. The
+  timing pilots took 0.94 s and 1.41 s per example pass and 23 GB at most, so about 10 GPU-hours for
+  both datasets. That put the phase's projection at about 55, under the 60 at which the rest is reviewed.
 
 ## Budget
 
