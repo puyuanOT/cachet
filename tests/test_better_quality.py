@@ -60,6 +60,23 @@ def test_the_readme_states_the_plans_rules():
         assert phrase in readme, phrase
 
 
+def test_the_record_holds_and_the_readme_quotes_it(verifier):
+    record = json.loads(verifier.RECORD.read_text(encoding="utf-8"))
+    assert verifier.verify(record, bootstrap=False) == []
+    derived, readme = record["derived"], (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8")
+    assert derived["carried_forward"] == {"infoflow_ratios": ["infoflow_kv", "infoflow_kv_25"], "attuner_positions": "true", "attuner_examples_per_dataset": 16000, "kv_packet_adapters": "retrained"}
+    means, arms = derived["quality"]["means"], ("full_prefill", "vanilla_prefill", *PLAN["infoflow_ratios"]["methods"])
+    for label, metric, name in (("F1, HotpotQA", "f1", "hotpotqa"), ("F1, MuSiQue", "f1", "musique"), ("F1, all", "f1", "all")):
+        assert f"| {label} | " + " | ".join(f"{means[arm][metric][name]:.3f}" for arm in arms) + " |" in readme
+    for label, arm in (("Attuner, 4,000 examples", "attuner_true_4k"), ("Attuner, 16,000 examples", "attuner_true_16k"), ("KV Packet, the authors' adapters", "kv_packet_authors"), ("KV Packet, retrained", "kv_packet_retrained")):
+        assert f"| {label} | " + " | ".join(f"{means[arm]['f1'][name]:.3f}" for name in ("hotpotqa", "musique", "all")) in readme
+    for tokens, label in (("8192", "8K"), ("16384", "16K"), ("32768", "32K")):
+        cell = derived["latency"][tokens]
+        assert f"| {label} | " + " | ".join(f"{cell['median_ttft_s'][arm]:.2f}" for arm in arms) + " |" in readme
+        ratios = [cell["full_prefill_over_method"][arm] for arm in arms[1:]]
+        assert " | ".join(f"{ratio['ratio']:.2f} [{ratio['ci95'][0]:.2f}, {ratio['ci95'][1]:.2f}]" for ratio in ratios) in readme
+
+
 def test_added_training_examples_leave_out_trained_and_held_out_questions():
     inputs = _module("training_inputs")
     rows = [{"example_id": f"q{index}", "query": f"Question {index}?"} for index in range(40)]

@@ -1087,6 +1087,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-vllm-canary/verify_attuner_vllm_canary.py",
         "appendix/better-quality/README.md",
         "appendix/better-quality/attuner_training.py",
+        "appendix/better-quality/better-quality.json",
         "appendix/better-quality/campaign-plan.json",
         "appendix/better-quality/development_job.py",
         "appendix/better-quality/development_quality.py",

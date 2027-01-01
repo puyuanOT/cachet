@@ -1,6 +1,6 @@
 # Better Quality From InfoFlow KV, Attuner, And KV Packet
 
-Status: **every development score is in; InfoFlow KV's latency curve is left.** What is tried, the rules, and the budget
+Status: **complete; four versions go on to the final run.** What is tried, the rules, and the budget
 were fixed here before any GPU job. Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
@@ -72,7 +72,14 @@ ever served as another's.
   rows are copied to the Volume and read back before the next step starts.
 - A failed job is rerun once after its cause is found. A second failure stops the phase.
 
-## Results So Far
+## What Goes To The Final Run
+
+- **InfoFlow KV at 15%**, always, **and at 25%**, the best-scoring higher ratio that is still faster than
+  full prefill at 16K tokens.
+- **Attuner trained on 16,000 examples per dataset**, at true positions.
+- **KV Packet with the retrained adapters** on HotpotQA and MuSiQue.
+
+## Results
 
 Development scores of InfoFlow KV's ratios over the 2,000 examples, all served from the same payloads:
 
@@ -84,7 +91,29 @@ Development scores of InfoFlow KV's ratios over the 2,000 examples, all served f
 | Exact match, all | 0.438 | 0.137 | 0.311 | 0.353 | 0.382 | 0.407 |
 
 Every higher ratio beats 15%: by 0.050 [0.037, 0.062], 0.082 [0.068, 0.096], and 0.110 [0.094, 0.126]. None
-reaches full prefill; 50% is 0.025 [0.013, 0.037] below it. Which one goes on waits for the latency curve.
+reaches full prefill; 50% is 0.025 [0.013, 0.037] below it.
+
+Their latency, one request at a time from local disk, with the adopted loader (BLAKE3 digests and 8-bit
+payloads) and today's recomputation, since the [faster-recompute
+study](https://github.com/puyuanOT/cachet/pull/591) changed no code. Median time to first token in
+seconds, and below it how many times faster than full prefill:
+
+| Prompt | Full prefill | Vanilla KV | 15% | 25% | 35% | 50% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8K | 0.46 | 0.17 | 0.37 | 0.45 | 0.52 | 0.66 |
+| | | 2.66 [2.66, 2.68] | 1.23 [1.23, 1.24] | 1.03 [1.02, 1.04] | 0.88 [0.88, 0.88] | 0.70 [0.69, 0.70] |
+| 16K | 1.15 | 0.30 | 0.75 | 0.96 | 1.20 | 1.53 |
+| | | 3.86 [3.83, 3.90] | 1.53 [1.52, 1.54] | 1.19 [1.18, 1.20] | 0.95 [0.94, 0.96] | 0.75 [0.74, 0.76] |
+| 32K | 3.05 | 0.55 | 1.71 | 2.33 | 2.97 | 3.84 |
+| | | 5.55 [5.54, 5.58] | 1.79 [1.78, 1.80] | 1.31 [1.30, 1.32] | 1.03 [1.03, 1.03] | 0.79 [0.79, 0.80] |
+
+- **25% goes on.** At 16K it is 1.19× faster than full prefill, and it is faster at 8K and 32K too.
+- **35% misses by 5% at 16K.** It is slower than full prefill there and at 8K, and 1.03× faster at 32K.
+- This is one request at a time. In the [loader study](https://github.com/puyuanOT/cachet/pull/590), with
+  bf16 payloads in host memory, InfoFlow KV at 15% had no clear lead over full prefill at concurrency 2
+  and was slower at 4. Higher ratios recompute more.
+- The F1 scores above come from bf16 payloads. The loader study found that 8-bit payloads keep InfoFlow
+  KV's score at 15%; the final run scores every version with them.
 
 **Attuner keeps true positions.** Trained on the same 4,000 examples per dataset, local positions score F1
 0.588 on HotpotQA and 0.166 on MuSiQue, against 0.597 and 0.161 at true positions. The difference over
@@ -114,6 +143,9 @@ Three comparisons the plan does not register, for context, over all 2,000 exampl
   25% (−0.010 [−0.030, +0.009]).
 - It is still 0.095 [0.076, 0.114] below full prefill.
 
+[`better-quality.json`](better-quality.json) holds every example's scores and every timed request, and
+[`verify_better_quality.py`](verify_better_quality.py) recomputes the statistics and decisions from them.
+
 ## Run Notes
 
 - **AWS had no node** for the first attempt of Attuner's MuSiQue job (2026-12-30). Its 0.28 GPU-hours count.
@@ -126,6 +158,10 @@ Three comparisons the plan does not register, for context, over all 2,000 exampl
 - **KV Packet's training started before change 3 finished** (2026-12-31), because nodes were free. The
   timing pilots took 0.94 s and 1.41 s per example pass and 23 GB at most, so about 10 GPU-hours for
   both datasets. That put the phase's projection at about 55, under the 60 at which the rest is reviewed.
+
+- **The latency curve ran with a wheel from the same integration branch** at `14d9153` (2027-01-01), which by
+  then also held [#590](https://github.com/puyuanOT/cachet/pull/590)'s loader. All 20 benchmark cells met the
+  release benchmark's own checks.
 
 ## Budget
 
@@ -144,4 +180,5 @@ on-demand L40S nodes (`g6e.8xlarge`), at most six at once across all phases.
 | [`attuner_training.py`](attuner_training.py) | Trains at local or true positions with the canary's pinned trainer, and writes new teacher answers |
 | [`kv_packet_training.py`](kv_packet_training.py) | Trains KV Packet's vectors on Cachet's prompts; the plan pins its SHA-256 |
 | [`development_job.py`](development_job.py) | The Databricks job that runs them |
-| [`verify_better_quality.py`](verify_better_quality.py) | Recomputes every statistic and decision from the evidence record, `better-quality.json`, which is added with the results. It was written before any score existed |
+| [`verify_better_quality.py`](verify_better_quality.py) | Recomputes every statistic and decision from the evidence record. It was written before any score existed |
+| [`better-quality.json`](better-quality.json) | The evidence record |
