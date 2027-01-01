@@ -1,0 +1,172 @@
+{
+ "record_type": "cachet.paper_parity.campaign_plan.v1",
+ "budget": {
+  "workload": "paper-parity",
+  "cap_gpu_hours": 100,
+  "projection_stop_gpu_hours": 80,
+  "expected_gpu_hours": 76
+ },
+ "bootstrap": {
+  "resamples": 10000,
+  "seed": 20261223,
+  "interval": "percentile 2.5 and 97.5",
+  "unit": "example, paired"
+ },
+ "pass_rule": {
+  "full_prefill_max_abs_mean_difference": 0.03,
+  "method_interval_within_per_dataset": 0.05,
+  "method_interval_within_pooled": 0.03,
+  "infoflow_kv_min_median_overlap": 0.9
+ },
+ "execution": {
+  "node_type": "g6e.8xlarge",
+  "gpu": "NVIDIA L40S",
+  "max_on_demand_nodes": 6,
+  "capacity_retries": 3,
+  "capacity_retry_interval_minutes": 15
+ },
+ "kv_packet": {
+  "model": "Qwen/Qwen3-4B-Instruct-2507@cdbee75f17c01a7cc42f958dc650907174af0554",
+  "datasets": [
+   "hotpot_qa",
+   "musique",
+   "niah",
+   "biography"
+  ],
+  "positions": [
+   0,
+   500
+  ],
+  "extended_positions": [
+   0,
+   1000
+  ],
+  "extend_if_interval_half_width_exceeds": 0.025,
+  "noise_pilot": {
+   "datasets": [
+    "hotpot_qa",
+    "musique"
+   ],
+   "examples": 100,
+   "arm": "full_prefill"
+  },
+  "metric": "per-example F1 2tp / (2tp + fp + fn), from upstream's own post-processing",
+  "reference_record": "kv-packet-upstream-complete/kv-packet-upstream-complete.json",
+  "reference_record_sha256": "6be957124caa3d10135752a2842ef4f24ec96801f91a3b5c8e4f34ee7b87eb9f",
+  "arms": [
+   "full_prefill",
+   "kv_packet"
+  ]
+ },
+ "infoflow_kv": {
+  "model": "Qwen/Qwen3-4B-Instruct-2507@cdbee75f17c01a7cc42f958dc650907174af0554",
+  "datasets": [
+   "2wikimqa",
+   "hotpotqa",
+   "musique"
+  ],
+  "scored_examples": 199,
+  "metric": "the harness's F1",
+  "reference_record": "infoflow-kv-upstream-reproduction/infoflow-kv-upstream-reproduction.json",
+  "reference_variant": "secondary.nosink",
+  "reference_record_sha256": "07ffb3dc183e7f67c6c057f6f8e88903b15452d11dd491c4e24ccbad0e01db2b",
+  "arms": [
+   "full_prefill",
+   "vanilla_prefill",
+   "infoflow_kv"
+  ],
+  "overlap_examples_per_dataset": 20
+ },
+ "attuner": {
+  "model": "Qwen/Qwen3-4B@1cfa9a7208912126459214e8b04321603b3df60c",
+  "teacher_shards": 4,
+  "adapters": [
+   "local-positions",
+   "true-positions"
+  ],
+  "base_driver_sha256": "108cc78bb5ff25b5cbbf6aa10bef448d06b6e0b5c1d224cb5f667f6fab5782d0",
+  "upstream_commit": "249045b4c91f7b275f61b4fb4c0e6ca5e015578b",
+  "upstream_archive_sha256": "7c06d29508d7b92b1eb4dd73650a6aeea7b7e15add9ff4fd79d605da3bccd608",
+  "patch_sha256": "85216f354f76c3adf5748ba9df90a349ccbb533a889f41a07805d10668727ad5",
+  "prepared_data_sha256": {
+   "data/prepared/bigcodebench/test.jsonl": "cb098b3e0fece33a3d9e8ab9bc475e8e87cacf045a43f144bf3528ed076407c3",
+   "data/prepared/bigcodebench/train.jsonl": "ba100aded50af0ebb113e90ce12a0a6713dcf227b2bea658ec96f8316dc3b46e",
+   "data/prepared/champ/test.jsonl": "8014b90094518926fa6876631586cc3116724a43c05ae543be809dd0944d74b3",
+   "data/prepared/logicbench/test.jsonl": "fa40025f2110f433caf30c8c2a2591de4317bf5f74dacc3b1a8754d42afe024b",
+   "data/prepared/medcalcbench/test.jsonl": "e990c921c06275af5a7ea10637da7aa183b9730b6a7a06dc1d23ad8dfde7151f",
+   "data/prepared/mixed12k/train.jsonl": "7b027c13259745bf2675e11e6e6da4d638e0337add81ff499bf9bd435047a326",
+   "data/prepared/musique/test.jsonl": "1958eed8bcbda7730e285427202c166b462366ac9e5589d05832452052522dc9",
+   "data/prepared/musique/train.jsonl": "e8b620f98da2fcfbf4a711e1798f6fb27361fdcc0b6b40ada920c646bb146b8a",
+   "data/prepared/personamem_v2/test.jsonl": "b92a0dc4203ad1dbacc1d4de70896144085b3a3be0420f5383c590fcd0624658",
+   "data/prepared/personamem_v2/train.jsonl": "bdb4299ffd0d73252c3904aaa44f5a4d8a87f78bcdf756b6e6c001bf76f403ef",
+   "data/prepared/theoremqa/test.jsonl": "d79d7ec088ff3e4f559fcfd14f956992b3a29073a660490edc05c396edc4b3e5"
+  },
+  "evaluation": {
+   "dataset": "musique",
+   "examples": 2417,
+   "metric": "official answer F1"
+  },
+  "retraining_rule": {
+   "paper_attuner_musique_f1": 58.06,
+   "max_distance_from_paper": 3.0,
+   "interval_of_attuner_minus_pic_above": 0.0
+  },
+  "phase_1a_record": "attuner-upstream-reproduction/attuner-upstream-reproduction.json",
+  "phase_1a_record_sha256": "0f7b2f2657d7b89ae3e00abb95b0b200f1ccd676e553c0f07741065a40048ce6",
+  "phase_1a_musique_f1": {
+   "local-positions": 59.22,
+   "true-positions": 57.76
+  },
+  "arms": [
+   "full_prefill",
+   "vanilla_prefill",
+   "attuner"
+  ]
+ },
+ "gap": {
+  "questions": {
+   "hotpotqa": 199,
+   "musique": 199
+  },
+  "metric": "token F1 against the best reference, on the extracted answer",
+  "cause_if_closed_share_moves_by": 0.15,
+  "cells": {
+   "authors_setup": {
+    "documents": "authors",
+    "question": "authors",
+    "source": "infoflow_kv check"
+   },
+   "our_setup": {
+    "documents": "ours",
+    "question": "ours",
+    "source": "final-method-comparison"
+   },
+   "prompt_on_authors_documents": {
+    "documents": "authors",
+    "question": "ours",
+    "against": "authors_setup"
+   },
+   "prompt_on_our_documents": {
+    "documents": "ours",
+    "question": "authors",
+    "against": "our_setup"
+   },
+   "short_documents": {
+    "documents": "authors, each cut to its first 250 tokens",
+    "question": "authors",
+    "against": "authors_setup"
+   },
+   "long_context": {
+    "documents": "ours, among unrelated paragraphs of the same dataset up to 15000 tokens",
+    "question": "ours",
+    "against": "our_setup"
+   },
+   "more_tokens_recomputed": {
+    "documents": "ours",
+    "question": "ours",
+    "recomputed_tokens": 2250,
+    "against": "our_setup"
+   }
+  }
+ }
+}

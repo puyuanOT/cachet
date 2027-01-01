@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
 import document_kv_cache.attuner as attuner_module
-from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, AdapterIdentity
+from document_kv_cache.artifact_identity import ADAPTER_KIND_READER_LORA, DOCUMENT_POSITIONS_SEGMENT_START, AdapterIdentity
 from document_kv_cache.attuner import READER_ADAPTER_CHECKPOINT_RECORD_TYPE, READER_ADAPTER_SIDECAR, AttunerChunkGenerator
 from document_kv_cache.benchmark_handoffs import generate_benchmark_handoff_bundles
 from document_kv_cache.benchmark_runner import load_benchmark_jsonl
@@ -91,11 +92,11 @@ def _layout() -> KVLayout:
     )
 
 
-def _reader(merged: str = "c" * 64) -> AdapterIdentity:
+def _reader(merged: str = "c" * 64, **overrides) -> AdapterIdentity:
     return AdapterIdentity(
         kind=ADAPTER_KIND_READER_LORA, adapter_sha256="a" * 64, source="test-adapter", train_config_sha256="b" * 64,
         rank=8, alpha=16.0, target_modules=("q_proj",), layers=(0, 1), base_model_id="tiny-model",
-        base_model_revision="rev", merged_checkpoint_sha256=merged,
+        base_model_revision="rev", merged_checkpoint_sha256=merged, **overrides,
     )
 
 
@@ -143,7 +144,8 @@ class _Served:
         example = load_benchmark_jsonl(input_path)[0]
         self.entry = result.manifest.entries[0]
         handoff = read_engine_adapter_request_json(self.entry.handoff_json, expected_backend=ServingBackend.VLLM)
-        self.total = sum(segment["token_count"] for segment in handoff["handle"]["segments"])
+        self.segments = [(segment["token_start"], segment["token_count"]) for segment in handoff["handle"]["segments"]]
+        self.total = sum(count for _, count in self.segments)
         prompt = CharTokenizer().ids(build_prefill_prompt(example))
         self.request = SimpleNamespace(
             request_id=self.entry.request_id, num_tokens=len(prompt), prompt_token_ids=prompt,
@@ -186,6 +188,29 @@ def test_served_checkpoint_with_the_artifacts_adapter_loads_every_slot_as_vanill
             else:
                 assert slot.any() and not vanilla_slot.any(), position
         assert not layer[attuner.block_ids[-1], :, attuner.total % BLOCK_SIZE :].any()
+
+
+def test_an_adapter_trained_on_local_positions_gets_each_segments_keys_counted_from_its_start(tmp_path, model):
+    adapter = _reader(document_positions=DOCUMENT_POSITIONS_SEGMENT_START)
+    local = _Served(tmp_path / "local", AttunerChunkGenerator(_base(model), adapter), CacheGenerationMethod.ATTUNER)
+    true = _Served(tmp_path / "true", AttunerChunkGenerator(_base(model), _reader()), CacheGenerationMethod.ATTUNER)
+    assert local.entry.artifact_id != true.entry.artifact_id
+    assert Path(local.entry.payload_uri).read_bytes() == Path(true.entry.payload_uri).read_bytes()
+    local.load(DocumentKVNativeProvider(served_reader_adapter=adapter), tokens=local.total)
+    true.load(DocumentKVNativeProvider(served_reader_adapter=_reader()), tokens=true.total)
+
+    assert len(local.segments) == 3
+    for name, layer in local.layers.items():
+        def slots(served, layers, start, count):
+            return torch.stack([layers[served.block_ids[position // BLOCK_SIZE], :, position % BLOCK_SIZE] for position in range(start, start + count)])
+
+        for start, count in local.segments:
+            mine, theirs = slots(local, layer, start, count), slots(true, true.layers[name], start, count)
+            assert torch.equal(mine[..., HEAD_DIM:], theirs[..., HEAD_DIM:])
+            # Turning a local key by its segment's start gives the key at its true position.
+            turned = apply_rope_to_keys(mine[..., :HEAD_DIM], torch.full((count,), start), rope_theta=ROPE_THETA)
+            assert torch.allclose(turned, theirs[..., :HEAD_DIM], atol=1e-4)
+            assert (start == 0) == torch.equal(mine[..., :HEAD_DIM], theirs[..., :HEAD_DIM])
 
 
 def test_reader_adapter_artifacts_need_the_checkpoint_that_merges_their_adapter(tmp_path, model):
