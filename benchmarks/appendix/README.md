@@ -3,7 +3,8 @@
 This appendix holds four sealed result folders, four latency results folders,
 one cold-load probe, four KV Packet canary folders, one Attuner reproduction, two
 Attuner canaries, one InfoFlow KV reproduction, one InfoFlow KV canary, the
-final method comparison, one paper-parity study, one loader study, one recomputation study, and one quality study:
+final method comparison, one paper-parity study, one loader study, one recomputation study,
+one quality study, and one final rerun:
 
 | Folder | Contents |
 | --- | --- |
@@ -30,6 +31,7 @@ final method comparison, one paper-parity study, one loader study, one recomputa
 | [`faster-recompute/`](faster-recompute/) | Where InfoFlow KV's recomputation time goes, in Cachet and in the authors' code, and making Cachet's faster without changing what it computes. The best version profiled takes 0.354 s for 15% of a 16K context, against 0.453 s today, 0.343 s for the authors' code, and a target of 0.30 s, so the study stopped and no code changed. With its campaign plan and both profiles. |
 | [`faster-loading/`](faster-loading/) | Where the loader's time goes, and which changes to it make every cache method's first token faster. `faster-loading.json`: BLAKE3 chunk digests and 8-bit payloads pass their rules. Together they make Vanilla KV's first token 1.4 to 2.7 times faster at 16K tokens, and 8-bit payloads cost no method more than 0.0034 on either quality set. From host memory, Vanilla KV, KV Packet, and Attuner are 1.4 to 3.1 times faster than full prefill at 16K tokens. With its campaign plan, profile, and verifier. |
 | [`paper-parity/`](paper-parity/) | KV Packet, InfoFlow KV, and Attuner served by Cachet on their papers' own benchmarks and compared example by example with the authors' code, Attuner's retraining on Qwen3-4B, and one-factor tests of why InfoFlow KV gains less on Quality v2. All three methods match their authors' code within the registered margins. InfoFlow KV gains less on Quality v2 because its prompts hold many small documents. `paper-parity.json` with its verifier, pre-registration, scripts, and campaign plan. It is not sealed. |
+| [`final-rerun/`](final-rerun/) | The final comparison's protocol run once more for the improved methods: Attuner on 16,000 examples per dataset, KV Packet retrained, and InfoFlow KV at 25% beside 15%, with 8-bit payloads and BLAKE3 digests, from disk and from host memory, set beside the earlier results. Pre-registered, with its campaign plan and verifier; runs pending. |
 
 The campaign folder is valid only when it contains exactly the canonical
 `README.md`, `campaign-report.json`, and `benchmark-publication-gate.json`, the
