@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from document_kv_cache.artifact_identity import (
     ADAPTER_KIND_PROMPT_SLOTS,
     ADAPTER_KIND_READER_LORA,
+    DOCUMENT_POSITIONS_SEGMENT_START,
     AdapterIdentity,
     ArtifactIdentity,
     RuntimeCompatibilityHandshake,
@@ -3902,9 +3903,8 @@ def _rope_cos_sin_for_load(
         KVKeyPositionEncoding.PRE_ROPE
     ),
 ) -> tuple[object, object]:
-    """Precompute RoPE factors for absolute positions."""
+    """Precompute RoPE factors for the positions this load's keys are injected at."""
 
-    torch = _torch()
     from document_kv_cache.rope import rope_cos_sin
 
     declared_head_dim = _positive_int(head_dim, field_name="layout.head_size")
@@ -3921,17 +3921,33 @@ def _rope_cos_sin_for_load(
         raise ValueError(
             "RoPE factors requested for non-repositionable KV keys"
         )
-    positions = torch.arange(
-        load.source_token_start,
-        load.source_token_start + load.token_count,
-        device=device,
-    )
     return rope_cos_sin(
-        positions,
+        _key_positions(load, device=device),
         head_dim=declared_head_dim,
         rope_theta=rope_theta,
         rotary_dim=rot,
     )
+
+
+def _key_positions(load: object, *, device: object) -> object:
+    """Each loaded key's position: its place in the prompt, or in its own segment.
+
+    Only a reader adapter trained on documents that each start at position 0 asks for the
+    second. The question and everything after it keep their true positions either way.
+    """
+
+    torch = _torch()
+    start = load.source_token_start
+    positions = torch.arange(start, start + load.token_count, device=device)
+    actions = getattr(load, "actions", None)
+    identity = None if actions is None else actions.reservation.artifact_identity
+    adapter = None if identity is None else identity.adapter
+    if adapter is None or adapter.document_positions != DOCUMENT_POSITIONS_SEGMENT_START:
+        return positions
+    for copy in actions.copies:
+        inside = slice(max(copy.token_start - start, 0), max(copy.token_end - start, 0))
+        positions[inside] -= copy.token_start
+    return positions
 
 
 _FP8_VIEW_DTYPE_NAMES = {
