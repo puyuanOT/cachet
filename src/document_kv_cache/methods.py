@@ -42,7 +42,9 @@ from document_kv_cache.reuse_contract import (
 from document_kv_cache.selective_recompute import (
     CACHEBLEND_TOKEN_SELECTOR,
     FULL_CONTEXT_RECOMPUTER,
+    INFOFLOW_KV_RATIOS,
     INFOFLOW_KV_TOKEN_SELECTOR,
+    INFOFLOW_KV_TOKEN_SELECTORS,
 )
 
 __all__ = [
@@ -958,6 +960,32 @@ _BUILTIN_METHOD_SPECS: tuple[MethodSpec, ...] = (
             "injection. Requests must name the question's tokens. vLLM only; SGLang is not "
             "supported yet."
         ),
+    ),
+    *(
+        MethodSpec(
+            method=method,
+            display_name=f"InfoFlow KV, {ratio:.0%}",
+            arm_id=DOCUMENT_KV_CACHE_ARM,
+            connector_mode=CACHET_CONNECTOR_MODE,
+            pre_rope=True,
+            selective_recompute=True,
+            implemented=True,
+            # The paper publishes 15% only, and no validation of that method covers another ratio.
+            lifecycle=MethodLifecycle(
+                code_status=MethodCodeStatus.RUNNABLE,
+                upstream_reproduction=UpstreamReproductionStatus.NOT_APPLICABLE,
+            ),
+            generator_factory=f"document_kv_cache.selective_recompute:build_{method.value}_chunk_generator",
+            token_selector=INFOFLOW_KV_TOKEN_SELECTORS[method],
+            token_recomputer=FULL_CONTEXT_RECOMPUTER,
+            handoff_topology=PER_DOCUMENT_HANDOFF_TOPOLOGY,
+            description=(
+                f"InfoFlow KV recomputing {ratio:.0%} of the cached tokens instead of the published 15%: "
+                "slower, and closer to full prefill. vLLM only; SGLang is not supported yet."
+            ),
+        )
+        for method, ratio in INFOFLOW_KV_RATIOS.items()
+        if method != CacheGenerationMethod.INFOFLOW_KV
     ),
 )
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- InfoFlow KV can recompute a larger share of the cached tokens: `infoflow_kv_25`,
+  `infoflow_kv_35`, and `infoflow_kv_50` are methods of their own beside the published 15%
+  (`infoflow_kv`), whose identity and artifacts are unchanged. None is validated yet.
 - KV payloads can be stored in one byte per number: dtype `int8_scaled`, with one scale
   per layer, key or value, head, and channel. All payloads of a model share a scale
   table (`cachet.kv_scale_table` calibrates one and `CACHET_KV_SCALE_TABLE` names it),

@@ -108,6 +108,9 @@ def test_builtin_executable_methods_are_registered_as_implemented():
         CacheGenerationMethod.ATTUNER,
         CacheGenerationMethod.CACHEBLEND,
         CacheGenerationMethod.INFOFLOW_KV,
+        CacheGenerationMethod.INFOFLOW_KV_25,
+        CacheGenerationMethod.INFOFLOW_KV_35,
+        CacheGenerationMethod.INFOFLOW_KV_50,
     }
 
 

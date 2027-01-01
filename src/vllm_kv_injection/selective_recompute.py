@@ -26,7 +26,12 @@ from typing import Any, Protocol
 
 from document_kv_cache.reuse_contract import EngineOperationRequest
 from document_kv_cache.rope import apply_rope_to_keys, rope_cos_sin
-from document_kv_cache.selective_recompute import CACHEBLEND_SELECTION, INFOFLOW_KV_SELECTION
+from document_kv_cache.selective_recompute import (
+    CACHEBLEND_SELECTION,
+    INFOFLOW_KV_RATIOS,
+    INFOFLOW_KV_SELECTION,
+    infoflow_kv_method,
+)
 
 __all__ = [
     "CachedKV",
@@ -258,10 +263,10 @@ def recompute_selection(ops: DecoderOps, cache: CachedKV, selection: TokenSelect
 
 
 def handle_infoflow_selection(request: EngineOperationRequest) -> TokenSelection:
-    """Engine-stage handler for InfoFlow KV's token selector."""
+    """Engine-stage handler for InfoFlow KV's token selectors; the selector names the ratio."""
 
-    config = INFOFLOW_KV_SELECTION
-    return select_infoflow(_context(request), ratio=config["ratio"], scoring_layers=config["scoring_layers"])
+    ratio = INFOFLOW_KV_RATIOS[infoflow_kv_method(request.descriptor)]
+    return select_infoflow(_context(request), ratio=ratio, scoring_layers=INFOFLOW_KV_SELECTION["scoring_layers"])
 
 
 def handle_cacheblend_selection(request: EngineOperationRequest) -> TokenSelection:

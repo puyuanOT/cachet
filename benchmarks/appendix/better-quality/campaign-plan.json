@@ -1,0 +1,167 @@
+{
+ "record_type": "cachet.better_quality.campaign_plan.v1",
+ "budget": {
+  "workload": "better-quality",
+  "cap_gpu_hours": 75,
+  "projection_stop_gpu_hours": 60,
+  "expected_gpu_hours": 46
+ },
+ "model": {
+  "id": "Qwen/Qwen3-4B-Instruct-2507",
+  "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "dtype": "bfloat16"
+ },
+ "development": {
+  "examples": {
+   "hotpotqa": 1000,
+   "musique": 1000
+  },
+  "inputs_sha256": {
+   "hotpotqa.jsonl": "fd1c69ba26579187690844649b609546a168a89b81b8a9b9b4720056be411cd7",
+   "musique.jsonl": "5bbfc0d2f83ca04e47f8d96815babcb4c33f0bb1e3ccd577995473389acf923d"
+  },
+  "metric": "mean per-example F1 over the 2,000 examples",
+  "max_output_tokens": 256
+ },
+ "bootstrap": {
+  "resamples": 10000,
+  "seed": 20261230,
+  "interval": "percentile 2.5 and 97.5",
+  "unit": "example within dataset, paired across arms"
+ },
+ "beats_rule": "the 95% interval of the mean paired F1 difference lies above 0",
+ "order": [
+  "infoflow_ratios",
+  "attuner_positions",
+  "attuner_data",
+  "kv_packet_retrained"
+ ],
+ "infoflow_ratios": {
+  "methods": {
+   "infoflow_kv": 0.15,
+   "infoflow_kv_25": 0.25,
+   "infoflow_kv_35": 0.35,
+   "infoflow_kv_50": 0.5
+  },
+  "reference_arms": [
+   "full_prefill",
+   "vanilla_prefill"
+  ],
+  "always_carried": "infoflow_kv",
+  "also_carried": "the higher ratio with the highest development F1 among those faster than full prefill",
+  "faster_rule": {
+   "context_tokens": 16384,
+   "concurrency": 1,
+   "payloads": "local disk",
+   "metric": "median TTFT, full prefill over the method",
+   "interval_above": 1.0,
+   "pooled_inputs": [
+    "hotpotqa-16384.jsonl",
+    "musique-16384.jsonl"
+   ],
+   "interval_unit": "example within input, both inputs together"
+  },
+  "latency_inputs_sha256": {
+   "hotpotqa-8192.jsonl": "41bcaa56c276af0f32986788fb8854a43266f7fc3e646147e668c5f73f8dcd2c",
+   "hotpotqa-16384.jsonl": "6d0cef71b8de9b2589efed918e731f9c91c75fba0936f40543adac7fe5858dc5",
+   "musique-16384.jsonl": "e00b0235e663146e5f913e0dd05a7790cac7995f89983dcfaae681028b81b0bd",
+   "hotpotqa-32768.jsonl": "540ad173a01f4c75812a19351b49d3c27e49fd5438264f640c9898fc5a1f933c"
+  },
+  "latency_waits_for": [
+   "faster-loading adopted loader",
+   "faster-recompute accepted code"
+  ]
+ },
+ "attuner": {
+  "recipe": "attuner-quality-v2-canary/campaign-plan.json",
+  "harness": "attuner-quality-v2-canary/attuner_cachet.py",
+  "harness_sha256": "f53d3f917edabbf2a5b0d3af60a5259b6e476a5ffed4f512294202ee498a8df2",
+  "trainer_environment": {
+   "torch": "2.8.0",
+   "transformers": "4.57.1"
+  },
+  "one_adapter_per_dataset": true,
+  "current": {
+   "positions": "true",
+   "examples_per_dataset": 4000,
+   "adapter_sha256": {
+    "hotpotqa": "7cb2a6523303dff36c33ebc792a99dce442a7a43c574a12318bb61a9c7629881",
+    "musique": "54afa1c8ba950e8d9179df36f102c626173e367ac0e80e0c3efa6c694f5c6963"
+   }
+  },
+  "positions": {
+   "new": "local",
+   "examples_per_dataset": 4000,
+   "carried_if": "local beats true"
+  },
+  "data": {
+   "examples_per_dataset": 16000,
+   "added_per_dataset": 12000,
+   "sample_seed": 20261230,
+   "positions": "the carried ones",
+   "carried_if": "16,000 beats 4,000 at the same positions",
+   "new_teacher_answers": "vLLM, greedy full prefill, up to 256 tokens",
+   "max_capped_fraction": 0.25,
+   "inputs_sha256": {
+    "train-hotpotqa-added.tokens.npz": "ec9adc4ada669e25adaf29452e7182dc19469b0171fe41aacff55e14d77810b7",
+    "train-hotpotqa-added.ids.json": "20cbdf162c85a87e8a1749715ef55d4e057ea922971a6cecc831ca0e09f5e685",
+    "train-hotpotqa-16k.tokens.npz": "2b8c9746c0c6c83e63ecdb5d43702f9deb95bb897d26749789cee6afa5a8319f",
+    "train-hotpotqa-16k.ids.json": "d38a2b8b22e0c4f7af3fde0e2efc42c75d289febe9f90dad3dd3a8c6c90dba16",
+    "train-musique-added.tokens.npz": "1f64c175701c0b7ca92ccf82d343a0d9b43a7b017d6f1cff0afaee79ba35cf49",
+    "train-musique-added.ids.json": "8f7d9f256fe92bb4b72177421bc7f1a856d67f650cc2ced2631c63821e252c14",
+    "train-musique-16k.tokens.npz": "9dc02f8f3ffe9fa003d33b4f12b1227bffbd2ea699c5c6b09420f3529db89f52",
+    "train-musique-16k.ids.json": "3ce73f59d53da049b638e70dc3474769ec40980e881123cfa4e3842bb516558a"
+   }
+  },
+  "inputs_sha256": {
+   "train-hotpotqa.tokens.npz": "3aaa2d2859f89a8f3b2fa081652c8d3924c1762fdb5f8cea514a98a8e65a18f6",
+   "train-hotpotqa.ids.json": "481e4ec53d9087ab2045343f94f2070b888fa7dd031241356b6c27f94024f493",
+   "train-musique.tokens.npz": "6afa1081338f4915a0e2df40f1fa197cc29066ec540db7bf05c30a4a8903d528",
+   "train-musique.ids.json": "c61dc8f791ad3dd352129e562bfae96da373e5eff5d0a16ecdd1d07b9fb9c214",
+   "teachers/train-hotpotqa.jsonl": "79141b8f036735e7c944c68b51d8db5c27a643304e6e941b56c2155c618bbd63",
+   "teachers/train-musique.jsonl": "d32dd41b6576c681d50039668c0235fcda852178d292c49bf185d2e41d0c024e"
+  }
+ },
+ "kv_packet_retrained": {
+  "upstream": {
+   "repository": "https://github.com/ChuangtaoChen-TUM/KVPacket",
+   "commit": "abc8d2c72ef34e9dd4aafacb424f58fdbd72d534"
+  },
+  "header_len": 8,
+  "trailer_len": 8,
+  "wrapper_dtype": "float32",
+  "optimizer": "AdamW, no weight decay",
+  "learning_rate": 0.0005,
+  "schedule": "linear to 0",
+  "batch_size": 64,
+  "updates": 240,
+  "example_passes": 15360,
+  "examples_per_dataset": 4000,
+  "seed": 42,
+  "authors": {
+   "examples_per_dataset": 512,
+   "epochs": 30,
+   "updates": 240,
+   "example_passes": 15360
+  },
+  "teachers": "Attuner's 4,000 answers per dataset",
+  "objective": "KL to full prefill's logits, summed over response tokens",
+  "prompts": "Cachet's Quality v2 prompts, each document wrapped as Cachet serves it",
+  "timing_pilot_example_passes": 200,
+  "compared_with": "the authors' adapters",
+  "dropped_first_if_over_budget": true,
+  "script": "kv_packet_training.py",
+  "script_sha256": "be26a39c63174e760d206a3edb915c64ec1c2afa0b2febe6884d01acd37a3c4f",
+  "inputs_sha256": {
+   "train-hotpotqa-wrapped.npz": "c0783298777ac22d13061a256994f2065044af0bd2b9f3e5eed724b3e011c730",
+   "train-musique-wrapped.npz": "3781e0d652ef586ca983fb67552eb752f4819cea35484fae7b04ec1b14352178"
+  }
+ },
+ "execution": {
+  "node_type": "g6e.8xlarge",
+  "max_on_demand_nodes": 6,
+  "capacity_retries": 3,
+  "serving": "vLLM 0.30.0, one request at a time, greedy",
+  "temperature": 0
+ }
+}

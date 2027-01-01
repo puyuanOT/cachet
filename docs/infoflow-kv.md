@@ -79,6 +79,14 @@ and recomputer descriptors carry their digests in the `ReusePlan`, and
 config digest, so InfoFlow KV, CacheBlend, and Vanilla KV artifacts never share an
 id although the bytes match.
 
+### Higher ratios
+
+`infoflow_kv_25`, `infoflow_kv_35`, and `infoflow_kv_50` are InfoFlow KV recomputing
+25%, 35%, and 50% of the cached tokens. Everything else is as for `infoflow_kv`. Each is a
+method of its own, with its own selector digest and artifact ids, so one server can serve
+them side by side and none is taken for the published 15%. The paper gives no result for
+them, and the validation above covers `infoflow_kv` only.
+
 The question is the example's query alone, without the prompt template around it,
 as in the InfoFlow KV authors' code. On a prompt with one document InfoFlow KV
 recomputes nothing: its KV already equals full prefill's.
@@ -107,8 +115,8 @@ provider also refuses a request whose prefix vLLM's cache already holds.
 - **The Cachet plugin.** vLLM gives a KV connector its KV blocks but not its
   model. The `cachet` entry point in `vllm.general_plugins` remembers the model
   each worker loads. It is active when `cachet-kv` is installed in vLLM's
-  environment and `VLLM_PLUGINS` is unset or includes `cachet`. Only these two
-  methods use it.
+  environment and `VLLM_PLUGINS` is unset or includes `cachet`. Only the methods on
+  this page use it.
 - **Qwen3 on one GPU.** Other architectures, tensor and pipeline parallelism, a
   draft model, and RoPE scaling are refused when the first request loads. The code
   follows vLLM 0.30.0's Qwen3 modules and packed KV pages.

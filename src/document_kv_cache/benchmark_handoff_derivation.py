@@ -42,7 +42,7 @@ from document_kv_cache.engine_adapters import (
 from document_kv_cache.methods import default_method_registry
 from document_kv_cache.models import CacheGenerationMethod
 from document_kv_cache.reuse_contract import PrefixCoverage
-from document_kv_cache.selective_recompute import selection_needs_question, selective_recompute_method_config
+from document_kv_cache.selective_recompute import INFOFLOW_KV_RATIOS, selection_needs_question, selective_recompute_method_config
 from document_kv_cache.storage import local_path
 
 __all__ = ["VANILLA_PAYLOAD_METHODS", "derive_benchmark_handoffs", "main"]
@@ -50,7 +50,7 @@ __all__ = ["VANILLA_PAYLOAD_METHODS", "derive_benchmark_handoffs", "main"]
 # Methods whose payload bytes are Vanilla KV's by contract.
 VANILLA_PAYLOAD_METHODS = (
     CacheGenerationMethod.ATTUNER,
-    CacheGenerationMethod.INFOFLOW_KV,
+    *INFOFLOW_KV_RATIOS,
     CacheGenerationMethod.CACHEBLEND,
 )
 
@@ -163,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             cache_method=method,
             output_dir=args.output_dir,
             adapter_identity=attuner_adapter_from_env() if method == CacheGenerationMethod.ATTUNER else None,
-            question_token_ids=_question_tokens_from_env(args.input_jsonl, args.dataset) if method == CacheGenerationMethod.INFOFLOW_KV else None,
+            question_token_ids=_question_tokens_from_env(args.input_jsonl, args.dataset) if method in INFOFLOW_KV_RATIOS else None,
         )
         write_benchmark_handoff_manifest_json(manifest, args.output_manifest_json)
         identity_path = local_path(args.artifact_identity_output_json)

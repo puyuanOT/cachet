@@ -100,7 +100,7 @@ from document_kv_cache.model_profiles import (
 )
 from document_kv_cache.methods import method_spec
 from document_kv_cache.quality_v2 import QUALITY_V2_MAX_TOKENS
-from document_kv_cache.selective_recompute import selective_recompute_method_config
+from document_kv_cache.selective_recompute import INFOFLOW_KV_RATIOS, selective_recompute_method_config
 from document_kv_cache.storage import local_path
 from document_kv_cache.serving_env import (
     FASTAPI_CONSTRAINT,
@@ -178,7 +178,8 @@ RELEASE_ATTUNER_GENERATOR_FACTORY = "document_kv_cache.attuner:build_attuner_chu
 # These recompute part of each request's cached tokens; their artifacts always carry
 # the method's own fixed configuration, so the release derives its digest.
 RELEASE_SELECTIVE_RECOMPUTE_GENERATOR_FACTORIES = {
-    method: f"document_kv_cache.selective_recompute:build_{method}_chunk_generator" for method in ("infoflow_kv", "cacheblend")
+    method: f"document_kv_cache.selective_recompute:build_{method}_chunk_generator"
+    for method in (*(method.value for method in INFOFLOW_KV_RATIOS), "cacheblend")
 }
 RELEASE_GENERATOR_FACTORIES = {
     RELEASE_CACHE_METHOD: RELEASE_GENERATOR_FACTORY,
