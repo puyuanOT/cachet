@@ -163,6 +163,20 @@ def test_the_readme_states_the_plans_rules():
         assert phrase in readme, phrase
 
 
+def test_the_second_profile_misses_its_target_as_the_readme_says(profile):
+    record = json.loads((EVIDENCE_DIR / "recompute-profile-second.json").read_text(encoding="utf-8"))
+    assert record["variants"] == "second" and record["inputs_sha256"] == PLAN["profile"]["contexts_sha256"] and profile.summarize(record) == record["summary"]
+    whole, second = record["summary"]["ours_whole_s"], PLAN["second_profile"]
+    best = min(second["judged"], key=whole.__getitem__)
+    assert best == "flashinfer_8_all" and whole[best] > second["target_s"]
+    assert all(cell["same_tokens"] == cell["tokens"] for cell in record["ours"]["agreement"].values())
+    readme, today = (EVIDENCE_DIR / "README.md").read_text(encoding="utf-8"), whole["today"]
+    assert f"| Cachet today | {today:.3f} |" in readme and f"| The authors' code | {record['summary']['authors_whole_s']:.3f} |" in readme
+    for name, seconds in whole.items():
+        change = seconds / today - 1
+        assert name == "today" or f"{seconds:.3f}" in readme and f"{abs(change):.0%} {'more' if change > 0 else 'less'}" in readme, name
+
+
 def test_the_second_profile_is_registered_as_it_runs(profile):
     second = PLAN["second_profile"]
     assert second["variants"] == {name: list(parts) for name, parts in profile.SECOND.items()}

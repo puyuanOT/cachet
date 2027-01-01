@@ -1,8 +1,8 @@
 # Faster Recomputation For InfoFlow KV
 
-Status: **profile done; the leads it was to choose from gain too little. A second profile of two
-more costs is approved and pending.** What is measured, the rules, and the budget were fixed before any run. Results are
-added below them without changing any of them.
+Status: **stopped by its rule; no code changed.** The best version profiled takes 0.354 s against 0.453 s
+today and a target of 0.30 s. What is measured, the rules, and the budget were fixed before any run.
+Results are added below them without changing any of them.
 
 Evidence level: **canary** (see
 [`docs/evidence-policy.md`](../../../docs/evidence-policy.md)).
@@ -92,6 +92,36 @@ today's attention in 8 chunks, and FlashInfer's in 4, 8, and 16.
 **Rule:** if the fastest of these four has a median of 0.30 s or less, it is built and must pass the
 acceptance rule above. Otherwise the phase stops, and InfoFlow KV's ratio curve in the
 [better-quality phase](https://github.com/puyuanOT/cachet/pull/592) runs with today's code.
+
+### What It Shows
+
+Median seconds over the same contexts, on one node:
+
+| | Whole | Against today |
+| --- | ---: | ---: |
+| Cachet today | 0.453 | |
+| Rotary factors once | 0.451 | 1% less |
+| Today's attention, 8 chunks | 0.524 | 16% more |
+| FlashInfer's attention, 8 chunks | 0.357 | 21% less |
+| Today's attention, 8 chunks, and the rest | 0.521 | 15% more |
+| FlashInfer's, 4 chunks, and the rest | 0.414 | 9% less |
+| **FlashInfer's, 8 chunks, and the rest** | **0.354** | **22% less** |
+| FlashInfer's, 16 chunks, and the rest | 0.373 | 18% less |
+| The authors' code | 0.343 | 24% less |
+
+- **The fastest version misses 0.30 s, so the phase stops.** It comes within 3% of the authors' code.
+- **Smaller chunks help only with FlashInfer.** PyTorch's attention gets slower with more of them, and
+  FlashInfer's gains turn around between 8 and 16.
+- **Rotary factors were a wrong lead.** Computing them takes little; applying them takes most of that
+  stage's 0.034 s.
+- **What is left is mostly the model's own work.** In the fastest version attention takes about 0.22 s,
+  and the MLPs, which every recomputed token needs, 0.085 s. Reading and writing vLLM's pages takes 0.015 s.
+- Every version chose exactly today's tokens. FlashInfer's recomputed KV differs from today's by about 1%.
+
+If 0.35 s is ever worth having, `flashinfer_8_all` in [`recompute_profile.py`](recompute_profile.py) is the version
+to build. [`recompute-profile-second.json`](recompute-profile-second.json) holds every timed run.
+
+The phase used 1.47 of its 20 GPU-hours.
 
 ## Run Notes
 

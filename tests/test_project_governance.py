@@ -1087,6 +1087,7 @@ def test_benchmark_surface_is_exactly_the_published_records():
         "appendix/attuner-vllm-canary/verify_attuner_vllm_canary.py",
         "appendix/faster-recompute/README.md",
         "appendix/faster-recompute/campaign-plan.json",
+        "appendix/faster-recompute/recompute-profile-second.json",
         "appendix/faster-recompute/recompute-profile.json",
         "appendix/faster-recompute/recompute_profile.py",
         "appendix/final-method-comparison/README.md",
