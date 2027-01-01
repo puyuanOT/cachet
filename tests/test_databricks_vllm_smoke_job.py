@@ -239,6 +239,11 @@ def test_databricks_vllm_smoke_payload_passes_prepared_handoff_generation_flags(
             ("--release-cold-load-strategy", "parallel", "--release-cold-load-readers", "4"),
             {"cold_load_strategy": "parallel", "cold_load_readers": 4},
         ),
+        (("--release-chunk-digest", "blake3"), {"chunk_digest": "blake3"}),
+        (
+            ("--release-kv-scale-table", "/Volumes/c/s/v/table.f32", "--release-kv-scale-table-sha256", "a" * 64),
+            {"kv_scale_table": "/Volumes/c/s/v/table.f32", "kv_scale_table_sha256": "a" * 64},
+        ),
     ),
 )
 def test_main_release_benchmark_parameters_round_trip_through_the_smoke_runner(

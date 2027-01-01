@@ -24,6 +24,17 @@ adapter merged into its query projections, so the question, the assistant-turn
 opener, and every decoded token run through the adapter. The full-prefill arm
 serves the base model.
 
+## Document Positions
+
+By default the provider rotates each cached key to its true position in the prompt, as for
+Vanilla KV, and the adapter must have been trained to read that. The paper's adapters are
+trained on *local* positions instead: every document's keys count from the document's own
+start. Merge such an adapter with `--document-positions segment_start`. The adapter's
+identity then records it, and the provider rotates each segment's keys to positions counted
+from that segment's start. The payload bytes are the same, and the question and everything
+after it keep their true positions. In Cachet a segment also holds the text that rides on
+its document, so the first document's positions include the system prompt before it.
+
 ## Artifact Identity
 
 `ArtifactIdentity.adapter` holds a `document_kv.adapter_identity.v1` record of

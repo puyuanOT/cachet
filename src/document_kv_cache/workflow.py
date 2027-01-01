@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from document_kv_cache.artifact_identity import (
     AdapterIdentity,
@@ -543,7 +544,14 @@ class DocumentKVWorkflow:
         trainer: TrainingAdapter | None = None,
         align_bytes: int = 4096,
         require_registered_method: bool = True,
+        generate_ahead: bool = False,
     ) -> CacheGenerationResult:
+        """Generate and store every chunk of ``documents``.
+
+        With ``generate_ahead`` the generator runs on a second thread, one chunk ahead of
+        the hashing and writing of the one before.
+        """
+
         documents_tuple = _source_documents_tuple(documents)
         method = self._validate_method_generator(
             config,
@@ -559,6 +567,7 @@ class DocumentKVWorkflow:
             training_artifacts,
             require_artifact_contract=require_registered_method,
             registered_method=method if require_registered_method else None,
+            generate_ahead=generate_ahead,
         )
         refs = self._write_pack_chunks(shard_uri, pack_chunks, align_bytes=align_bytes)
         self.manifest.put_many(refs)
@@ -781,24 +790,27 @@ class DocumentKVWorkflow:
         *,
         require_artifact_contract: bool,
         registered_method: MethodSpec | None,
+        generate_ahead: bool,
     ) -> Iterable[PackChunk]:
-        for document in documents:
-            for chunk in document.chunks:
-                pack_chunk = generator.generate(
-                    document=document,
-                    chunk=chunk,
-                    config=config,
-                    training_artifacts=training_artifacts,
-                )
-                self._validate_pack_chunk(
-                    document,
-                    chunk,
-                    config,
-                    pack_chunk,
-                    require_artifact_contract=require_artifact_contract,
-                    registered_method=registered_method,
-                )
-                yield pack_chunk
+        generated = (
+            (
+                document,
+                chunk,
+                generator.generate(document=document, chunk=chunk, config=config, training_artifacts=training_artifacts),
+            )
+            for document in documents
+            for chunk in document.chunks
+        )
+        for document, chunk, pack_chunk in _one_ahead(generated) if generate_ahead else generated:
+            payload_sha256 = self._validate_pack_chunk(
+                document,
+                chunk,
+                config,
+                pack_chunk,
+                require_artifact_contract=require_artifact_contract,
+                registered_method=registered_method,
+            )
+            yield replace(pack_chunk, payload_sha256=payload_sha256) if payload_sha256 else pack_chunk
 
     def _write_pack_chunks(
         self,
@@ -835,7 +847,10 @@ class DocumentKVWorkflow:
         *,
         require_artifact_contract: bool,
         registered_method: MethodSpec | None,
-    ) -> None:
+    ) -> str:
+        """Check a generated chunk and return its payload's SHA-256, or "" if nothing needed it."""
+
+        payload_digest = ""
         key = pack_chunk.key
         expected = {
             "model_id": config.model_id,
@@ -932,6 +947,7 @@ class DocumentKVWorkflow:
                         f"expected {expected_key_position_encoding!r}, got "
                         f"{identity.key_position_encoding!r}"
                     )
+        return payload_digest
 
 
 def _engine_adapter_ids(
@@ -983,6 +999,20 @@ def _document_ids_for_refs(refs: Sequence[ChunkRef]) -> tuple[str, ...]:
         seen.add(document_id)
         document_ids.append(document_id)
     return tuple(document_ids)
+
+
+_T = TypeVar("_T")
+
+
+def _one_ahead(items: Iterator[_T]) -> Iterator[_T]:
+    """Yield ``items`` in order while one other thread computes the next."""
+
+    end = object()
+    with ThreadPoolExecutor(1, thread_name_prefix="cachet-generate") as pool:
+        upcoming = pool.submit(next, items, end)
+        while (item := upcoming.result()) is not end:
+            upcoming = pool.submit(next, items, end)
+            yield item  # type: ignore[misc]
 
 
 def _artifact_identity_for_refs(

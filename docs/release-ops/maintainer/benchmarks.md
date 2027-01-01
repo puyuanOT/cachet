@@ -311,7 +311,13 @@ another strategy for comparison runs, and `--release-cold-load-readers` sets
 (default 8). The plan builds sidecars only for `parallel` and `layerwise`, and
 layer-major copies only for `layerwise`. The release metadata records the
 strategy and readers. Each layer-major copy is as large as its payload (see the
-disk sizing below).
+disk sizing below). `parallel` and `layerwise` loads verify every chunk with
+BLAKE3, which costs the readers less CPU time than SHA-256;
+`--release-chunk-digest sha256` uses SHA-256 instead. The handoffs, sidecars, load telemetry, and release
+metadata name the digest, and the run fails if a load verified another one.
+`--release-kv-scale-table PATH --release-kv-scale-table-sha256 DIGEST` stores and
+loads one byte per KV number instead of bf16, for every method the job serves; see
+[One-Byte Payloads](../../native-engine-integration.md#one-byte-payloads).
 
 The run fails if any planned command fails, the merged evidence gate is not
 ok, or a successful cache load used a strategy or reader count other than the
@@ -547,8 +553,9 @@ or `layerwise` reads only the chunks that cover the blocks it injects.
 `parallel` and `layerwise` verify each chunk against a digest in a sidecar
 written next to each payload. They need handoffs generated with
 `cachet-benchmark-handoff-bundles --payload-chunk-checksums`, which records each
-vLLM handoff's `payload_chunk_checksum`: the chunk sizes and a SHA-256 over the
-payload's chunk digests. Then build the sidecars:
+vLLM handoff's `payload_chunk_checksum`: the chunk sizes, the chunk digests' hash
+(BLAKE3, or SHA-256 with `--payload-chunk-digest sha256`), and a SHA-256 over the
+payload's chunk digests. BLAKE3 needs the `blake3` package, which vLLM installs. Then build the sidecars:
 
 ```bash
 python -m vllm_kv_injection.cold_load \
@@ -564,8 +571,8 @@ checksums, and `--benchmark-handoff-cold-load-sidecars chunk_digests` (for
 generation that runs this builder with 8 workers.
 
 The builder verifies each payload against its handoff's `payload_checksum` and
-`payload_chunk_checksum`, then writes per-chunk SHA-256 digests (schema
-`cachet.cold_load_sidecar.v2`) and a layer-major copy as large as the payload
+`payload_chunk_checksum`, then writes the per-chunk digests (schema
+`cachet.cold_load_sidecar.v3`, or `v2` for SHA-256) and a layer-major copy as large as the payload
 (`--no-layer-major` skips it). With 8 workers the previous (v1)
 builder, which does the same reads and hashing, built sidecars for 72 payloads
 (67 GB) in 68 s on L4. The loader never re-hashes the whole payload; it accepts

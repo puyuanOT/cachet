@@ -23,6 +23,13 @@
     },
     {
       "current": true,
+      "latest_version": "1.0.12",
+      "package": "blake3",
+      "pinned_version": "1.0.12",
+      "source": "project.optional-dependencies.test"
+    },
+    {
+      "current": true,
       "latest_version": "9.2.0",
       "package": "pytest",
       "pinned_version": "9.2.0",

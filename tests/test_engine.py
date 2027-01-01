@@ -1,12 +1,15 @@
+import hashlib
 from dataclasses import replace
 
 import pytest
 
+from document_kv_cache import engine
 from document_kv_cache.admission import AdmissionQueue
 from document_kv_cache.cache import CacheTier, ChunkCache
 from document_kv_cache.engine import EngineReadyRequest, build_engine_ready_request, build_handle_from_materialized
 from document_kv_cache.engine_protocol import (
     AttentionMechanism,
+    KVCacheHandle,
     KVLayout,
     KVSegment,
     KVStorageLayout,
@@ -115,6 +118,26 @@ def service(
         admission_queue=AdmissionQueue(max_pending_gpu_bytes=4096),
         kv_gpu_bytes_per_payload_byte=2.0,
     )
+
+
+def test_a_payload_object_is_hashed_once_and_another_one_is_checked_again(monkeypatch):
+    payload, calls = b"abcd" * 4, []
+    original = engine._payload_checksum
+    monkeypatch.setattr(engine, "_payload_checksum", lambda value: calls.append(value) or original(value))
+    segment = KVSegment("doc-a", "document_static", "static", 0, 16, 0, 16)
+    handle = KVCacheHandle(
+        request_id="req-1", handle_uri="document-kv://req-1", layout=KVLayout(model_id="toy", lora_id="base", layout_version="v1", dtype="int8", num_layers=1, block_size=8, bytes_per_token=1),
+        segments=(segment,), total_tokens=16, total_bytes=16, payload_checksum=hashlib.sha256(payload).hexdigest(),
+    )
+    request = EngineReadyRequest(handle=handle, payload=payload, estimated_gpu_bytes=16)
+    for _ in range(3):
+        request.validate()
+    replace(request, estimated_gpu_bytes=32).validate()
+    assert len(calls) == 1 and request == EngineReadyRequest(handle=handle, payload=payload, estimated_gpu_bytes=16)
+    # A copy that keeps the digest but brings other bytes is hashed again and rejected.
+    with pytest.raises(ValueError, match="Payload checksum does not match KV handle"):
+        replace(request, payload=b"abcx" * 4).validate()
+    assert len(calls) == 2
 
 
 def test_build_handle_from_materialized_kv_segments(tmp_path):
