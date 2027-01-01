@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from document_kv_cache.artifact_identity import (
     ADAPTER_KIND_PROMPT_SLOTS,
     ADAPTER_KIND_READER_LORA,
+    DOCUMENT_POSITIONS_SEGMENT_START,
     AdapterIdentity,
     ArtifactIdentity,
     RuntimeCompatibilityHandshake,
@@ -28,9 +29,12 @@ from document_kv_cache.artifact_identity import (
 from document_kv_cache.attuner import read_reader_adapter_sidecar
 from document_kv_cache.cache import ByteLRU
 from document_kv_cache.engine_protocol import (
+    SCALED_INT8_DTYPE,
     KVKeyPositionEncoding,
     PayloadChunkChecksum,
+    scale_table_sha256,
 )
+from document_kv_cache.kv_scale_table import scale_table_for_layout
 from document_kv_cache.storage import local_path
 from document_kv_cache.engine import EngineReadyRequest
 from document_kv_cache.methods import MethodRegistry, default_method_registry
@@ -1778,6 +1782,7 @@ class DocumentKVNativeProvider:
                     whole_payload=self._partial_load_fraction >= 1.0,
                 )
                 checksum_scans = stats["chunks"]
+                cold_load["chunk_digest"] = sidecar.chunk_digest
             io.join_current_stream()
             read_phase_ns = time.perf_counter_ns() - started_ns
             cold_load.update(stats)
@@ -1990,7 +1995,7 @@ class DocumentKVNativeProvider:
         def inject(layer_index: int, layer_bytes: Any) -> None:
             values = layer_bytes.view(dtype).reshape(token_count, scalars_per_layer)
             for position, dst_layer in enumerate(targets.get(layer_index, ())):
-                src_layer = _reshape_layer_values(values, dst_layer, layout)
+                src_layer = _reshape_layer_values(values, dst_layer, layout, layer_index=layer_index)
                 if rope_cos_sin is not None:
                     cos, sin = rope_cos_sin
                     src_layer = _rerope_src_layer_keys(
@@ -2071,6 +2076,7 @@ class DocumentKVNativeProvider:
                 cold_load={
                     "strategy": "layerwise",
                     "readers": self._cold_load_readers,
+                    "chunk_digest": item.sidecar.chunk_digest,
                     "page_cache_ns": context.page_cache_ns,
                     **item.stats,
                     **job_telemetry,
@@ -3902,9 +3908,8 @@ def _rope_cos_sin_for_load(
         KVKeyPositionEncoding.PRE_ROPE
     ),
 ) -> tuple[object, object]:
-    """Precompute RoPE factors for absolute positions."""
+    """Precompute RoPE factors for the positions this load's keys are injected at."""
 
-    torch = _torch()
     from document_kv_cache.rope import rope_cos_sin
 
     declared_head_dim = _positive_int(head_dim, field_name="layout.head_size")
@@ -3921,17 +3926,33 @@ def _rope_cos_sin_for_load(
         raise ValueError(
             "RoPE factors requested for non-repositionable KV keys"
         )
-    positions = torch.arange(
-        load.source_token_start,
-        load.source_token_start + load.token_count,
-        device=device,
-    )
     return rope_cos_sin(
-        positions,
+        _key_positions(load, device=device),
         head_dim=declared_head_dim,
         rope_theta=rope_theta,
         rotary_dim=rot,
     )
+
+
+def _key_positions(load: object, *, device: object) -> object:
+    """Each loaded key's position: its place in the prompt, or in its own segment.
+
+    Only a reader adapter trained on documents that each start at position 0 asks for the
+    second. The question and everything after it keep their true positions either way.
+    """
+
+    torch = _torch()
+    start = load.source_token_start
+    positions = torch.arange(start, start + load.token_count, device=device)
+    actions = getattr(load, "actions", None)
+    identity = None if actions is None else actions.reservation.artifact_identity
+    adapter = None if identity is None else identity.adapter
+    if adapter is None or adapter.document_positions != DOCUMENT_POSITIONS_SEGMENT_START:
+        return positions
+    for copy in actions.copies:
+        inside = slice(max(copy.token_start - start, 0), max(copy.token_end - start, 0))
+        positions[inside] -= copy.token_start
+    return positions
 
 
 _FP8_VIEW_DTYPE_NAMES = {
@@ -4014,10 +4035,10 @@ def _layer_values_from_token_slice(
     start = layer_index * scalars_per_layer
     end = start + scalars_per_layer
     layer_values = device_token_slice[:, start:end]
-    return _reshape_layer_values(layer_values, dst_kv_cache_layer, layout)
+    return _reshape_layer_values(layer_values, dst_kv_cache_layer, layout, layer_index=layer_index)
 
 
-def _reshape_layer_values(layer_values: object, dst_kv_cache_layer: object, layout: object) -> object:
+def _reshape_layer_values(layer_values: Any, dst_kv_cache_layer: Any, layout: Any, *, layer_index: int) -> Any:
     token_count = int(layer_values.shape[0])
     validate_triton_packed_kv_cache_layer(dst_kv_cache_layer)
     num_kv_heads = _positive_int(
@@ -4052,6 +4073,13 @@ def _reshape_layer_values(layer_values: object, dst_kv_cache_layer: object, layo
             expected_scalars,
             layout,
         ).reshape(expected_shape)
+    scale_table = scale_table_for_layout(layout)
+    if scale_table is not None:
+        if not dst_kv_cache_layer.dtype.is_floating_point:
+            raise ValueError("scaled int8 document KV decodes into a floating-point vLLM KV cache")
+        return scale_table.decode(
+            layer_index, logical.to(dst_kv_cache_layer.device), dtype=dst_kv_cache_layer.dtype
+        )
     expected_dtype = _torch_dtype(getattr(layout, "dtype"))
     if expected_dtype != dst_kv_cache_layer.dtype:
         raise ValueError(
@@ -4103,6 +4131,7 @@ def _torch_dtype(dtype: str) -> object:
         "fp8_e4m3": torch.uint8,
         "fp8_e5m2": torch.uint8,
         "int8": torch.int8,
+        SCALED_INT8_DTYPE: torch.int8,
         "uint8": torch.uint8,
     }
     try:
@@ -4117,7 +4146,7 @@ def _dtype_width(dtype: str) -> int:
         return 2
     if normalized in {"fp32", "float32"}:
         return 4
-    if normalized in {"int8", "uint8", "fp8", "fp8_e4m3", "fp8_e5m2"}:
+    if normalized in {"int8", SCALED_INT8_DTYPE, "uint8", "fp8", "fp8_e4m3", "fp8_e5m2"}:
         return 1
     raise ValueError(f"Unsupported document KV payload dtype {dtype!r}")
 
@@ -4193,7 +4222,9 @@ def _probe_scheduler_output(request_id: str, block_ids: list[int]) -> object:
 
 def _probe_kv_caches(layout: object, *, block_count: int) -> dict[str, object]:
     torch = _torch()
-    dtype = _torch_dtype(getattr(layout, "dtype"))
+    # Scaled int8 payloads decode into the bf16 cache vLLM allocates.
+    scaled = scale_table_sha256(getattr(layout, "dtype"), getattr(layout, "layout_version")) is not None
+    dtype = torch.bfloat16 if scaled else _torch_dtype(getattr(layout, "dtype"))
     shape = _probe_kv_cache_shape(layout, block_count=block_count)
     return {
         layer_name: torch.zeros(shape, dtype=dtype)

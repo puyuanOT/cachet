@@ -95,7 +95,7 @@ reaches full prefill; 50% is 0.025 [0.013, 0.037] below it.
 
 Their latency, one request at a time from local disk, with the adopted loader (BLAKE3 digests and 8-bit
 payloads) and today's recomputation, since the [faster-recompute
-study](https://github.com/puyuanOT/cachet/pull/591) changed no code. Median time to first token in
+study](../faster-recompute/) changed no code. Median time to first token in
 seconds, and below it how many times faster than full prefill:
 
 | Prompt | Full prefill | Vanilla KV | 15% | 25% | 35% | 50% |
@@ -109,7 +109,7 @@ seconds, and below it how many times faster than full prefill:
 
 - **25% goes on.** At 16K it is 1.19× faster than full prefill, and it is faster at 8K and 32K too.
 - **35% misses by 5% at 16K.** It is slower than full prefill there and at 8K, and 1.03× faster at 32K.
-- This is one request at a time. In the [loader study](https://github.com/puyuanOT/cachet/pull/590), with
+- This is one request at a time. In the [loader study](../faster-loading/), with
   bf16 payloads in host memory, InfoFlow KV at 15% had no clear lead over full prefill at concurrency 2
   and was slower at 4. Higher ratios recompute more.
 - The F1 scores above come from bf16 payloads. The loader study found that 8-bit payloads keep InfoFlow

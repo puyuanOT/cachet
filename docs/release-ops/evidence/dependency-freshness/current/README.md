@@ -15,9 +15,10 @@ The evidence distinguishes three dependency surfaces:
   accepted only when the record carries an explicit resolver-constraint reason.
 
 Current direct pins are fresh: `poetry-core==2.5.0`, `packaging==26.3`,
-`databricks-sdk==0.170.0`, and `pytest==9.2.0`.
+`databricks-sdk==0.170.0`, `blake3==1.0.12`, and `pytest==9.2.0`.
 
-Package-index observations were refreshed on 2026-11-23: PyPI for most
+Package-index observations were refreshed on 2026-11-23, and `blake3`, which
+joined the test extra later, was observed on 2026-12-31: PyPI for most
 packages, the PyTorch CUDA 12.9 index for `torch`, `torchaudio`,
 `torchvision`, and `torchcodec`, and the FlashInfer indexes for
 `flashinfer-cubin` and `flashinfer-jit-cache`.
