@@ -1,7 +1,7 @@
 # Faster Recomputation For InfoFlow KV
 
-Status: **profile done; the leads it was to choose from gain too little, so the next step waits for
-a decision.** What is measured, the rules, and the budget were fixed before any run. Results are
+Status: **profile done; the leads it was to choose from gain too little. A second profile of two
+more costs is approved and pending.** What is measured, the rules, and the budget were fixed before any run. Results are
 added below them without changing any of them.
 
 Evidence level: **canary** (see
@@ -76,6 +76,22 @@ each, on one L40S. Every time waits for the GPU at both ends:
   on today's attention, which takes little time, with FlashInfer in the recomputation only.
 
 [`recompute-profile.json`](recompute-profile.json) holds every timed run.
+
+## A Second Profile (approved 2027-01-01)
+
+By the stop rule the phase ended with the first profile. The user approved one more, of the two costs it
+showed, before any of this ran. Contexts, repeats, GPU type, and measure are the same:
+
+- **Smaller chunks.** The recomputed rows are split into 4, 8, or 16 chunks, so each attends to fewer keys
+  it cannot use. Scoring stays on today's attention, so the chosen tokens cannot change.
+- **Rotary factors once** for all layers of a pass.
+
+Each fix is timed alone, the first with 8 chunks. Then come four combinations of both fixes and the slice read:
+today's attention in 8 chunks, and FlashInfer's in 4, 8, and 16.
+
+**Rule:** if the fastest of these four has a median of 0.30 s or less, it is built and must pass the
+acceptance rule above. Otherwise the phase stops, and InfoFlow KV's ratio curve in the
+[better-quality phase](https://github.com/puyuanOT/cachet/pull/592) runs with today's code.
 
 ## Run Notes
 

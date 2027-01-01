@@ -41,6 +41,13 @@ RECORD_TYPE = "cachet.recompute_profile.v1"
 MODEL, REVISION = "Qwen/Qwen3-4B-Instruct-2507", "cdbee75f17c01a7cc42f958dc650907174af0554"
 RATIO, SCORING_LAYERS, BLOCK_SIZE = 0.15, (22, 23, 24, 25), 16
 LEADS = {"today": (), "flashinfer": ("attention",), "slice_read": ("read",), "both": ("attention", "read")}
+# The second profile's variants. ``sdpa_N`` and ``flashinfer_N`` recompute in N chunks and leave scoring on
+# today's attention, so the chosen tokens cannot change; ``rotary`` computes the rotary factors once per pass.
+SECOND = {
+    "today": (), "rotary_once": ("rotary",), "sdpa_8_chunks": ("sdpa_8",), "flashinfer_8_chunks": ("flashinfer_8",), "sdpa_8_all": ("sdpa_8", "rotary", "read"),
+    "flashinfer_4_all": ("flashinfer_4", "rotary", "read"), "flashinfer_8_all": ("flashinfer_8", "rotary", "read"), "flashinfer_16_all": ("flashinfer_16", "rotary", "read"),
+}
+VARIANTS = {"first": LEADS, "second": SECOND}
 
 
 def sha256_file(path: Path) -> str:
@@ -73,7 +80,7 @@ class Clock:
         return run
 
 
-def flashinfer_attention(kernel: Callable[..., Any]) -> Callable[..., Any]:
+def flashinfer_attention(kernel: Callable[..., Any], parts: int = 2) -> Callable[..., Any]:
     """``cached_attention`` through FlashInfer's kernel; each request's mask is packed once for all its layers."""
 
     import torch
@@ -84,8 +91,8 @@ def flashinfer_attention(kernel: Callable[..., Any]) -> Callable[..., Any]:
     def packed(positions: Any) -> list[tuple[int, int, int, Any]]:
         if held[0] is not positions:
             chunks, rows = [], int(positions.numel())
-            for start in range(0, rows, -(-rows // 2)):
-                end = min(start + -(-rows // 2), rows)
+            for start in range(0, rows, -(-rows // parts)):
+                end = min(start + -(-rows // parts), rows)
                 visible = int(positions[end - 1]) + 1
                 allowed = (positions[start:end, None] >= torch.arange(visible, device=positions.device)[None]).flatten()
                 padded = torch.nn.functional.pad(allowed, (0, -len(allowed) % 8)).view(-1, 8).to(torch.uint8)
@@ -101,6 +108,57 @@ def flashinfer_attention(kernel: Callable[..., Any]) -> Callable[..., Any]:
         ])
 
     return attend
+
+
+def sdpa_attention(parts: int) -> Callable[..., Any]:
+    """Today's attention in ``parts`` chunks of rows."""
+
+    from vllm_kv_injection import selective_recompute as sr
+
+    today = sr.cached_attention
+
+    def attend(query: Any, key: Any, value: Any, query_positions: Any) -> Any:
+        rows, sr.ATTENTION_ROW_CHUNK = sr.ATTENTION_ROW_CHUNK, -(-len(query) // parts)
+        try:
+            return today(query, key, value, query_positions)
+        finally:
+            sr.ATTENTION_ROW_CHUNK = rows
+
+    return attend
+
+
+def while_recomputing(recompute_selection: Callable[..., Any], scoring: Callable[..., Any], fast: Callable[..., Any]) -> tuple[Callable[..., Any], Callable[..., Any]]:
+    """``recompute_selection`` and an attention that is ``fast`` inside it and ``scoring`` outside."""
+
+    inside = [False]
+
+    def attend(*args: Any) -> Any:
+        return (fast if inside[0] else scoring)(*args)
+
+    def recompute(*args: Any) -> Any:
+        inside[0] = True
+        try:
+            return recompute_selection(*args)
+        finally:
+            inside[0] = False
+
+    return recompute, attend
+
+
+def rotary_once() -> Callable[..., Any]:
+    """``_rotated`` with the rotary factors computed once for all layers of a pass, which share their positions tensor."""
+
+    from document_kv_cache.rope import apply_rope_to_keys, rope_cos_sin
+
+    held: list[Any] = [None, {}]
+
+    def rotated(ops: Any, query: Any, key: Any, value: Any, positions: Any) -> tuple[Any, Any, Any]:
+        if held[0] is not positions:
+            cos, sin = rope_cos_sin(positions, head_dim=int(key.shape[-1]), rope_theta=ops.rope_theta, device=key.device, rotary_dim=ops.rotary_dim)
+            held[:] = positions, {"rotary_dim": ops.rotary_dim, "cos": cos, "sin": sin}
+        return apply_rope_to_keys(query, **held[1]), apply_rope_to_keys(key, **held[1]), value
+
+    return rotated
 
 
 def slice_read(cache_class: type) -> Callable[..., Any]:
@@ -128,16 +186,23 @@ def applied(leads: Sequence[str], kernel: Callable[..., Any] | None) -> Iterator
 
     from vllm_kv_injection import selective_recompute as sr
 
-    attention, read = sr.cached_attention, sr.TritonCachedKV.read
+    attention, read, rotated, recomputation = sr.cached_attention, sr.TritonCachedKV.read, sr._rotated, sr.recompute_selection
     if "attention" in leads:
         assert kernel is not None
         sr.cached_attention = flashinfer_attention(kernel)
+    for lead in leads:
+        name, _, chunks = lead.partition("_")
+        if chunks:
+            fast = sdpa_attention(int(chunks)) if name == "sdpa" else flashinfer_attention(kernel, int(chunks))  # type: ignore[arg-type]
+            sr.recompute_selection, sr.cached_attention = while_recomputing(recomputation, attention, fast)
+    if "rotary" in leads:
+        sr._rotated = rotary_once()
     if "read" in leads:
         sr.TritonCachedKV.read = slice_read(sr.TritonCachedKV)  # type: ignore[method-assign]
     try:
         yield
     finally:
-        sr.cached_attention, sr.TritonCachedKV.read = attention, read  # type: ignore[method-assign]
+        sr.cached_attention, sr.TritonCachedKV.read, sr._rotated, sr.recompute_selection = attention, read, rotated, recomputation  # type: ignore[method-assign]
 
 
 @contextlib.contextmanager
@@ -182,7 +247,7 @@ def recompute(ops: Any, pages: Sequence[Any], slots: Any, context: dict[str, Any
     return selection
 
 
-def agreement(ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtype: Any, kv_heads: int, head_dim: int, kernel: Callable[..., Any] | None, scoring_layers: Sequence[int] = SCORING_LAYERS) -> dict[str, Any]:
+def agreement(ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtype: Any, kv_heads: int, head_dim: int, kernel: Callable[..., Any] | None, scoring_layers: Sequence[int] = SCORING_LAYERS, leads: dict[str, tuple[str, ...]] = LEADS) -> dict[str, Any]:
     """Each lead against today's code on the first context, from the same pages: tokens chosen by both, and the relative error of the KV written."""
 
     import torch
@@ -190,9 +255,7 @@ def agreement(ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtyp
     context, results = contexts[0], {}
     tokens = sum(map(len, context["segments"])) // BLOCK_SIZE * BLOCK_SIZE
     slots = torch.arange(BLOCK_SIZE, BLOCK_SIZE + tokens, device=device)
-    for lead, parts in LEADS.items():
-        if kernel is None and "attention" in parts:
-            continue
+    for lead, parts in leads.items():
         generator = torch.Generator(device=device).manual_seed(0)
         pages = [torch.randn((tokens // BLOCK_SIZE + 1, kv_heads, BLOCK_SIZE, 2 * head_dim), dtype=dtype, device=device, generator=generator) for _ in range(ops.num_layers)]
         with applied(parts, kernel):
@@ -212,7 +275,7 @@ def agreement(ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtyp
 
 def measure_ours(
     ops: Any, contexts: Sequence[dict[str, Any]], *, device: Any, dtype: Any, kv_heads: int, head_dim: int, kernel: Callable[..., Any] | None,
-    synchronize: Callable[[], None], repeats: int, scoring_layers: Sequence[int] = SCORING_LAYERS,
+    synchronize: Callable[[], None], repeats: int, scoring_layers: Sequence[int] = SCORING_LAYERS, leads: dict[str, tuple[str, ...]] = LEADS,
 ) -> list[dict[str, Any]]:
     import torch
 
@@ -223,9 +286,7 @@ def measure_ours(
         for index, context in enumerate(contexts):
             tokens = sum(map(len, context["segments"])) // BLOCK_SIZE * BLOCK_SIZE
             slots = torch.arange(BLOCK_SIZE, BLOCK_SIZE + tokens, device=device)
-            for lead, parts in LEADS.items():
-                if kernel is None and "attention" in parts:
-                    continue
+            for lead, parts in leads.items():
                 for staged in (False, True):
                     clock = Clock(synchronize)
                     with applied(parts, kernel), stage_clock(clock, ops) if staged else contextlib.nullcontext():
@@ -252,7 +313,7 @@ def ours(args: argparse.Namespace) -> dict[str, Any]:
     llm = LLM(model=MODEL, revision=REVISION, tokenizer_revision=REVISION, dtype="bfloat16", max_model_len=4096, enforce_eager=True, gpu_memory_utilization=0.4)
     config, device = loaded_vllm_model().config, torch.device("cuda", 0)
     ops, contexts = VLLMQwen3Ops(loaded_vllm_model()), read_contexts(args.inputs)
-    shared = {"device": device, "dtype": torch.bfloat16, "kv_heads": config.num_key_value_heads, "head_dim": config.head_dim, "kernel": flashinfer.single_prefill_with_kv_cache}
+    shared = {"device": device, "dtype": torch.bfloat16, "kv_heads": config.num_key_value_heads, "head_dim": config.head_dim, "kernel": flashinfer.single_prefill_with_kv_cache, "leads": VARIANTS[args.variants]}
     agrees = agreement(ops, contexts, **shared)
     print("agreement with today's code:", json.dumps(agrees), flush=True)
     rows = measure_ours(ops, contexts, **shared, synchronize=lambda: torch.cuda.synchronize(device), repeats=args.repeats)
@@ -343,7 +404,7 @@ def job(args: argparse.Namespace) -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     try:
         wheel, script, contexts, reference = (fetch(spec, local) for spec in (args.wheel, args.script, args.inputs_spec, args.segment_tokenizer))
-        record: dict[str, Any] = {"record_type": RECORD_TYPE, "inputs_sha256": sha256_file(contexts), "repeats": args.repeats}
+        record: dict[str, Any] = {"record_type": RECORD_TYPE, "inputs_sha256": sha256_file(contexts), "repeats": args.repeats, "variants": args.variants}
         record["authors"] = run_authors(args, local, script, contexts, reference)
         record["ours"] = run_ours(args, local, wheel, script, contexts)
         record["gpu"] = subprocess.check_output(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"], text=True).strip()
@@ -399,7 +460,7 @@ def run_ours(args: argparse.Namespace, local: Path, wheel: Path, script: Path, c
     vllm_smoke.install_vllm(config.venv_python)
     vllm_smoke.install_document_kv_package(config.venv_python, str(wheel))
     output = local / "ours.json"
-    run_logged([str(config.venv_python), str(script), "ours", "--inputs", str(contexts), "--repeats", str(args.repeats), "--output", str(output)], vllm_smoke.server_env(config), local / "ours.log")
+    run_logged([str(config.venv_python), str(script), "ours", "--inputs", str(contexts), "--repeats", str(args.repeats), "--variants", args.variants, "--output", str(output)], vllm_smoke.server_env(config), local / "ours.log")
     return json.loads(output.read_text(encoding="utf-8"))
 
 
@@ -412,6 +473,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--inputs", required=True, type=Path)
         command.add_argument("--output", required=True, type=Path)
         command.add_argument("--repeats", type=int, default=3)
+        if name == "ours":
+            command.add_argument("--variants", choices=sorted(VARIANTS), default="first")
         if name == "authors":
             command.add_argument("--upstream-llm-dir", required=True)
             command.add_argument("--model-dir", required=True)
@@ -423,6 +486,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     node.add_argument("--output-dir", required=True, type=Path)
     node.add_argument("--local-root", default="/local_disk0/faster-recompute", type=Path)
     node.add_argument("--repeats", type=int, default=3)
+    node.add_argument("--variants", choices=sorted(VARIANTS), default="first")
     args = parser.parse_args(argv)
     if args.command == "job":
         job(args)

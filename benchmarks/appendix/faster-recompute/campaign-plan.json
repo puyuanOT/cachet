@@ -50,5 +50,51 @@
   "max_on_demand_nodes": 6,
   "capacity_retries": 3,
   "capacity_retry_interval_minutes": 15
+ },
+ "second_profile": {
+  "approved": "2027-01-01",
+  "reason": "costs the first profile showed that were not among the registered leads",
+  "variants": {
+   "today": [],
+   "rotary_once": [
+    "rotary"
+   ],
+   "sdpa_8_chunks": [
+    "sdpa_8"
+   ],
+   "flashinfer_8_chunks": [
+    "flashinfer_8"
+   ],
+   "sdpa_8_all": [
+    "sdpa_8",
+    "rotary",
+    "read"
+   ],
+   "flashinfer_4_all": [
+    "flashinfer_4",
+    "rotary",
+    "read"
+   ],
+   "flashinfer_8_all": [
+    "flashinfer_8",
+    "rotary",
+    "read"
+   ],
+   "flashinfer_16_all": [
+    "flashinfer_16",
+    "rotary",
+    "read"
+   ]
+  },
+  "judged": [
+   "sdpa_8_all",
+   "flashinfer_4_all",
+   "flashinfer_8_all",
+   "flashinfer_16_all"
+  ],
+  "target_s": 0.3,
+  "if_reached": "build the fastest judged variant and run the acceptance rule",
+  "if_missed": "stop the phase; the ratio curve runs with today's code",
+  "expected_gpu_hours": 0.5
  }
 }

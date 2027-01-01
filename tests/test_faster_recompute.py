@@ -65,7 +65,7 @@ def _pages(blocks: int):
 def test_every_lead_chooses_the_same_tokens_and_writes_the_same_kv(profile, blocks):
     slots = torch.tensor([block * 16 + offset for block in blocks for offset in range(16)])
     results = {}
-    for lead, parts in profile.LEADS.items():
+    for lead, parts in (profile.LEADS | profile.SECOND).items():
         pages = _pages(8)
         with profile.applied(parts, kernel):
             # The profile's own ratio would choose too few of 80 tokens to exercise both halves of the mask.
@@ -80,6 +80,7 @@ def test_every_lead_chooses_the_same_tokens_and_writes_the_same_kv(profile, bloc
     for lead, (other, written) in results.items():
         assert torch.equal(other, positions), lead
         assert all(torch.allclose(a, b, atol=1e-9) for a, b in zip(pages, written, strict=True)), lead
+    assert sr.recompute_selection.__name__ == "recompute_selection" and sr._rotated.__name__ == "_rotated" and sr.ATTENTION_ROW_CHUNK == 1024
     assert sr.cached_attention.__name__ == "cached_attention" and sr.TritonCachedKV.read.__name__ == "read" and "slice_read" not in sr.TritonCachedKV.read.__qualname__
 
 
@@ -113,6 +114,35 @@ def test_the_profile_times_the_whole_and_each_stage(profile):
     assert summary["authors_whole_s"] == 0.4 and set(summary["ours_whole_s"]) == set(profile.LEADS)
 
 
+def test_the_second_profiles_scoring_never_uses_another_attention(profile):
+    """A kernel that returns other numbers changes what is recomputed, but never which tokens are chosen."""
+
+    def other(query, key, value, *, packed_custom_mask, causal, kv_layout):
+        return 2 * kernel(query, key, value, packed_custom_mask=packed_custom_mask, causal=causal, kv_layout=kv_layout)
+
+    options = {"device": torch.device("cpu"), "dtype": torch.float64, "kv_heads": KV_HEADS, "head_dim": HEAD_DIM, "scoring_layers": SCORING, "leads": profile.SECOND}
+    agrees = profile.agreement(TinyDecoder(), [CONTEXT], kernel=other, **options)
+    assert set(agrees) == set(profile.SECOND) and all(cell["same_tokens"] == cell["tokens"] == 12 for cell in agrees.values())
+    for lead, cell in agrees.items():
+        assert (cell["kv_relative_error"] > 1e-3) is lead.startswith("flashinfer"), lead
+
+
+def test_chunks_split_the_rows_and_the_rotary_factors_are_computed_once(profile, monkeypatch):
+    from document_kv_cache import rope
+
+    sizes, factors, real = [], [], rope.rope_cos_sin
+    monkeypatch.setattr(rope, "rope_cos_sin", lambda positions, **options: factors.append(len(positions)) or real(positions, **options))
+
+    def counting(query, *args, **options):
+        sizes.append(len(query))
+        return kernel(query, *args, **options)
+
+    options = {"device": torch.device("cpu"), "dtype": torch.float64, "kv_heads": KV_HEADS, "head_dim": HEAD_DIM, "scoring_layers": SCORING}
+    profile.agreement(TinyDecoder(), [CONTEXT], kernel=counting, leads={"today": (), "all": profile.SECOND["flashinfer_4_all"]}, **options)
+    # Twelve tokens in four chunks at every layer but the last; the question's five rows once, then the twelve once.
+    assert sizes == [3] * 4 * (LAYERS - 1) and factors == [5, 12]
+
+
 def test_the_readme_quotes_the_profile(profile):
     record = json.loads((EVIDENCE_DIR / "recompute-profile.json").read_text(encoding="utf-8"))
     assert record["inputs_sha256"] == PLAN["profile"]["contexts_sha256"] and record["repeats"] == PLAN["profile"]["repeats"]
@@ -131,6 +161,14 @@ def test_the_readme_states_the_plans_rules():
     assert (budget["cap_gpu_hours"], budget["projection_stop_gpu_hours"]) == (20, 16)
     for phrase in ("0.30 s or less", "at least 36 of 40", "less than 20%", "exactly the same tokens", "0.25", "capped at 20 GPU-hours", "passes 16", "at most six nodes at once"):
         assert phrase in readme, phrase
+
+
+def test_the_second_profile_is_registered_as_it_runs(profile):
+    second = PLAN["second_profile"]
+    assert second["variants"] == {name: list(parts) for name, parts in profile.SECOND.items()}
+    assert second["judged"] == [name for name in profile.SECOND if name.endswith("_all")] and second["target_s"] == PLAN["acceptance_rule"]["target_s_at_16k"]
+    readme = " ".join((EVIDENCE_DIR / "README.md").read_text(encoding="utf-8").split())
+    assert "if the fastest of these four has a median of 0.30 s or less" in readme
 
 
 def test_the_plan_pins_what_it_reuses():
