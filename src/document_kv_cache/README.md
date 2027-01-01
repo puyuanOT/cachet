@@ -26,6 +26,9 @@ records, and CLI targets.
   backend-specific vLLM/SGLang adapter packages.
 - `artifact_identity.py` defines immutable artifact, tokenizer, and runtime
   compatibility identities.
+- `kv_scale_table.py` holds the fixed scale table behind one-byte `int8_scaled`
+  payloads: calibration (`python -m cachet.kv_scale_table`), encoding in the
+  generator, and decoding on the GPU in the vLLM provider.
 - `attuner.py` merges a trained Attuner adapter into a base checkpoint with a
   sidecar naming the adapter and the merged files (`python -m cachet.attuner`),
   verifies merged checkpoints, and generates Attuner artifacts: the base model's

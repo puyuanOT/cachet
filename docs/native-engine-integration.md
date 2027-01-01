@@ -124,3 +124,28 @@ appendix only after a campaign passes its evidence and publication gates.
 Refresh the benchmark tables, strict release bundle, and
 `docs/v1-requirements-matrix.md` whenever benchmark code, runtime pins,
 connector contracts, launch-config fields, or package wheel identity change.
+
+## One-Byte Payloads
+
+A payload can store each KV number in one byte instead of two, which halves what a load
+reads, checks, and copies. The numbers change: each becomes a whole multiple of its
+channel's scale, so check answer quality before serving them.
+
+1. Calibrate a scale table on bf16 handoffs of representative documents. Repeat
+   `--manifest` to cover every method whose payloads will use the table:
+
+```bash
+python -m cachet.kv_scale_table --manifest bf16-manifest.json --output table.f32
+```
+
+2. Generate handoffs with that table, and give vLLM the same file:
+
+```bash
+export CACHET_KV_SCALE_TABLE=table.f32
+cachet-benchmark-handoff-bundles --dtype int8_scaled ...
+```
+
+The vLLM provider decodes each layer on the GPU before it applies RoPE, so vLLM's own cache
+stays bf16. The table's SHA-256 is part of the artifact's layout version: a load fails if
+the server has another table, and one-byte and bf16 artifacts never share an identity.
+SGLang does not support this dtype.

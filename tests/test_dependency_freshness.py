@@ -28,6 +28,7 @@ CURRENT_LATEST_VERSIONS = {
     "poetry-core": "2.5.0",
     "packaging": "26.3",
     "databricks-sdk": "0.170.0",
+    "blake3": "1.0.12",
     "pytest": "9.2.0",
     "vllm": "0.34.0",
     "torch": "2.13.0+cu129",
@@ -143,6 +144,7 @@ def test_dependency_freshness_accepts_current_repo_direct_pins_with_explicit_run
         "poetry-core",
         "packaging",
         "databricks-sdk",
+        "blake3",
         "pytest",
     }
     assert all(pin["current"] for pin in record["direct_pins"])

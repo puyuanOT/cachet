@@ -21,12 +21,19 @@ __all__ = ["PackChunk", "write_kvpack", "write_kvpack_bytes"]
 
 @dataclass(frozen=True, slots=True)
 class PackChunk:
+    """One chunk's payload and identity.
+
+    ``payload_sha256`` is the payload's digest when the caller has already computed it, and
+    empty otherwise. A wrong one fails the chunk's first read.
+    """
+
     key: KVCacheKey
     payload: bytes
     token_count: int
     dtype: str
     layout_version: str
     storage_layout: KVStorageLayout | str = KVStorageLayout.SEPARATE_KEY_VALUE
+    payload_sha256: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -126,7 +133,7 @@ def _write_kvpack_payload(
                 offset += padding
         payload = bytes(chunk.payload)
         write(payload)
-        checksum = hashlib.sha256(payload).hexdigest()
+        checksum = chunk.payload_sha256 or hashlib.sha256(payload).hexdigest()
         refs.append(
             ChunkRef(
                 key=chunk.key,
